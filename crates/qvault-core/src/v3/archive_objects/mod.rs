@@ -1,6 +1,7 @@
 pub mod archive_state;
 pub mod ceremony_result;
 mod common;
+pub mod custody_cohort;
 pub mod participant_set;
 pub mod recovery_route;
 
