@@ -3,3 +3,4 @@ pub mod auth;
 pub mod digest;
 pub mod format;
 pub mod merkle;
+pub mod release_evidence;

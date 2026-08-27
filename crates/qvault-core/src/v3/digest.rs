@@ -129,6 +129,14 @@ const SIGNATURE_REQUEST_MATCH_FIELDS: &[FieldDefinition] = &[
     definition(1, FieldType::AsciiId),
     definition(2, FieldType::CanonicalJcs),
 ];
+const BUILD_ARTIFACT_ID_FIELDS: &[FieldDefinition] = &[
+    definition(1, FieldType::AsciiId),
+    definition(2, FieldType::Octets),
+];
+const PACKAGE_OBJECT_ID_FIELDS: &[FieldDefinition] = &[
+    definition(1, FieldType::AsciiId),
+    definition(2, FieldType::CanonicalJcs),
+];
 
 pub const ARCHIVE_STATE_ID: Purpose = Purpose {
     purpose_id: "archive-state-id/v1",
@@ -184,6 +192,16 @@ pub const MERKLE_NODE_HASH: Purpose = Purpose {
     purpose_id: "cohort-merkle-node/v1",
     object_type: "cohort-merkle-node",
     fields: MERKLE_NODE_FIELDS,
+};
+pub const BUILD_ARTIFACT_ID: Purpose = Purpose {
+    purpose_id: "build-artifact-id/v1",
+    object_type: "build-artifact",
+    fields: BUILD_ARTIFACT_ID_FIELDS,
+};
+pub const PACKAGE_OBJECT_ID: Purpose = Purpose {
+    purpose_id: "package-object-id/v1",
+    object_type: "package-object",
+    fields: PACKAGE_OBJECT_ID_FIELDS,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
