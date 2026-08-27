@@ -180,6 +180,21 @@ pub(crate) fn require_exact_u64(
     Ok(())
 }
 
+pub(crate) fn require_u64_range(
+    value: &Value,
+    name: &str,
+    minimum: u64,
+    maximum: u64,
+) -> ArchiveObjectResult<u64> {
+    let integer = member(value, name)?
+        .as_u64()
+        .ok_or_else(|| ArchiveObjectError::new(ArchiveObjectErrorCode::FormatInvalid))?;
+    if integer < minimum || integer > maximum {
+        return fail(ArchiveObjectErrorCode::FormatInvalid);
+    }
+    Ok(integer)
+}
+
 pub(crate) fn is_lower_hex(value: &str, byte_length: usize) -> bool {
     value.len() == byte_length * 2
         && value
