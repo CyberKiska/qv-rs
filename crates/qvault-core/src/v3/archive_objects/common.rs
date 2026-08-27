@@ -219,6 +219,20 @@ pub(crate) fn typed_reference(
     expected_object_type: &str,
     nullable: bool,
 ) -> ArchiveObjectResult<Option<TypedReference>> {
+    let reference = any_typed_reference(value, nullable)?;
+    if reference
+        .as_ref()
+        .is_some_and(|reference| reference.object_type != expected_object_type)
+    {
+        return fail(ArchiveObjectErrorCode::RelationshipInvalid);
+    }
+    Ok(reference)
+}
+
+pub(crate) fn any_typed_reference(
+    value: &Value,
+    nullable: bool,
+) -> ArchiveObjectResult<Option<TypedReference>> {
     if value.is_null() {
         if nullable {
             return Ok(None);
@@ -244,9 +258,6 @@ pub(crate) fn typed_reference(
             .any(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'.' | b'_' | b'/' | b'-'))
     {
         return fail(ArchiveObjectErrorCode::FormatInvalid);
-    }
-    if object_type != expected_object_type {
-        return fail(ArchiveObjectErrorCode::RelationshipInvalid);
     }
     Ok(Some(TypedReference {
         digest_algorithm: digest_algorithm.to_owned(),

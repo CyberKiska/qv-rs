@@ -3,6 +3,7 @@ pub mod ceremony_result;
 mod common;
 pub mod custody_cohort;
 pub mod participant_set;
+pub mod recovery_closure;
 pub mod recovery_route;
 
 pub use common::{
