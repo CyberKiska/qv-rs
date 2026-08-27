@@ -17,9 +17,11 @@ cargo test -p qvault-core --test corpus_oracle_parity -- --ignored
 
 The parity test is intentionally ignored by the default suite so a missing oracle checkout cannot be mistaken for a successful comparison.
 
-CI checks against `CyberKiska/quantum-vault` revision `2a4acbc3aa68da882ad4aa898e167563ae3a8203`. A manual checkout should use that revision unless the purpose of the change is an explicitly reviewed oracle update.
+CI checks against `CyberKiska/quantum-vault` revision `c2fa8fcb786d6ea52f7eaf796cf5cfe97c0f73f5`. A manual checkout should use that revision unless the purpose of the change is an explicitly reviewed oracle update.
 
 The `v3/vectors/format-decoder.json` mirror is proposed-disabled parser data. Its binary frame is a parity harness only and does not assign production V3 wire bytes.
+
+The `v3/vectors/merkle/cohort-merkle.json` mirror is proposed-disabled public Merkle data. It binds the RFC 9162 tree shape to QV purpose-framed SHA3-512 roots and proofs, while making no VSS, delivery, availability, or production-format claim.
 
 ## JSON Schema grammar layer (oracle only)
 
