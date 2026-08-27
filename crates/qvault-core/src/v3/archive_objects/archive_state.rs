@@ -1,0 +1,252 @@
+use crate::v3::digest::{
+    digest_hash_frame, encode_hash_frame, HashField, HashFieldValue, ARCHIVE_STATE_ID,
+};
+
+use super::common::{
+    decode_archive_object, disabled_result, fail, member, require_exact_string, require_exact_u64,
+    require_hex_member, string_member, typed_reference, ArchiveObjectError, ArchiveObjectErrorCode,
+    ArchiveObjectLimits, ArchiveObjectResult, ParsedArchiveObject,
+};
+
+pub const SCHEMA: &str = "quantum-vault-archive-state/v3";
+pub const VERSION: u64 = 3;
+pub const PROFILE_ID: &str = "QV-ARCHIVE-STATE-v1";
+pub const CANONICALIZATION_PROFILE_ID: &str = "QV-JSON-RFC8785-v1";
+pub const CRYPTO_SUITE_ID: &str = "QV-ARCHIVE-CRYPTO-SUITE-v3-candidate-1";
+pub const DISCLOSURE_POLICY_ID: &str = "QV-DISCLOSURE-FLOOR-SUCCESSOR-ONLY-EXPLICIT-EXPORT-v1";
+pub const REPRESENTATION_PROFILE_ID: &str = "QV-PRIVATE-REPRESENTATION-v1";
+pub const MAXIMUM_BYTES: usize = 16_384;
+
+const PERSONAL_OPERATING_PROFILE: &str = "QV-OPERATING-PERSONAL-BACKUP-v1";
+const DISCLOSURE_PROFILES: &[&str] = &[
+    "QV-DISCLOSURE-SEALED-METADATA-MINIMIZED-v1",
+    "QV-DISCLOSURE-TRANSPARENT-AUDIT-v1",
+];
+const OPERATING_PROFILES: &[&str] = &[
+    "QV-OPERATING-AUDITED-ARCHIVE-v1",
+    "QV-OPERATING-LONG-TERM-ARCHIVE-v1",
+    PERSONAL_OPERATING_PROFILE,
+];
+const REQUIRED_FIELDS: &[&str] = &[
+    "archiveApprovalPolicyRef",
+    "archiveId",
+    "archiveStateProfileId",
+    "canonicalizationProfileId",
+    "cryptoSuiteId",
+    "disclosurePolicyId",
+    "envelopeRef",
+    "formatGeneration",
+    "governanceRootRef",
+    "minimumDisclosureProfileId",
+    "operatingProfileId",
+    "payloadRef",
+    "publicDescriptionRef",
+    "representationManifestRef",
+    "representationProfileId",
+    "schema",
+    "version",
+];
+
+fn validate_profiles(state: &serde_json::Value) -> ArchiveObjectResult<()> {
+    require_exact_string(
+        state,
+        "archiveStateProfileId",
+        PROFILE_ID,
+        ArchiveObjectErrorCode::UnsupportedProfile,
+    )?;
+    require_exact_string(
+        state,
+        "canonicalizationProfileId",
+        CANONICALIZATION_PROFILE_ID,
+        ArchiveObjectErrorCode::UnsupportedProfile,
+    )?;
+    require_exact_string(
+        state,
+        "cryptoSuiteId",
+        CRYPTO_SUITE_ID,
+        ArchiveObjectErrorCode::UnsupportedSuite,
+    )?;
+    require_exact_string(
+        state,
+        "disclosurePolicyId",
+        DISCLOSURE_POLICY_ID,
+        ArchiveObjectErrorCode::UnsupportedProfile,
+    )?;
+    require_exact_string(
+        state,
+        "representationProfileId",
+        REPRESENTATION_PROFILE_ID,
+        ArchiveObjectErrorCode::UnsupportedProfile,
+    )?;
+    if !DISCLOSURE_PROFILES.contains(&string_member(state, "minimumDisclosureProfileId")?)
+        || !OPERATING_PROFILES.contains(&string_member(state, "operatingProfileId")?)
+    {
+        return fail(ArchiveObjectErrorCode::UnsupportedProfile);
+    }
+    Ok(())
+}
+
+fn validate_governance_mode(state: &serde_json::Value) -> ArchiveObjectResult<()> {
+    let approval = typed_reference(
+        member(state, "archiveApprovalPolicyRef")?,
+        "archive-approval-policy",
+        true,
+    )?;
+    let root = typed_reference(member(state, "governanceRootRef")?, "governance-root", true)?;
+    if string_member(state, "operatingProfileId")? == PERSONAL_OPERATING_PROFILE {
+        if approval.is_some() || root.is_some() {
+            return fail(ArchiveObjectErrorCode::RelationshipInvalid);
+        }
+    } else if approval.is_none() || root.is_none() {
+        return fail(ArchiveObjectErrorCode::RelationshipInvalid);
+    }
+    Ok(())
+}
+
+pub fn read_archive_state(bytes: &[u8]) -> ArchiveObjectResult<ParsedArchiveObject> {
+    let decoded = decode_archive_object(
+        bytes,
+        ArchiveObjectLimits {
+            maximum_array_items: 0,
+            maximum_bytes: MAXIMUM_BYTES,
+            maximum_depth: 4,
+            maximum_object_members: REQUIRED_FIELDS.len(),
+            maximum_string_utf8_bytes: 128,
+        },
+        REQUIRED_FIELDS,
+    )?;
+    let state = &decoded.value;
+    require_exact_string(
+        state,
+        "schema",
+        SCHEMA,
+        ArchiveObjectErrorCode::FormatInvalid,
+    )?;
+    require_exact_u64(state, "version", VERSION)?;
+    require_exact_u64(state, "formatGeneration", VERSION)?;
+    require_hex_member(state, "archiveId", 32)?;
+    validate_profiles(state)?;
+    typed_reference(member(state, "envelopeRef")?, "envelope", false)?;
+    typed_reference(member(state, "payloadRef")?, "immutable-payload", false)?;
+    typed_reference(
+        member(state, "publicDescriptionRef")?,
+        "public-description",
+        true,
+    )?;
+    typed_reference(
+        member(state, "representationManifestRef")?,
+        "representation-manifest",
+        false,
+    )?;
+    validate_governance_mode(state)?;
+
+    let fields = [HashField {
+        id: 1,
+        value: HashFieldValue::CanonicalJcs(&decoded.canonical_bytes),
+    }];
+    let identity_frame = encode_hash_frame(ARCHIVE_STATE_ID, &fields)
+        .map_err(|_| ArchiveObjectError::new(ArchiveObjectErrorCode::FormatInvalid))?;
+    let identity_digest = digest_hash_frame(ARCHIVE_STATE_ID, &fields)
+        .map_err(|_| ArchiveObjectError::new(ArchiveObjectErrorCode::FormatInvalid))?;
+    Ok(disabled_result(
+        decoded,
+        identity_frame,
+        identity_digest,
+        ARCHIVE_STATE_ID.object_type(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    const SOURCE: &[u8] = br#"{"archiveApprovalPolicyRef":null,"archiveId":"1111111111111111111111111111111111111111111111111111111111111111","archiveStateProfileId":"QV-ARCHIVE-STATE-v1","canonicalizationProfileId":"QV-JSON-RFC8785-v1","cryptoSuiteId":"QV-ARCHIVE-CRYPTO-SUITE-v3-candidate-1","disclosurePolicyId":"QV-DISCLOSURE-FLOOR-SUCCESSOR-ONLY-EXPLICIT-EXPORT-v1","envelopeRef":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"22222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222","objectType":"envelope"},"formatGeneration":3,"governanceRootRef":null,"minimumDisclosureProfileId":"QV-DISCLOSURE-SEALED-METADATA-MINIMIZED-v1","operatingProfileId":"QV-OPERATING-PERSONAL-BACKUP-v1","payloadRef":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"33333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333","objectType":"immutable-payload"},"publicDescriptionRef":null,"representationManifestRef":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"44444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444","objectType":"representation-manifest"},"representationProfileId":"QV-PRIVATE-REPRESENTATION-v1","schema":"quantum-vault-archive-state/v3","version":3}"#;
+
+    fn source_value() -> Value {
+        serde_json::from_slice(SOURCE).expect("source JSON")
+    }
+
+    fn canonical_bytes(value: &Value) -> Vec<u8> {
+        serde_json::to_vec(value).expect("ASCII-keyed test object")
+    }
+
+    fn reference(object_type: &str, digit: char) -> Value {
+        json!({
+            "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
+            "digestValue": digit.to_string().repeat(128),
+            "objectType": object_type,
+        })
+    }
+
+    #[test]
+    fn source_identity_matches_the_javascript_kat_and_stays_disabled() {
+        let result = read_archive_state(SOURCE).expect("valid ArchiveState");
+        assert_eq!(
+            hex::encode(result.identity_digest),
+            "80bf66a6f961b53d97dfb93ec7804996aa03b565fb72c14f9666a70111ce77f9b89ab2eef4dfcd318bbae09679fcba8ff68de17da8d34561bbdc21e695221112"
+        );
+        assert_eq!(result.reference.object_type, "archive-state");
+        assert_eq!(result.canonical_bytes, SOURCE);
+        assert_eq!(result.status, "exploratory-disabled");
+        assert!(!result.conforming_bytes_enabled);
+        assert!(!result.operationally_enabled);
+        assert!(!result.production_eligible);
+        assert!(!result.release_eligible);
+    }
+
+    #[test]
+    fn exact_profiles_references_and_personal_governance_union_are_enforced() {
+        let mut state = source_value();
+        state["cryptoSuiteId"] = json!("QV-ARCHIVE-CRYPTO-SUITE-v3-candidate-2");
+        assert_eq!(
+            read_archive_state(&canonical_bytes(&state))
+                .expect_err("suite alias")
+                .code(),
+            ArchiveObjectErrorCode::UnsupportedSuite
+        );
+
+        let mut state = source_value();
+        state["envelopeRef"]["objectType"] = json!("immutable-payload");
+        assert_eq!(
+            read_archive_state(&canonical_bytes(&state))
+                .expect_err("cross-type reference")
+                .code(),
+            ArchiveObjectErrorCode::RelationshipInvalid
+        );
+
+        let mut state = source_value();
+        state["archiveApprovalPolicyRef"] = reference("archive-approval-policy", '5');
+        assert_eq!(
+            read_archive_state(&canonical_bytes(&state))
+                .expect_err("personal policy")
+                .code(),
+            ArchiveObjectErrorCode::RelationshipInvalid
+        );
+
+        let mut state = source_value();
+        state["operatingProfileId"] = json!("QV-OPERATING-LONG-TERM-ARCHIVE-v1");
+        state["archiveApprovalPolicyRef"] = reference("archive-approval-policy", '5');
+        assert_eq!(
+            read_archive_state(&canonical_bytes(&state))
+                .expect_err("half-null governance")
+                .code(),
+            ArchiveObjectErrorCode::RelationshipInvalid
+        );
+        state["governanceRootRef"] = reference("governance-root", '6');
+        assert!(read_archive_state(&canonical_bytes(&state)).is_ok());
+    }
+
+    #[test]
+    fn malformed_canonical_and_over_limit_inputs_fail_with_normalized_errors() {
+        let noncanonical = [b"{ ".as_slice(), &SOURCE[1..]].concat();
+        let error = read_archive_state(&noncanonical).expect_err("noncanonical");
+        assert_eq!(error.code(), ArchiveObjectErrorCode::FormatInvalid);
+        assert_eq!(error.to_string(), "V3 archive object format is invalid");
+        assert!(!error.to_string().contains("111111"));
+
+        let error = read_archive_state(&vec![0_u8; MAXIMUM_BYTES + 1]).expect_err("over limit");
+        assert_eq!(error.code(), ArchiveObjectErrorCode::ResourceLimit);
+    }
+}
