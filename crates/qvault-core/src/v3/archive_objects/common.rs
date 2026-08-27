@@ -143,6 +143,14 @@ pub(crate) fn member<'a>(value: &'a Value, name: &str) -> ArchiveObjectResult<&'
         .ok_or_else(|| ArchiveObjectError::new(ArchiveObjectErrorCode::FormatInvalid))
 }
 
+pub(crate) fn require_exact_object_fields(
+    value: &Value,
+    required_fields: &[&str],
+) -> ArchiveObjectResult<()> {
+    assert_closed_object(value, required_fields, &[])
+        .map_err(|_| ArchiveObjectError::new(ArchiveObjectErrorCode::FormatInvalid))
+}
+
 pub(crate) fn string_member<'a>(value: &'a Value, name: &str) -> ArchiveObjectResult<&'a str> {
     member(value, name)?
         .as_str()
