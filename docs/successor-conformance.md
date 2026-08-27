@@ -21,12 +21,13 @@ Rust conformance tests use frozen copies of JavaScript oracle material under `cr
 - `schema/fixtures`: lifecycle schema and semantic fixtures
 - `corpus/qcont`: successor shard corpus
 - `corpus/qsig`, `corpus/pqpk`, `corpus/ots`: detached signature, public key, and timestamp-linkage corpora
+- `corpus/v3/vectors/format-decoder.json`: proposed-disabled strict-decoder parity cases; no production V3 format enablement
 - `qenc_interop`: `.qenc` cross-language vectors
 - `examples/single`, `examples/bundle`: compact successor examples
 
 Refresh these fixtures only as part of an intentional oracle update.
 
-CI compares the mirrored corpus byte-for-byte with `CyberKiska/quantum-vault` revision `485a51388d0d26ee6cae9cd4785753a12eee9d32`. Updating that pin and any fixture bytes is one reviewed conformance change.
+CI compares the mirrored corpus byte-for-byte with `CyberKiska/quantum-vault` revision `2a4acbc3aa68da882ad4aa898e167563ae3a8203`. Updating that pin and any fixture bytes is one reviewed conformance change.
 
 ## Conformance Rules
 
