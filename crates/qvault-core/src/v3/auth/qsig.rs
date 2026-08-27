@@ -1,10 +1,12 @@
 use std::fmt::{Display, Formatter};
 
 use fips204::traits::{SerDes, Verifier};
+use subtle::ConstantTimeEq;
 
 use crate::v3::archive_objects::signature_input::{
     read_signature_input, SignatureInput, SIGNATURE_SUITE_ID,
 };
+use crate::v3::archive_objects::TypedReference;
 
 use super::ml_dsa_87_key::{
     derive_public_key_reference, validate_raw_public_key, PUBLIC_KEY_BYTES,
@@ -29,6 +31,7 @@ pub enum QsigErrorCode {
     FormatInvalid,
     KeyReferenceMismatch,
     PurposeContextInvalid,
+    RequestResponseMismatch,
     ResourceLimit,
     UnsupportedGeneration,
     UnsupportedSuite,
@@ -40,6 +43,7 @@ impl QsigErrorCode {
             Self::FormatInvalid => "format-invalid",
             Self::KeyReferenceMismatch => "key-reference-mismatch",
             Self::PurposeContextInvalid => "purpose-context-invalid",
+            Self::RequestResponseMismatch => "request-response-mismatch",
             Self::ResourceLimit => "resource-limit",
             Self::UnsupportedGeneration => "unsupported-generation",
             Self::UnsupportedSuite => "unsupported-suite",
@@ -51,6 +55,9 @@ impl QsigErrorCode {
             Self::FormatInvalid => "V3 QSIG format is invalid",
             Self::KeyReferenceMismatch => "V3 QSIG public-key reference does not match",
             Self::PurposeContextInvalid => "V3 QSIG purpose or authorization context is invalid",
+            Self::RequestResponseMismatch => {
+                "V3 QSIG response does not match the outstanding request"
+            }
             Self::ResourceLimit => "V3 QSIG resource limit exceeded",
             Self::UnsupportedGeneration => "V3 QSIG generation is unsupported",
             Self::UnsupportedSuite => "V3 QSIG suite is unsupported",
@@ -125,6 +132,16 @@ pub struct VerificationReport {
     pub valid: bool,
     pub valid_signature_can_authorize: bool,
     pub verifier_id: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MatchedVerificationReport {
+    pub import_operationally_enabled: bool,
+    pub request_matched: bool,
+    pub request_matching_reference: TypedReference,
+    pub signature_input_bytes_signed_exactly: bool,
+    pub transport_matching_digest_signed_instead: bool,
+    pub verification: VerificationReport,
 }
 
 fn u16be(bytes: &[u8], offset: usize) -> QsigResult<u16> {
@@ -292,6 +309,37 @@ pub fn verify_qsig(
         valid,
         valid_signature_can_authorize: false,
         verifier_id: "rust-fips204-0.4.6-ml-dsa-87-pure-empty-context",
+    })
+}
+
+pub fn verify_matched_qsig_response(
+    bytes: &[u8],
+    outstanding_signature_input: &[u8],
+    local_public_key: Option<&[u8]>,
+) -> QsigResult<MatchedVerificationReport> {
+    if outstanding_signature_input.len() > SIGNATURE_INPUT_MAXIMUM_BYTES {
+        return fail(QsigErrorCode::ResourceLimit);
+    }
+    if outstanding_signature_input.is_empty() {
+        return fail(QsigErrorCode::PurposeContextInvalid);
+    }
+    let inspected = inspect_qsig(bytes)?;
+    if outstanding_signature_input.len() != inspected.signature_input.canonical_bytes.len()
+        || !bool::from(
+            outstanding_signature_input.ct_eq(inspected.signature_input.canonical_bytes.as_slice()),
+        )
+    {
+        return fail(QsigErrorCode::RequestResponseMismatch);
+    }
+    let request_matching_reference = inspected.signature_input.request_matching_reference.clone();
+    let verification = verify_qsig(&inspected.carrier_bytes, local_public_key)?;
+    Ok(MatchedVerificationReport {
+        import_operationally_enabled: false,
+        request_matched: true,
+        request_matching_reference,
+        signature_input_bytes_signed_exactly: true,
+        transport_matching_digest_signed_instead: false,
+        verification,
     })
 }
 

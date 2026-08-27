@@ -1,7 +1,7 @@
 use qvault_core::v3::auth::ml_dsa_87_key::derive_public_key_reference;
 use qvault_core::v3::auth::qsig::{
-    inspect_qsig, verify_qsig, QsigErrorCode, FORMAT_GENERATION, HEADER_BYTES, MAGIC,
-    MAXIMUM_BYTES, ML_DSA_87_SIGNATURE_BYTES, SIGNATURE_INPUT_MAXIMUM_BYTES,
+    inspect_qsig, verify_matched_qsig_response, verify_qsig, QsigErrorCode, FORMAT_GENERATION,
+    HEADER_BYTES, MAGIC, MAXIMUM_BYTES, ML_DSA_87_SIGNATURE_BYTES, SIGNATURE_INPUT_MAXIMUM_BYTES,
     SUITE_CODE_ML_DSA_87_PURE, WRAPPER_VERSION,
 };
 use serde_json::Value;
@@ -66,6 +66,41 @@ fn node_openssl_golden_carrier_matches_rust_fips204_verification() {
     assert!(!report.conforming_bytes_enabled);
     assert!(!report.production_eligible);
     assert!(!report.release_eligible);
+}
+
+#[test]
+fn response_import_matches_the_exact_outstanding_request_before_verification() {
+    let corpus = corpus();
+    let carrier = expected_bytes(&corpus, "carrierHex");
+    let outstanding = expected_bytes(&corpus, "signatureInputHex");
+    let report = verify_matched_qsig_response(&carrier, &outstanding, None)
+        .expect("matching response and valid signature");
+    assert!(report.request_matched);
+    assert!(report.signature_input_bytes_signed_exactly);
+    assert!(!report.transport_matching_digest_signed_instead);
+    assert!(!report.import_operationally_enabled);
+    assert!(report.verification.valid);
+    assert!(!report.verification.valid_signature_can_authorize);
+    assert_eq!(
+        report.request_matching_reference.digest_value,
+        corpus["expected"]["requestMatchingReference"]["digestValue"]
+            .as_str()
+            .expect("request matching digest")
+    );
+
+    let mut other = outstanding;
+    let target_digest = b"f2f2f2f2f2f2f2f2";
+    let offset = other
+        .windows(target_digest.len())
+        .position(|window| window == target_digest)
+        .expect("target digest in request");
+    other[offset] = b'0';
+    assert_eq!(
+        verify_matched_qsig_response(&carrier, &other, None)
+            .expect_err("unmatched response")
+            .code(),
+        QsigErrorCode::RequestResponseMismatch
+    );
 }
 
 #[test]
