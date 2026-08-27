@@ -18,7 +18,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_DENY_VERSION: 0.20.2
   QV_ORACLE_REPOSITORY: CyberKiska/quantum-vault
-  QV_ORACLE_REVISION: c2fa8fcb786d6ea52f7eaf796cf5cfe97c0f73f5
+  QV_ORACLE_REVISION: 01c99ed212b1dcceb22380f84fb39d999d36bb70
   # SHA-256 of EmbarkStudios/cargo-deny asset `cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz` (update when bumping CARGO_DENY_VERSION).
   CARGO_DENY_LINUX_MUSL_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
 
@@ -134,6 +134,19 @@ jobs:
           set -euo pipefail
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
           cargo test --workspace --all-targets --all-features --locked
+
+      - name: Run the shared V3 corpus with Cargo offline
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          set -euo pipefail
+          cargo test --offline -p qvault-core --locked \
+            --test v3_live_corpus \
+            --test v3_format_corpus \
+            --test v3_merkle_corpus \
+            --test v3_crypto_corpus \
+            --test v3_qsig_corpus \
+            --test v3_release_evidence_corpus
 
       - name: Check 32-bit integer-width portability
         run: cargo check --workspace --all-targets --locked --target i686-unknown-linux-gnu

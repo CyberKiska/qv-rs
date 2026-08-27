@@ -9,15 +9,12 @@ use qvault_core::kdf::kmac256;
 use qvault_core::manifest::strict_json::parse_json_bytes_strict;
 use serde_json::Value;
 
-const COMPOSITION_BYTES: &[u8] =
-    include_bytes!("data/corpus/v3/crypto-suite/composition.kat.json");
-const KEY_OBJECT_BYTES: &[u8] =
-    include_bytes!("data/corpus/v3/key-objects/ml-kem-1024.kat.json");
+const COMPOSITION_BYTES: &[u8] = include_bytes!("data/corpus/v3/crypto-suite/composition.kat.json");
+const KEY_OBJECT_BYTES: &[u8] = include_bytes!("data/corpus/v3/key-objects/ml-kem-1024.kat.json");
 const PROVIDER_BYTES: &[u8] = include_bytes!("data/corpus/v3/providers/public-kats.json");
 const SEED_WRAPPER_PREFIX: &[u8; 22] =
     &hex_literal::<22>("3054020100300b060960864801650304040304428040");
-const SPKI_PREFIX: &[u8; 22] =
-    &hex_literal::<22>("30820632300b06096086480165030404030382062100");
+const SPKI_PREFIX: &[u8; 22] = &hex_literal::<22>("30820632300b06096086480165030404030382062100");
 type Aes256GcmNonce = Nonce<<Aes256Gcm as AeadCore>::NonceSize>;
 
 const fn hex_nibble(value: u8) -> u8 {
@@ -82,7 +79,10 @@ fn encode_hash_frame(purpose: &str, fields: &[(u16, u8, Vec<u8>)]) -> Vec<u8> {
     );
     let mut previous = 0;
     for (id, field_type, value) in fields {
-        assert!(*id > previous, "hash-frame field IDs must be strictly increasing");
+        assert!(
+            *id > previous,
+            "hash-frame field IDs must be strictly increasing"
+        );
         previous = *id;
         output.extend_from_slice(&id.to_be_bytes());
         output.push(*field_type);
@@ -100,7 +100,10 @@ fn encode_hash_frame(purpose: &str, fields: &[(u16, u8, Vec<u8>)]) -> Vec<u8> {
 fn framed_identity(purpose: &str, profile: &str, frame: &[u8]) -> String {
     let preimage = encode_hash_frame(
         purpose,
-        &[(1, 0x02, profile.as_bytes().to_vec()), (2, 0x01, frame.to_vec())],
+        &[
+            (1, 0x02, profile.as_bytes().to_vec()),
+            (2, 0x01, frame.to_vec()),
+        ],
     );
     hex::encode(sha3_512(&preimage))
 }
@@ -111,7 +114,9 @@ fn aes_kw_wrap(kek: &[u8], key_data: &[u8]) -> Vec<u8> {
     let cipher = Aes256::new_from_slice(kek).expect("AES-256 KEK");
     let n = key_data.len() / 8;
     let mut a = [0xa6_u8; 8];
-    let mut r = key_data.chunks_exact(8).map(<[u8; 8]>::try_from)
+    let mut r = key_data
+        .chunks_exact(8)
+        .map(<[u8; 8]>::try_from)
         .map(Result::unwrap)
         .collect::<Vec<_>>();
     for j in 0..6 {
@@ -208,17 +213,19 @@ fn rust_executes_the_shared_composition_crypto_and_identity_kat() {
     let dek = bytes(inputs, "dek");
     let payload_domain = bytes(inputs, "payloadDomain");
     let payload_context = bytes(expected, "payloadContextHex");
-    let kenc = kmac256(&dek, &payload_context, 32, "QV-v3 payload encryption key")
-        .expect("KMAC Kenc");
-    let kiv = kmac256(&dek, &payload_context, 32, "QV-v3 payload IV key")
-        .expect("KMAC Kiv");
+    let kenc =
+        kmac256(&dek, &payload_context, 32, "QV-v3 payload encryption key").expect("KMAC Kenc");
+    let kiv = kmac256(&dek, &payload_context, 32, "QV-v3 payload IV key").expect("KMAC Kiv");
     assert_eq!(hex::encode(&kenc), string(expected, "kencHex"));
     assert_eq!(hex::encode(&kiv), string(expected, "kivHex"));
-    let nonce_prefix = kmac256(&kiv, &payload_domain, 8, "QV-v3 payload nonce prefix")
-        .expect("KMAC nonce prefix");
+    let nonce_prefix =
+        kmac256(&kiv, &payload_domain, 8, "QV-v3 payload nonce prefix").expect("KMAC nonce prefix");
     let mut nonce = nonce_prefix.clone();
     nonce.extend_from_slice(&[0; 4]);
-    assert_eq!(hex::encode(&nonce_prefix), string(expected, "noncePrefixHex"));
+    assert_eq!(
+        hex::encode(&nonce_prefix),
+        string(expected, "noncePrefixHex")
+    );
     assert_eq!(hex::encode(&nonce), string(expected, "nonceHex"));
 
     let plaintext = bytes(inputs, "plaintextHex");
@@ -226,7 +233,13 @@ fn rust_executes_the_shared_composition_crypto_and_identity_kat() {
     let cipher = Aes256Gcm::new_from_slice(&kenc).expect("AES-256-GCM key");
     let nonce = Aes256GcmNonce::try_from(nonce.as_slice()).expect("AES-GCM nonce");
     let encrypted = cipher
-        .encrypt(&nonce, Payload { msg: &plaintext, aad: &aad })
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: &plaintext,
+                aad: &aad,
+            },
+        )
         .expect("AES-256-GCM composition encryption");
     assert_eq!(
         hex::encode(&encrypted[..encrypted.len() - 16]),
@@ -239,20 +252,20 @@ fn rust_executes_the_shared_composition_crypto_and_identity_kat() {
 
     let recovery_secret = bytes(inputs, "recoverySecret");
     let slot_context = bytes(expected, "slotContextHex");
-    let kek = kmac256(&recovery_secret, &slot_context, 32, "QV-v3 slot KEK")
-        .expect("KMAC slot KEK");
+    let kek =
+        kmac256(&recovery_secret, &slot_context, 32, "QV-v3 slot KEK").expect("KMAC slot KEK");
     assert_eq!(hex::encode(&kek), string(expected, "kekHex"));
     assert_eq!(
         hex::encode(aes_kw_wrap(&kek, &dek)),
         string(expected, "wrappedDekHex")
     );
     let tag_key_context = bytes(expected, "slotTagKeyContextHex");
-    let slot_tag_key = kmac256(&dek, &tag_key_context, 32, "QV-v3 slot-set tag key")
-        .expect("KMAC slot tag key");
+    let slot_tag_key =
+        kmac256(&dek, &tag_key_context, 32, "QV-v3 slot-set tag key").expect("KMAC slot tag key");
     assert_eq!(hex::encode(&slot_tag_key), string(expected, "kslotTagHex"));
     let tag_input = bytes(expected, "slotTagInputHex");
-    let tag = kmac256(&slot_tag_key, &tag_input, 32, "QV-v3 slot-set tag")
-        .expect("KMAC slot-set tag");
+    let tag =
+        kmac256(&slot_tag_key, &tag_input, 32, "QV-v3 slot-set tag").expect("KMAC slot-set tag");
     assert_eq!(hex::encode(tag), string(expected, "slotSetTagHex"));
 
     let payload_frame = bytes(expected, "payloadFrameHex");
@@ -280,14 +293,29 @@ fn rust_executes_the_shared_ml_kem_key_object_kat() {
     let seed = bytes(inputs, "seedHex");
     let pairwise_message = bytes(inputs, "pairwiseMessageHex");
     let result = execute_ml_kem_kat(&seed, &pairwise_message);
-    assert_eq!(sha3_512_hex(&result.public_key), string(expected, "rawEncapsulationKeySha3_512"));
-    assert_eq!(sha3_512_hex(&result.secret_key), string(expected, "expandedDecapsulationKeySha3_512"));
-    assert_eq!(sha3_512_hex(&result.ciphertext), string(expected, "pairwiseCiphertextSha3_512"));
-    assert_eq!(hex::encode(result.shared_secret), string(expected, "pairwiseSharedSecretHex"));
+    assert_eq!(
+        sha3_512_hex(&result.public_key),
+        string(expected, "rawEncapsulationKeySha3_512")
+    );
+    assert_eq!(
+        sha3_512_hex(&result.secret_key),
+        string(expected, "expandedDecapsulationKeySha3_512")
+    );
+    assert_eq!(
+        sha3_512_hex(&result.ciphertext),
+        string(expected, "pairwiseCiphertextSha3_512")
+    );
+    assert_eq!(
+        hex::encode(result.shared_secret),
+        string(expected, "pairwiseSharedSecretHex")
+    );
 
     let mut seed_wrapper = SEED_WRAPPER_PREFIX.to_vec();
     seed_wrapper.extend_from_slice(&seed);
-    assert_eq!(hex::encode(seed_wrapper), string(expected, "seedWrapperHex"));
+    assert_eq!(
+        hex::encode(seed_wrapper),
+        string(expected, "seedWrapperHex")
+    );
     let mut spki = SPKI_PREFIX.to_vec();
     spki.extend_from_slice(&result.public_key);
     assert_eq!(sha3_512_hex(&spki), string(expected, "spkiSha3_512"));
@@ -306,12 +334,18 @@ fn rust_executes_the_shared_ml_kem_key_object_kat() {
             (4, 0x01, result.public_key),
         ],
     );
-    assert_eq!(hex::encode(sha3_512(&reference_frame)), string(key_ref, "digestValue"));
+    assert_eq!(
+        hex::encode(sha3_512(&reference_frame)),
+        string(key_ref, "digestValue")
+    );
     assert_eq!(string(key_ref, "digestAlgorithm"), "QV-DIGEST-SHA3-512-v1");
     assert_eq!(string(key_ref, "objectType"), "public-key");
     assert_eq!(field(&kat, "testOnly")["conformingV3Bytes"], false);
     assert_eq!(field(&kat, "testOnly")["productionEntropySource"], false);
-    assert_eq!(field(&kat, "testOnly")["providerQualificationEvidence"], false);
+    assert_eq!(
+        field(&kat, "testOnly")["providerQualificationEvidence"],
+        false
+    );
 }
 
 #[test]
@@ -321,19 +355,40 @@ fn rust_provider_primitives_match_public_kats_and_fail_closed_crypto_negatives()
         string(&corpus, "format"),
         "quantum-vault-v3-provider-public-kat-corpus/v1"
     );
-    assert_eq!(string(&corpus, "status"), "proposed-disabled-public-test-data");
+    assert_eq!(
+        string(&corpus, "status"),
+        "proposed-disabled-public-test-data"
+    );
     let vectors = field(&corpus, "vectors");
-    assert_eq!(sha3_512_hex(&[]), string(field(vectors, "sha3_512"), "emptyHex"));
+    assert_eq!(
+        sha3_512_hex(&[]),
+        string(field(vectors, "sha3_512"), "emptyHex")
+    );
 
     let kmac = field(vectors, "kmac");
     let key = bytes(kmac, "keyHex");
     let message = bytes(kmac, "messageHex");
     let customization = string(kmac, "customization");
-    assert_eq!(hex::encode(kmac256(&key, &message, 8, customization).unwrap()), string(kmac, "l64Hex"));
-    assert_eq!(hex::encode(kmac256(&key, &message, 32, customization).unwrap()), string(kmac, "l256Hex"));
-    assert_eq!(hex::encode(kmac256(&key, &message, 64, customization).unwrap()), string(kmac, "l512Hex"));
-    assert_ne!(hex::encode(kmac256(&key, &message, 64, customization).unwrap()), string(kmac, "l64Hex"));
-    assert_ne!(hex::encode(kmac256(&key, &message, 4, customization).unwrap()), string(kmac, "l256Hex"));
+    assert_eq!(
+        hex::encode(kmac256(&key, &message, 8, customization).unwrap()),
+        string(kmac, "l64Hex")
+    );
+    assert_eq!(
+        hex::encode(kmac256(&key, &message, 32, customization).unwrap()),
+        string(kmac, "l256Hex")
+    );
+    assert_eq!(
+        hex::encode(kmac256(&key, &message, 64, customization).unwrap()),
+        string(kmac, "l512Hex")
+    );
+    assert_ne!(
+        hex::encode(kmac256(&key, &message, 64, customization).unwrap()),
+        string(kmac, "l64Hex")
+    );
+    assert_ne!(
+        hex::encode(kmac256(&key, &message, 4, customization).unwrap()),
+        string(kmac, "l256Hex")
+    );
 
     let gcm = field(vectors, "aesGcm");
     let gcm_key = bytes(gcm, "keyHex");
@@ -343,13 +398,25 @@ fn rust_provider_primitives_match_public_kats_and_fail_closed_crypto_negatives()
     let cipher = Aes256Gcm::new_from_slice(&gcm_key).expect("AES-GCM KAT key");
     let nonce = Aes256GcmNonce::try_from(nonce_bytes.as_slice()).expect("AES-GCM KAT nonce");
     let encrypted = cipher
-        .encrypt(&nonce, Payload { msg: &plaintext, aad: &aad })
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: &plaintext,
+                aad: &aad,
+            },
+        )
         .expect("AES-GCM KAT encrypt");
     assert_eq!(hex::encode(&encrypted), string(gcm, "ciphertextAndTagHex"));
     let mut altered = encrypted;
     *altered.last_mut().expect("GCM tag") ^= 1;
     assert!(cipher
-        .decrypt(&nonce, Payload { msg: &altered, aad: &aad })
+        .decrypt(
+            &nonce,
+            Payload {
+                msg: &altered,
+                aad: &aad
+            }
+        )
         .is_err());
     assert!(Aes256Gcm::new_from_slice(&[0_u8; 31]).is_err());
 
@@ -358,7 +425,10 @@ fn rust_provider_primitives_match_public_kats_and_fail_closed_crypto_negatives()
     let key_data = bytes(kw, "keyDataHex");
     let wrapped = aes_kw_wrap(&kek, &key_data);
     assert_eq!(hex::encode(&wrapped), string(kw, "wrappedHex"));
-    assert_eq!(aes_kw_unwrap(&kek, &wrapped).as_deref(), Some(key_data.as_slice()));
+    assert_eq!(
+        aes_kw_unwrap(&kek, &wrapped).as_deref(),
+        Some(key_data.as_slice())
+    );
     let mut altered_wrap = wrapped;
     altered_wrap[0] ^= 1;
     assert!(aes_kw_unwrap(&kek, &altered_wrap).is_none());
@@ -366,9 +436,18 @@ fn rust_provider_primitives_match_public_kats_and_fail_closed_crypto_negatives()
 
     let ml_kem = field(vectors, "mlKem1024");
     let result = execute_ml_kem_kat(&bytes(ml_kem, "seedHex"), &bytes(ml_kem, "messageHex"));
-    assert_eq!(sha3_512_hex(&result.public_key), string(ml_kem, "publicKeySha3_512"));
-    assert_eq!(sha3_512_hex(&result.ciphertext), string(ml_kem, "ciphertextSha3_512"));
-    assert_eq!(hex::encode(result.shared_secret), string(ml_kem, "sharedSecretHex"));
+    assert_eq!(
+        sha3_512_hex(&result.public_key),
+        string(ml_kem, "publicKeySha3_512")
+    );
+    assert_eq!(
+        sha3_512_hex(&result.ciphertext),
+        string(ml_kem, "ciphertextSha3_512")
+    );
+    assert_eq!(
+        hex::encode(result.shared_secret),
+        string(ml_kem, "sharedSecretHex")
+    );
 
     let negative_cases = field(&corpus, "negativeCases")
         .as_array()
@@ -378,6 +457,14 @@ fn rust_provider_primitives_match_public_kats_and_fail_closed_crypto_negatives()
         .iter()
         .map(|entry| string(entry, "id"))
         .collect::<Vec<_>>();
-    assert_eq!(ids.iter().copied().collect::<std::collections::BTreeSet<_>>().len(), ids.len());
-    assert!(negative_cases.iter().all(|entry| !string(entry, "expected").is_empty()));
+    assert_eq!(
+        ids.iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        ids.len()
+    );
+    assert!(negative_cases
+        .iter()
+        .all(|entry| !string(entry, "expected").is_empty()));
 }

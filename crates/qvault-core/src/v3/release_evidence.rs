@@ -154,27 +154,27 @@ fn u16_at(bytes: &[u8], offset: usize) -> ReleaseEvidenceResult<u16> {
     let value = bytes
         .get(offset..offset + 2)
         .ok_or_else(|| ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::Truncated))?;
-    Ok(u16::from_be_bytes(
-        value.try_into().map_err(|_| ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::Truncated))?,
-    ))
+    Ok(u16::from_be_bytes(value.try_into().map_err(|_| {
+        ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::Truncated)
+    })?))
 }
 
 fn u32_at(bytes: &[u8], offset: usize) -> ReleaseEvidenceResult<u32> {
     let value = bytes
         .get(offset..offset + 4)
         .ok_or_else(|| ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::Truncated))?;
-    Ok(u32::from_be_bytes(
-        value.try_into().map_err(|_| ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::Truncated))?,
-    ))
+    Ok(u32::from_be_bytes(value.try_into().map_err(|_| {
+        ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::Truncated)
+    })?))
 }
 
 fn u64_at(bytes: &[u8], offset: usize) -> ReleaseEvidenceResult<u64> {
     let value = bytes
         .get(offset..offset + 8)
         .ok_or_else(|| ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::Truncated))?;
-    Ok(u64::from_be_bytes(
-        value.try_into().map_err(|_| ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::Truncated))?,
-    ))
+    Ok(u64::from_be_bytes(value.try_into().map_err(|_| {
+        ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::Truncated)
+    })?))
 }
 
 fn parse_reference(value: &Value) -> ReleaseEvidenceResult<TypedReference> {
@@ -214,9 +214,9 @@ fn valid_ascii_id(value: &str) -> bool {
     !bytes.is_empty()
         && bytes.len() <= 128
         && bytes[0].is_ascii_alphanumeric()
-        && bytes.iter().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'/' | b'-')
-        })
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'/' | b'-'))
 }
 
 fn valid_portable_path(value: &str) -> bool {
@@ -225,7 +225,11 @@ fn valid_portable_path(value: &str) -> bool {
         && value.is_ascii()
         && !value.contains('\\')
         && value.split('/').all(|segment| {
-            let stem = segment.split('.').next().unwrap_or_default().to_ascii_uppercase();
+            let stem = segment
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase();
             let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
                 || (stem.len() == 4
                     && (stem.starts_with("COM") || stem.starts_with("LPT"))
@@ -246,7 +250,13 @@ fn parse_manifest(value: &Value) -> ReleaseEvidenceResult<(TypedReference, Vec<M
         .ok_or_else(|| ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::ManifestInvalid))?;
     if !exact_keys(
         map,
-        &["carrierProfile", "entries", "format", "generation", "rootReference"],
+        &[
+            "carrierProfile",
+            "entries",
+            "format",
+            "generation",
+            "rootReference",
+        ],
     ) || map.get("carrierProfile").and_then(Value::as_str) != Some(CARRIER_PROFILE)
         || map.get("format").and_then(Value::as_str)
             != Some("quantum-vault-v3-release-evidence-carrier-manifest/v1")
@@ -254,10 +264,10 @@ fn parse_manifest(value: &Value) -> ReleaseEvidenceResult<(TypedReference, Vec<M
     {
         return fail(ReleaseEvidenceErrorCode::ManifestInvalid);
     }
-    let root = parse_reference(
-        map.get("rootReference")
-            .ok_or_else(|| ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::ManifestInvalid))?,
-    )?;
+    let root =
+        parse_reference(map.get("rootReference").ok_or_else(|| {
+            ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::ManifestInvalid)
+        })?)?;
     if root.object_type != "release-evidence-snapshot" {
         return fail(ReleaseEvidenceErrorCode::ManifestInvalid);
     }
@@ -276,8 +286,10 @@ fn parse_manifest(value: &Value) -> ReleaseEvidenceResult<(TypedReference, Vec<M
         let entry = value
             .as_object()
             .ok_or_else(|| ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::ManifestInvalid))?;
-        if !exact_keys(entry, &["byteLength", "kind", "mediaType", "path", "reference"])
-        {
+        if !exact_keys(
+            entry,
+            &["byteLength", "kind", "mediaType", "path", "reference"],
+        ) {
             return fail(ReleaseEvidenceErrorCode::ManifestInvalid);
         }
         let byte_length = entry
@@ -317,11 +329,9 @@ fn parse_manifest(value: &Value) -> ReleaseEvidenceResult<(TypedReference, Vec<M
             return fail(ReleaseEvidenceErrorCode::ManifestInvalid);
         }
         previous_path = Some(path);
-        let reference = parse_reference(
-            entry
-                .get("reference")
-                .ok_or_else(|| ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::ManifestInvalid))?,
-        )?;
+        let reference = parse_reference(entry.get("reference").ok_or_else(|| {
+            ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::ManifestInvalid)
+        })?)?;
         if (kind == EntryKind::Resource) != (reference.object_type == "build-artifact")
             || !references.insert(reference.key())
         {
@@ -374,9 +384,9 @@ fn visit_graph(
     if !active.insert(key.to_owned()) {
         return fail(ReleaseEvidenceErrorCode::GraphCycle);
     }
-    let next = dependencies
-        .get(key)
-        .ok_or_else(|| ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::MissingGraphReference))?;
+    let next = dependencies.get(key).ok_or_else(|| {
+        ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::MissingGraphReference)
+    })?;
     for dependency in next {
         visit_graph(dependency, dependencies, active, visited)?;
     }
@@ -385,7 +395,9 @@ fn visit_graph(
     Ok(())
 }
 
-pub fn verify_release_evidence_carrier(bytes: &[u8]) -> ReleaseEvidenceResult<ReleaseEvidenceReport> {
+pub fn verify_release_evidence_carrier(
+    bytes: &[u8],
+) -> ReleaseEvidenceResult<ReleaseEvidenceReport> {
     if bytes.len() > MAXIMUM_CARRIER_BYTES {
         return fail(ReleaseEvidenceErrorCode::ResourceLimit);
     }
@@ -490,7 +502,9 @@ pub fn verify_release_evidence_carrier(bytes: &[u8]) -> ReleaseEvidenceResult<Re
                         ..JsonDecoderLimits::default()
                     },
                 )
-                .map_err(|_| ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::ManifestInvalid))?;
+                .map_err(|_| {
+                    ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::ManifestInvalid)
+                })?;
                 if object.value.get("objectType").and_then(Value::as_str)
                     != Some(entry.reference.object_type.as_str())
                 {
@@ -509,7 +523,9 @@ pub fn verify_release_evidence_carrier(bytes: &[u8]) -> ReleaseEvidenceResult<Re
                         },
                     ],
                 )
-                .map_err(|_| ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::ManifestInvalid))?;
+                .map_err(|_| {
+                    ReleaseEvidenceError::new(ReleaseEvidenceErrorCode::ManifestInvalid)
+                })?;
                 let mut references = BTreeSet::new();
                 collect_references(&object.value, &mut references)?;
                 (digest, references)
@@ -521,7 +537,10 @@ pub fn verify_release_evidence_carrier(bytes: &[u8]) -> ReleaseEvidenceResult<Re
                 EntryKind::Object => ReleaseEvidenceErrorCode::PackageObjectIdentityMismatch,
             });
         }
-        if references.iter().any(|reference| !available.contains(reference)) {
+        if references
+            .iter()
+            .any(|reference| !available.contains(reference))
+        {
             return fail(ReleaseEvidenceErrorCode::MissingGraphReference);
         }
         dependencies.insert(entry.reference.key(), references);

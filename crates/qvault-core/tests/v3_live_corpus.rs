@@ -9,15 +9,18 @@ use serde_json::Value;
 const CORPUS_ROOT: &str = "tests/data/corpus/v3";
 const INDEX_BYTES: &[u8] = include_bytes!("data/corpus/v3/index.json");
 const INDEX_SHA3_512: &str = "babffc3616435422d66d7b2381add32aec95b73559416b4317e06e8f0f232795aba9a55b1d6bc511c34c1bc010a7efdea783f4e1af37483f25799f420e98250c";
-const REQUIRED_HANDLERS: &[&str] = &[
-    "crypto-suite-composition",
-    "format-decoder",
-    "merkle",
-    "ml-kem-key-object",
-    "preimage-identities",
-    "provider-public-kats",
-    "qsig",
-    "release-evidence-instances",
+const RUST_HANDLER_TEST_TARGETS: &[(&str, &str)] = &[
+    ("crypto-suite-composition", "v3_crypto_corpus.rs"),
+    ("format-decoder", "v3_format_corpus.rs"),
+    ("merkle", "v3_merkle_corpus.rs"),
+    ("ml-kem-key-object", "v3_crypto_corpus.rs"),
+    ("preimage-identities", "v3_live_corpus.rs"),
+    ("provider-public-kats", "v3_crypto_corpus.rs"),
+    ("qsig", "v3_qsig_corpus.rs"),
+    (
+        "release-evidence-instances",
+        "v3_release_evidence_corpus.rs",
+    ),
 ];
 
 fn field<'a>(value: &'a Value, name: &str) -> &'a Value {
@@ -34,9 +37,9 @@ fn string<'a>(value: &'a Value, name: &str) -> &'a str {
 
 fn mirrored_path(repository_path: &str) -> PathBuf {
     const PREFIX: &str = "docs/schema/corpus/v3/";
-    let relative = repository_path
-        .strip_prefix(PREFIX)
-        .unwrap_or_else(|| panic!("V3 corpus path is outside the public corpus: {repository_path}"));
+    let relative = repository_path.strip_prefix(PREFIX).unwrap_or_else(|| {
+        panic!("V3 corpus path is outside the public corpus: {repository_path}")
+    });
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(CORPUS_ROOT)
         .join(relative)
@@ -77,7 +80,10 @@ fn encode_preimage_frame(kat: &Value) -> Vec<u8> {
                 .expect("preimage field id must be unsigned"),
         )
         .expect("preimage field id must fit u16");
-        assert!(id > previous_id, "preimage field IDs must be strictly increasing");
+        assert!(
+            id > previous_id,
+            "preimage field IDs must be strictly increasing"
+        );
         previous_id = id;
         let type_code = match string(record, "type") {
             "OCTETS" => 0x01,
@@ -107,11 +113,11 @@ fn encode_preimage_frame(kat: &Value) -> Vec<u8> {
 fn shared_live_manifest_has_a_closed_offline_disabled_handler_inventory() {
     assert_eq!(sha3_512_hex(INDEX_BYTES), INDEX_SHA3_512);
     let index = parse_json_bytes_strict(INDEX_BYTES).expect("strict V3 corpus index");
+    assert_eq!(string(&index, "format"), "quantum-vault-v3-corpus-index/v1");
     assert_eq!(
-        string(&index, "format"),
-        "quantum-vault-v3-corpus-index/v1"
+        string(&index, "status"),
+        "partial-proposed-disabled-vectors"
     );
-    assert_eq!(string(&index, "status"), "partial-proposed-disabled-vectors");
     let live = field(&index, "liveExecution");
     assert_eq!(
         string(live, "format"),
@@ -122,26 +128,50 @@ fn shared_live_manifest_has_a_closed_offline_disabled_handler_inventory() {
     let handlers = field(live, "handlers")
         .as_array()
         .expect("live handlers must be an array");
-    let ids: Vec<_> = handlers.iter().map(|handler| string(handler, "id")).collect();
-    assert_eq!(ids, REQUIRED_HANDLERS);
-    assert_eq!(ids.iter().copied().collect::<BTreeSet<_>>().len(), ids.len());
+    let ids: Vec<_> = handlers
+        .iter()
+        .map(|handler| string(handler, "id"))
+        .collect();
+    let registered_ids = RUST_HANDLER_TEST_TARGETS
+        .iter()
+        .map(|(id, _)| *id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids, registered_ids);
+    assert_eq!(
+        ids.iter().copied().collect::<BTreeSet<_>>().len(),
+        ids.len()
+    );
+    for (_, target) in RUST_HANDLER_TEST_TARGETS {
+        assert!(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join(target)
+                .is_file(),
+            "missing Rust live-handler test target {target}"
+        );
+    }
 
     for handler in handlers {
         let path = string(handler, "path");
-        assert!(mirrored_path(path).is_file(), "missing mirrored vector {path}");
+        assert!(
+            mirrored_path(path).is_file(),
+            "missing mirrored vector {path}"
+        );
         let lanes = field(handler, "resultLanes")
             .as_array()
             .expect("result lanes must be an array");
-        assert!(!lanes.is_empty(), "{} has no result lanes", string(handler, "id"));
+        assert!(
+            !lanes.is_empty(),
+            "{} has no result lanes",
+            string(handler, "id")
+        );
         assert!(lanes.iter().all(Value::is_string));
     }
 }
 
 #[test]
 fn rust_reconstructs_and_hashes_all_twenty_shared_preimage_kats() {
-    let index = parse_file(&mirrored_path(
-        "docs/schema/corpus/v3/preimages/index.json",
-    ));
+    let index = parse_file(&mirrored_path("docs/schema/corpus/v3/preimages/index.json"));
     assert_eq!(
         string(&index, "format"),
         "quantum-vault-v3-preimage-vector-index/v1"
@@ -155,10 +185,9 @@ fn rust_reconstructs_and_hashes_all_twenty_shared_preimage_kats() {
     for vector in vectors {
         let id = string(vector, "preimageId");
         assert!(ids.insert(id), "duplicate preimage vector {id}");
-        for (path_field, digest_field) in [
-            ("katPath", "katSha3_512"),
-            ("sourcePath", "sourceSha3_512"),
-        ] {
+        for (path_field, digest_field) in
+            [("katPath", "katSha3_512"), ("sourcePath", "sourceSha3_512")]
+        {
             let bytes = fs::read(mirrored_path(string(vector, path_field)))
                 .unwrap_or_else(|error| panic!("read {id}/{path_field}: {error}"));
             assert_eq!(sha3_512_hex(&bytes), string(vector, digest_field), "{id}");
@@ -169,7 +198,11 @@ fn rust_reconstructs_and_hashes_all_twenty_shared_preimage_kats() {
         assert_eq!(string(&kat, "preimageProfile"), "qv-hash-frame-v1");
         assert_eq!(string(&kat, "expectedDigestAlgorithm"), "SHA3-512");
         let frame = encode_preimage_frame(&kat);
-        assert_eq!(hex::encode(&frame), string(&kat, "expectedFrameHex"), "{id}");
+        assert_eq!(
+            hex::encode(&frame),
+            string(&kat, "expectedFrameHex"),
+            "{id}"
+        );
         let digest = hex::encode(sha3_512(&frame));
         assert_eq!(digest, string(&kat, "expectedDigestValue"), "{id}");
         assert_eq!(digest, string(vector, "expectedDigestValue"), "{id}");

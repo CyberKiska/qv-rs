@@ -87,6 +87,11 @@ cargo test --workspace --all-targets --locked
 cargo test --workspace --all-targets --all-features --locked
 ```
 
+The shared exploratory-disabled V3 corpus has a dedicated offline lane after
+dependencies are resolved. It executes the Rust decoder, Merkle, preimage,
+composition, ML-KEM, provider primitive, QSIG, and release-evidence handlers
+with `CARGO_NET_OFFLINE=true`; no JavaScript checkout or runtime is used.
+
 Run focused successor fixtures:
 
 ```bash
