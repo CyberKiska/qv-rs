@@ -119,6 +119,16 @@ const MERKLE_NODE_FIELDS: &[FieldDefinition] = &[
     definition(2, FieldType::Octets),
     definition(3, FieldType::Octets),
 ];
+const PUBLIC_KEY_REFERENCE_FIELDS: &[FieldDefinition] = &[
+    definition(1, FieldType::AsciiId),
+    definition(2, FieldType::AsciiId),
+    definition(3, FieldType::AsciiId),
+    definition(4, FieldType::Octets),
+];
+const SIGNATURE_REQUEST_MATCH_FIELDS: &[FieldDefinition] = &[
+    definition(1, FieldType::AsciiId),
+    definition(2, FieldType::CanonicalJcs),
+];
 
 pub const ARCHIVE_STATE_ID: Purpose = Purpose {
     purpose_id: "archive-state-id/v1",
@@ -150,6 +160,11 @@ pub const PUBLIC_DESCRIPTION_ID: Purpose = Purpose {
     object_type: "public-description",
     fields: CANONICAL_OBJECT_FIELD,
 };
+pub const PUBLIC_KEY_REFERENCE: Purpose = Purpose {
+    purpose_id: "public-key-reference/v1",
+    object_type: "public-key",
+    fields: PUBLIC_KEY_REFERENCE_FIELDS,
+};
 pub const RECOVERY_CLOSURE_ID: Purpose = Purpose {
     purpose_id: "recovery-closure-id/v1",
     object_type: "recovery-closure",
@@ -159,6 +174,11 @@ pub const RECOVERY_ROUTE_ID: Purpose = Purpose {
     purpose_id: "recovery-route-id/v1",
     object_type: "recovery-route",
     fields: CANONICAL_OBJECT_FIELD,
+};
+pub const SIGNATURE_REQUEST_MATCH: Purpose = Purpose {
+    purpose_id: "signature-request-match/v1",
+    object_type: "signature-request-match",
+    fields: SIGNATURE_REQUEST_MATCH_FIELDS,
 };
 pub const MERKLE_NODE_HASH: Purpose = Purpose {
     purpose_id: "cohort-merkle-node/v1",

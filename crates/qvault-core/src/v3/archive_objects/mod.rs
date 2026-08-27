@@ -7,6 +7,7 @@ pub mod participant_set;
 pub mod public_description;
 pub mod recovery_closure;
 pub mod recovery_route;
+pub mod signature_input;
 
 pub use common::{
     ArchiveObjectError, ArchiveObjectErrorCode, ArchiveObjectResult, ParsedArchiveObject,
