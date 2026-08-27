@@ -16,6 +16,7 @@ pub mod qcont;
 pub mod qenc;
 mod rng;
 pub mod sss;
+pub mod v3;
 
 pub use auth::{
     AuthPolicy, AuthPolicyLevel, AuthenticityReport, NamedBinaryArtifact, VerificationInputs,
