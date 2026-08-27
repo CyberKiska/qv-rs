@@ -1,0 +1,334 @@
+use std::fmt::{Display, Formatter};
+
+use fips204::traits::{SerDes, Verifier};
+
+use crate::v3::archive_objects::signature_input::{
+    read_signature_input, SignatureInput, SIGNATURE_SUITE_ID,
+};
+
+use super::ml_dsa_87_key::{
+    derive_public_key_reference, validate_raw_public_key, PUBLIC_KEY_BYTES,
+};
+
+pub const MAGIC: [u8; 4] = *b"QVSG";
+pub const WRAPPER_VERSION: u16 = 1;
+pub const FORMAT_GENERATION: u16 = 3;
+pub const SUITE_CODE_ML_DSA_87_PURE: u16 = 1;
+pub const HEADER_BYTES: usize = 24;
+pub const SIGNATURE_INPUT_MAXIMUM_BYTES: usize = 16_384;
+pub const ML_DSA_87_SIGNATURE_BYTES: usize = 4_627;
+pub const MAXIMUM_BYTES: usize =
+    HEADER_BYTES + SIGNATURE_INPUT_MAXIMUM_BYTES + ML_DSA_87_SIGNATURE_BYTES + PUBLIC_KEY_BYTES;
+pub const NATIVE_CONTEXT: &[u8] = &[];
+
+const FLAG_EMBEDDED_RAW_PUBLIC_KEY: u16 = 1;
+const KNOWN_FLAGS: u16 = FLAG_EMBEDDED_RAW_PUBLIC_KEY;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QsigErrorCode {
+    FormatInvalid,
+    KeyReferenceMismatch,
+    PurposeContextInvalid,
+    ResourceLimit,
+    UnsupportedGeneration,
+    UnsupportedSuite,
+}
+
+impl QsigErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FormatInvalid => "format-invalid",
+            Self::KeyReferenceMismatch => "key-reference-mismatch",
+            Self::PurposeContextInvalid => "purpose-context-invalid",
+            Self::ResourceLimit => "resource-limit",
+            Self::UnsupportedGeneration => "unsupported-generation",
+            Self::UnsupportedSuite => "unsupported-suite",
+        }
+    }
+
+    const fn message(self) -> &'static str {
+        match self {
+            Self::FormatInvalid => "V3 QSIG format is invalid",
+            Self::KeyReferenceMismatch => "V3 QSIG public-key reference does not match",
+            Self::PurposeContextInvalid => "V3 QSIG purpose or authorization context is invalid",
+            Self::ResourceLimit => "V3 QSIG resource limit exceeded",
+            Self::UnsupportedGeneration => "V3 QSIG generation is unsupported",
+            Self::UnsupportedSuite => "V3 QSIG suite is unsupported",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct QsigError {
+    code: QsigErrorCode,
+}
+
+impl QsigError {
+    pub const fn new(code: QsigErrorCode) -> Self {
+        Self { code }
+    }
+
+    pub const fn code(self) -> QsigErrorCode {
+        self.code
+    }
+}
+
+impl Display for QsigError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.code.message())
+    }
+}
+
+impl std::error::Error for QsigError {}
+
+pub type QsigResult<T> = Result<T, QsigError>;
+
+fn fail<T>(code: QsigErrorCode) -> QsigResult<T> {
+    Err(QsigError::new(code))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InspectedQsig {
+    pub authorization: &'static str,
+    pub carrier_bytes: Vec<u8>,
+    pub conforming_bytes_enabled: bool,
+    pub context_mode: &'static str,
+    pub embedded_public_key: Option<[u8; PUBLIC_KEY_BYTES]>,
+    pub flags: u16,
+    pub format_generation: u16,
+    pub production_eligible: bool,
+    pub purpose_eligibility: &'static str,
+    pub release_eligible: bool,
+    pub signature: [u8; ML_DSA_87_SIGNATURE_BYTES],
+    pub signature_input: SignatureInput,
+    pub signature_math: &'static str,
+    pub signature_suite: &'static str,
+    pub status: &'static str,
+    pub suite_accepted: bool,
+    pub suite_code: u16,
+    pub wrapper_version: u16,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerificationReport {
+    pub authorization: &'static str,
+    pub conforming_bytes_enabled: bool,
+    pub evidence_time: &'static str,
+    pub mathematical_inspection_performed: bool,
+    pub operationally_enabled: bool,
+    pub production_eligible: bool,
+    pub purpose_eligibility: &'static str,
+    pub release_eligible: bool,
+    pub signature_math: &'static str,
+    pub signer_identity: &'static str,
+    pub status: &'static str,
+    pub valid: bool,
+    pub valid_signature_can_authorize: bool,
+    pub verifier_id: &'static str,
+}
+
+fn u16be(bytes: &[u8], offset: usize) -> QsigResult<u16> {
+    let value = bytes
+        .get(offset..offset + 2)
+        .ok_or_else(|| QsigError::new(QsigErrorCode::FormatInvalid))?;
+    Ok(u16::from_be_bytes([value[0], value[1]]))
+}
+
+fn u32be(bytes: &[u8], offset: usize) -> QsigResult<usize> {
+    let value = bytes
+        .get(offset..offset + 4)
+        .ok_or_else(|| QsigError::new(QsigErrorCode::FormatInvalid))?;
+    usize::try_from(u32::from_be_bytes([value[0], value[1], value[2], value[3]]))
+        .map_err(|_| QsigError::new(QsigErrorCode::ResourceLimit))
+}
+
+pub fn inspect_qsig(bytes: &[u8]) -> QsigResult<InspectedQsig> {
+    if bytes.len() > MAXIMUM_BYTES {
+        return fail(QsigErrorCode::ResourceLimit);
+    }
+    if bytes.len() < HEADER_BYTES {
+        return fail(QsigErrorCode::FormatInvalid);
+    }
+    if bytes.get(..MAGIC.len()) != Some(MAGIC.as_slice()) {
+        return fail(QsigErrorCode::UnsupportedGeneration);
+    }
+    let wrapper_version = u16be(bytes, 4)?;
+    let format_generation = u16be(bytes, 6)?;
+    if wrapper_version != WRAPPER_VERSION || format_generation != FORMAT_GENERATION {
+        return fail(QsigErrorCode::UnsupportedGeneration);
+    }
+    let flags = u16be(bytes, 8)?;
+    if flags & !KNOWN_FLAGS != 0 {
+        return fail(QsigErrorCode::FormatInvalid);
+    }
+    let suite_code = u16be(bytes, 10)?;
+    if suite_code != SUITE_CODE_ML_DSA_87_PURE {
+        return fail(QsigErrorCode::UnsupportedSuite);
+    }
+    let signature_input_length = u32be(bytes, 12)?;
+    let signature_length = u32be(bytes, 16)?;
+    let public_key_length = u32be(bytes, 20)?;
+    let has_embedded_key = flags & FLAG_EMBEDDED_RAW_PUBLIC_KEY != 0;
+    if signature_input_length == 0 || signature_input_length > SIGNATURE_INPUT_MAXIMUM_BYTES {
+        return fail(QsigErrorCode::ResourceLimit);
+    }
+    if signature_length != ML_DSA_87_SIGNATURE_BYTES
+        || (has_embedded_key && public_key_length != PUBLIC_KEY_BYTES)
+        || (!has_embedded_key && public_key_length != 0)
+    {
+        return fail(QsigErrorCode::FormatInvalid);
+    }
+    let expected_length = HEADER_BYTES
+        .checked_add(signature_input_length)
+        .and_then(|length| length.checked_add(signature_length))
+        .and_then(|length| length.checked_add(public_key_length))
+        .ok_or_else(|| QsigError::new(QsigErrorCode::ResourceLimit))?;
+    if expected_length > MAXIMUM_BYTES {
+        return fail(QsigErrorCode::ResourceLimit);
+    }
+    if bytes.len() != expected_length {
+        return fail(QsigErrorCode::FormatInvalid);
+    }
+    let input_end = HEADER_BYTES + signature_input_length;
+    let signature_end = input_end + signature_length;
+    let signature_input =
+        read_signature_input(&bytes[HEADER_BYTES..input_end]).map_err(|error| {
+            QsigError::new(match error.code() {
+                crate::v3::archive_objects::ArchiveObjectErrorCode::ResourceLimit => {
+                    QsigErrorCode::ResourceLimit
+                }
+                crate::v3::archive_objects::ArchiveObjectErrorCode::UnsupportedSuite => {
+                    QsigErrorCode::UnsupportedSuite
+                }
+                _ => QsigErrorCode::PurposeContextInvalid,
+            })
+        })?;
+    if signature_input
+        .value
+        .get("signatureSuite")
+        .and_then(serde_json::Value::as_str)
+        != Some(SIGNATURE_SUITE_ID)
+    {
+        return fail(QsigErrorCode::UnsupportedSuite);
+    }
+    let signature = bytes[input_end..signature_end]
+        .try_into()
+        .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
+    let embedded_public_key = if has_embedded_key {
+        let key = validate_raw_public_key(&bytes[signature_end..])
+            .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
+        let reference = derive_public_key_reference(&key)
+            .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
+        if reference.reference != signature_input.signer_key_ref {
+            return fail(QsigErrorCode::KeyReferenceMismatch);
+        }
+        Some(key)
+    } else {
+        None
+    };
+    Ok(InspectedQsig {
+        authorization: signature_input.authorization,
+        carrier_bytes: bytes.to_vec(),
+        conforming_bytes_enabled: false,
+        context_mode: signature_input.context_mode,
+        embedded_public_key,
+        flags,
+        format_generation,
+        production_eligible: false,
+        purpose_eligibility: signature_input.purpose_eligibility,
+        release_eligible: false,
+        signature,
+        signature_input,
+        signature_math: "not-evaluated",
+        signature_suite: SIGNATURE_SUITE_ID,
+        status: "exploratory-disabled",
+        suite_accepted: false,
+        suite_code,
+        wrapper_version,
+    })
+}
+
+pub fn verify_qsig(
+    bytes: &[u8],
+    local_public_key: Option<&[u8]>,
+) -> QsigResult<VerificationReport> {
+    let inspected = inspect_qsig(bytes)?;
+    let public_key = match (local_public_key, inspected.embedded_public_key.as_ref()) {
+        (None, Some(embedded)) => *embedded,
+        (None, None) => return fail(QsigErrorCode::KeyReferenceMismatch),
+        (Some(local), embedded) => {
+            let local = validate_raw_public_key(local)
+                .map_err(|_| QsigError::new(QsigErrorCode::KeyReferenceMismatch))?;
+            if embedded.is_some_and(|value| value != &local) {
+                return fail(QsigErrorCode::KeyReferenceMismatch);
+            }
+            local
+        }
+    };
+    let reference = derive_public_key_reference(&public_key)
+        .map_err(|_| QsigError::new(QsigErrorCode::KeyReferenceMismatch))?;
+    if reference.reference != inspected.signature_input.signer_key_ref {
+        return fail(QsigErrorCode::KeyReferenceMismatch);
+    }
+    let provider_key = fips204::ml_dsa_87::PublicKey::try_from_bytes(public_key)
+        .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
+    let valid = provider_key.verify(
+        &inspected.signature_input.canonical_bytes,
+        &inspected.signature,
+        NATIVE_CONTEXT,
+    );
+    Ok(VerificationReport {
+        authorization: inspected.authorization,
+        conforming_bytes_enabled: false,
+        evidence_time: "not-evaluated",
+        mathematical_inspection_performed: true,
+        operationally_enabled: false,
+        production_eligible: false,
+        purpose_eligibility: inspected.purpose_eligibility,
+        release_eligible: false,
+        signature_math: if valid { "valid" } else { "invalid" },
+        signer_identity: "unanchored",
+        status: "exploratory-disabled",
+        valid,
+        valid_signature_can_authorize: false,
+        verifier_id: "rust-fips204-0.4.6-ml-dsa-87-pure-empty-context",
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn framing_constants_are_exact_and_nonprototype() {
+        assert_eq!(MAGIC, *b"QVSG");
+        assert_ne!(MAGIC, *b"PQSG");
+        assert_eq!(WRAPPER_VERSION, 1);
+        assert_eq!(FORMAT_GENERATION, 3);
+        assert_eq!(SUITE_CODE_ML_DSA_87_PURE, 1);
+        assert!(NATIVE_CONTEXT.is_empty());
+        assert_eq!(MAXIMUM_BYTES, 23_627);
+    }
+
+    #[test]
+    fn short_oversize_and_wrong_generation_fail_before_body_use() {
+        assert_eq!(
+            inspect_qsig(&[0_u8; HEADER_BYTES - 1])
+                .expect_err("short")
+                .code(),
+            QsigErrorCode::FormatInvalid
+        );
+        assert_eq!(
+            inspect_qsig(&vec![0_u8; MAXIMUM_BYTES + 1])
+                .expect_err("oversize")
+                .code(),
+            QsigErrorCode::ResourceLimit
+        );
+        let mut header = [0_u8; HEADER_BYTES];
+        header[..4].copy_from_slice(b"PQSG");
+        assert_eq!(
+            inspect_qsig(&header).expect_err("prototype").code(),
+            QsigErrorCode::UnsupportedGeneration
+        );
+    }
+}
