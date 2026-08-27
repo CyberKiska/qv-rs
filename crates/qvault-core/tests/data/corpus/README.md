@@ -23,6 +23,11 @@ The `v3/vectors/format-decoder.json` mirror is proposed-disabled parser data. It
 
 The `v3/vectors/merkle/cohort-merkle.json` mirror is proposed-disabled public Merkle data. It binds the RFC 9162 tree shape to QV purpose-framed SHA3-512 roots and proofs, while making no VSS, delivery, availability, or production-format claim.
 
+The complete `v3/` mirror also carries the public live-handler manifest and every
+concrete fixture it names. Rust reconstructs every committed V3 preimage frame
+and SHA3-512 identity locally; it never invokes JavaScript or the network. These
+tests remain exploratory-disabled and do not alter the shipped V2 reader or CLI.
+
 ## JSON Schema grammar layer (oracle only)
 
 The normative JSON Schema files live under `quantum-vault/docs/schema/*.schema.json`.

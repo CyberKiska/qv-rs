@@ -1,0 +1,21 @@
+# Quantum Vault v3 corpus manifest
+
+Status: partial proposed-disabled identity groundwork; no conforming v3 artifact bytes
+
+`index.json` maps every checked-in v3 review invariant to named positive, boundary, and negative JavaScript/Rust parity expectations. The named critical cases make the highest-risk substitutions and dependency directions explicit. Its closed `liveExecution` plan separately identifies the concrete vector families that the JavaScript corpus gate executes today; broad expectation rows remain planned until their exact vector bytes and normalized results are committed.
+
+`preimages/index.json` separately inventories source-instance and known-answer pairs for all twenty G0 identity preimages. Each source instance remains proposed-disabled, is validated against its pinned closed schema, and is passed through the authoritative extractor before its exact frame and SHA3-512 result are compared with the committed KAT. These vectors enable no archive or container byte path and make no algorithm-qualification claim.
+
+`crypto-suite/composition.kat.json` is a public deterministic proposed-disabled composition KAT. It fixes the exact KMAC256 contexts and outputs, derived GCM key/nonce/AAD/ciphertext/tag, AES-256-KW wrapped DEK, slot-set authentication, and payload/envelope identities. Its verifier recomputes the result through the current Node Web Crypto and pinned KMAC candidate surfaces; that agreement is a test result, not provider qualification, independent implementation evidence, or permission to emit conforming v3 artifacts.
+
+`key-objects/ml-kem-1024.kat.json` is public deterministic proposed-disabled key-object data. It fixes ADR 005's seed-only RFC 9935/RFC 5958 wrapper, raw encapsulation-key normalization, SPKI adapter, expanded-key checks, public-key reference, and pairwise result. It neither qualifies a provider nor approves an at-rest private-key container.
+
+`release-evidence/index.json` binds one deterministic proposed-disabled `QVRE` carrier and four serialized adversarial mutations. The positive carrier contains all ten synthetic release-evidence package-object roles and their fourteen transitive build-artifact resources; the verifier recomputes every SHA3-512 identity and all cross-object joins. Its status explicitly says synthetic test data is not release evidence. It supplies no real release, preserved dependency archive, authority, approval, current vulnerability conclusion, or successful isolated rebuild.
+
+`vectors/format-decoder.json` is the shared proposed-disabled JavaScript/Rust parser corpus. It covers strict canonical JSON and a test-only bounded binary frame, including duplicate keys, invalid UTF-8, noncanonical JSON, unsafe numbers, resource boundaries, hostile `u64` lengths, unsupported generations, truncation, and trailing data. Its frame magic is a harness value and assigns no production wire format.
+
+`vectors/merkle/cohort-merkle.json` commits the shared proposed-disabled cohort-Merkle roots and every minimal proof for tree sizes 1, 2, 3, 4, 5, 7, 8, 9, and 255. The corpus is produced by the checked-in standard-library Python reference, whose SHA3-512 is bound in the corpus, and is consumed as immutable expected data by JavaScript and Rust. Membership remains only a dealer-asserted set-membership result; it is not VSS, delivery, possession, availability, authority, or time evidence.
+
+An expectation profile is not evidence that a case passes. A case remains `planned` until committed input bytes and expected outputs/rejection classes exist and its language handler executes them. Rust expectations must be implemented from the written contracts and committed values; Rust must not call JavaScript to generate them.
+
+Run `npm run v3:corpus-manifest` to detect invariant omissions, missing lanes, duplicate cases, language asymmetry, an undeclared corpus file, a changed KAT/source/carrier/Merkle digest, a missing live-handler binding, or loss of a required critical case. Run `npm run v3:live-corpus` to execute all declared handlers offline, including byte-for-byte deterministic Merkle regeneration. `npm run corpus:verify` includes that live V3 gate alongside the shipped-format corpus. None of these checks enables providers, conforming V3 bytes, release claims, or production use.

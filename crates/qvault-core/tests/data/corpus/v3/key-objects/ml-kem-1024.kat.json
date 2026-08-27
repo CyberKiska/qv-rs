@@ -1,0 +1,28 @@
+{
+  "format": "quantum-vault-v3-ml-kem-1024-key-kat/v1",
+  "status": "proposed-disabled-public-test-data",
+  "profile": "quantum-vault-v3-ml-kem-1024-key-profile/v1",
+  "inputs": {
+    "seedHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "pairwiseMessageHex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+  },
+  "expected": {
+    "seedWrapperHex": "3054020100300b060960864801650304040304428040000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "rawEncapsulationKeySha3_512": "51557ffe635255199247df6ce698ff688c3f56e5def423533d543e34dce39d02930b358c150f4300920df104d85b9f62f3a0f525d11c9bb88162a21d36d5af6f",
+    "spkiSha3_512": "fedeb4b86dbfb35ed77800ee75c2fbbed8659de83eb47eff5e5d9a0661a9c5968df5785894115299a51e19d0cd4000b5524a596411ba0de9fa5d246fa562a324",
+    "expandedDecapsulationKeySha3_512": "a1d0bd1cc897b8d250bb45a124abb059df5a3d8f26430675c57b3a46417e053667b3682c7940768e2c8e44a5e016c34ee9dd4a10ba80d89c6d5ae3cdc63cf3af",
+    "pairwiseCiphertextSha3_512": "0b9ddac8f64ab278f35b9ee6e86235cfd5dee3a259b525c02aa93c121194f2e1a31a6d7126272541dfda9fc61a7ad7ca9bfed3013a04b0d69971a9992463713b",
+    "pairwiseSharedSecretHex": "c5960fa68784df41af3d9defaf85b76c6363d85595a3c8603a7e1be0ef697ffc",
+    "publicKeyReference": {
+      "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
+      "digestValue": "f4b24fb74a79eedd7c850a794404a005dd16e7634dbf441954bfcc3615582817ecd7961e40884077e5f36936f06b3fe6400ab61518535471b2c19b150681e3e5",
+      "objectType": "public-key"
+    }
+  },
+  "testOnly": {
+    "allValuesPublic": true,
+    "productionEntropySource": false,
+    "providerQualificationEvidence": false,
+    "conformingV3Bytes": false
+  }
+}
