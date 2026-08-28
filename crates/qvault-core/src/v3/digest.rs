@@ -137,6 +137,10 @@ const PACKAGE_OBJECT_ID_FIELDS: &[FieldDefinition] = &[
     definition(1, FieldType::AsciiId),
     definition(2, FieldType::CanonicalJcs),
 ];
+const FRAMED_ID_FIELDS: &[FieldDefinition] = &[
+    definition(1, FieldType::AsciiId),
+    definition(2, FieldType::Octets),
+];
 
 pub const ARCHIVE_STATE_ID: Purpose = Purpose {
     purpose_id: "archive-state-id/v1",
@@ -202,6 +206,16 @@ pub const PACKAGE_OBJECT_ID: Purpose = Purpose {
     purpose_id: "package-object-id/v1",
     object_type: "package-object",
     fields: PACKAGE_OBJECT_ID_FIELDS,
+};
+pub const PAYLOAD_ID: Purpose = Purpose {
+    purpose_id: "payload-id/v1",
+    object_type: "immutable-payload",
+    fields: FRAMED_ID_FIELDS,
+};
+pub const ENVELOPE_ID: Purpose = Purpose {
+    purpose_id: "envelope-id/v1",
+    object_type: "envelope",
+    fields: FRAMED_ID_FIELDS,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
