@@ -141,10 +141,7 @@ impl Debug for AuthenticatedDek {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("AuthenticatedDek")
-            .field("archive_id", &hex::encode(self.archive_id))
-            .field("envelope_identity", &hex::encode(self.envelope_identity))
-            .field("payload_identity", &hex::encode(self.payload_identity))
-            .field("dek", &"[REDACTED]")
+            .field("material", &"[REDACTED]")
             .finish()
     }
 }
