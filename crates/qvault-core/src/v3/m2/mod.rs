@@ -6,12 +6,12 @@ mod qvic;
 mod qvrp;
 mod qvsh;
 
-pub use qvcl::{read_qvcl, QvclResult};
+pub use qvcl::{read_qvcl, verify_qvcl, QvclEdgeTrace, QvclResult, VerifiedQvclResult};
 pub use qvcs::{read_qvcs_structure, QvcsResult};
 pub use qvct::{read_qvct, QvctResult};
 pub use qvfr::{read_qvfr, QvfrResult};
 pub use qvic::{read_qvic, QvicResult};
-pub use qvrp::{read_qvrp, QvrpResult};
+pub use qvrp::{read_qvrp, read_representation_manifest, QvrpResult, RepresentationManifestResult};
 pub use qvsh::{read_qvsh, QvshResult};
 
 use std::fmt::{Display, Formatter};
@@ -20,6 +20,8 @@ pub const STATUS: &str = "exploratory-disabled";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum M2ErrorCode {
+    Cancelled,
+    ContextMismatch,
     FixityFailed,
     FormatInvalid,
     ResourceLimit,
@@ -30,6 +32,8 @@ pub enum M2ErrorCode {
 impl M2ErrorCode {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Cancelled => "cancelled",
+            Self::ContextMismatch => "context-mismatch",
             Self::FixityFailed => "fixity-failed",
             Self::FormatInvalid => "format-invalid",
             Self::ResourceLimit => "resource-limit",
@@ -55,6 +59,8 @@ impl M2Error {
 impl Display for M2Error {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self.0 {
+            M2ErrorCode::Cancelled => "V3 M2 work was cancelled",
+            M2ErrorCode::ContextMismatch => "V3 M2 authenticated context does not match",
             M2ErrorCode::FixityFailed => "V3 M2 authenticated bytes are inconsistent",
             M2ErrorCode::FormatInvalid => "V3 M2 format is invalid",
             M2ErrorCode::ResourceLimit => "V3 M2 resource limit exceeded",

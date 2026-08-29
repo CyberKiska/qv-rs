@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use qvault_core::hash::sha3_512;
 use qvault_core::v3::m2::{
     read_qvcl, read_qvcs_structure, read_qvct, read_qvfr, read_qvic, read_qvrp, read_qvsh,
-    M2ErrorCode,
+    verify_qvcl, M2ErrorCode,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -31,6 +31,15 @@ struct Vector {
     public_error_class: Option<String>,
     #[serde(rename = "sha3_512")]
     sha3_512: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphIndex {
+    implementation_scope: String,
+    network_resolution_count: u64,
+    status: String,
+    vectors: Vec<Vector>,
 }
 
 fn corpus_root() -> PathBuf {
@@ -152,4 +161,60 @@ fn parsed_carriers_preserve_the_exploratory_disabled_boundary() {
     assert!(!qvcs.authenticated);
     assert!(!qvcs.plaintext_parsed);
     assert!(!qvcs.release_eligible);
+}
+
+#[test]
+fn independent_rust_verifier_consumes_exact_qvcl_graph_corpus() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/corpus/v3/m2/qvcl-graph");
+    let index: GraphIndex =
+        serde_json::from_slice(&fs::read(root.join("index.json")).unwrap()).unwrap();
+    assert_eq!(
+        index.implementation_scope,
+        "inventory-identity-and-closed-reference-graph"
+    );
+    assert_eq!(index.network_resolution_count, 0);
+    assert_eq!(index.status, "exploratory-disabled");
+    for vector in index.vectors {
+        let bytes = fs::read(root.join(&vector.file)).unwrap();
+        assert_eq!(hex::encode(sha3_512(&bytes)), vector.sha3_512);
+        assert!(vector.allocation_ceiling_bytes >= bytes.len() as u64);
+        assert_eq!(vector.expected_secret_provider_call_count, 0);
+        assert_eq!(vector.plaintext_callback_count, 0);
+        let outcome = verify_qvcl(&bytes, || false);
+        if vector.outcome == "positive" {
+            let verified = outcome.expect("shared positive graph vector");
+            assert_eq!(
+                verified.qvcl.records.len() as u64,
+                vector.expected_work_count
+            );
+            assert_eq!(verified.breadth_first_trace.len(), 5);
+            assert_eq!(verified.topological_trace.len(), 5);
+            assert!(verified.inventory_identity_evaluated);
+            assert!(verified.graph_closure_evaluated);
+            assert!(!verified.plaintext_release_enabled);
+            assert!(vector.first_failing_stage.is_none());
+        } else {
+            assert_eq!(
+                outcome
+                    .expect_err("shared negative graph vector")
+                    .code()
+                    .as_str(),
+                vector.public_error_class.as_deref().unwrap()
+            );
+            assert_eq!(vector.first_failing_stage, Some(9));
+        }
+    }
+}
+
+#[test]
+fn independent_rust_qvcl_verifier_cancels_before_work() {
+    let bytes = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/corpus/v3/m2/qvcl-graph/five-root-dag.qvcl"),
+    )
+    .unwrap();
+    assert_eq!(
+        verify_qvcl(&bytes, || true).unwrap_err().code(),
+        M2ErrorCode::Cancelled
+    );
 }

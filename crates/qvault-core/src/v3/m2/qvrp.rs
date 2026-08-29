@@ -29,6 +29,13 @@ pub struct QvrpResult<'a> {
     pub status: &'static str,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RepresentationManifestResult {
+    pub canonical_bytes: Vec<u8>,
+    pub digest: [u8; 64],
+    pub manifest: Value,
+}
+
 fn portable_path(value: &str, exact: &mut Vec<String>, folded: &mut Vec<String>) -> M2Result<()> {
     if value.is_empty() || value.len() > 1_024 || !value.is_ascii() {
         return fail(M2ErrorCode::FormatInvalid);
@@ -118,6 +125,96 @@ fn media_type(value: &Value) -> M2Result<()> {
         return fail(M2ErrorCode::FormatInvalid);
     }
     Ok(())
+}
+
+pub fn read_representation_manifest(bytes: &[u8]) -> M2Result<RepresentationManifestResult> {
+    let decoded = decode_canonical_json(
+        bytes,
+        JsonDecoderLimits {
+            maximum_array_items: 4_096,
+            maximum_bytes: 1_048_552,
+            maximum_depth: 5,
+            maximum_object_members: 5,
+            maximum_string_utf8_bytes: 1_024,
+        },
+    )
+    .map_err(map_decoder)?;
+    exact_fields(&decoded.value, MANIFEST_FIELDS)?;
+    exact_string(
+        &decoded.value,
+        "schema",
+        "quantum-vault-private-representation-manifest/v3",
+    )?;
+    exact_string(&decoded.value, "profile", "QV-PRIVATE-REPRESENTATION-v1")?;
+    if member(&decoded.value, "version")?.as_u64() != Some(3) {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let salt = member(&decoded.value, "salt")?
+        .as_str()
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    if salt.len() != 64
+        || !salt
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let entries = member(&decoded.value, "entries")?
+        .as_array()
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    if entries.is_empty() || entries.len() > 4_096 {
+        return fail(if entries.len() > 4_096 {
+            M2ErrorCode::ResourceLimit
+        } else {
+            M2ErrorCode::FormatInvalid
+        });
+    }
+    let mut exact_paths = Vec::with_capacity(entries.len());
+    let mut folded_paths = Vec::with_capacity(entries.len());
+    let mut previous_name: Option<&str> = None;
+    for entry in entries {
+        exact_fields(entry, ENTRY_FIELDS)?;
+        let length = member(entry, "length")?
+            .as_u64()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        if length > 17_179_869_184 {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        let name = member(entry, "logicalName")?
+            .as_str()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        if previous_name.is_some_and(|previous| name <= previous) {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        portable_path(name, &mut exact_paths, &mut folded_paths)?;
+        previous_name = Some(name);
+        media_type(member(entry, "mediaType")?)?;
+        typed_reference(member(entry, "digest")?, "representation-entry")?;
+    }
+    let salt_bytes = hex::decode(salt).map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let digest = digest_hash_frame(
+        REPRESENTATION_MANIFEST_ID,
+        &[
+            HashField {
+                id: 1,
+                value: HashFieldValue::AsciiId("QV-PRIVATE-REPRESENTATION-v1"),
+            },
+            HashField {
+                id: 2,
+                value: HashFieldValue::Octets(&salt_bytes),
+            },
+            HashField {
+                id: 3,
+                value: HashFieldValue::CanonicalJcs(&decoded.canonical_bytes),
+            },
+        ],
+    )
+    .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    Ok(RepresentationManifestResult {
+        canonical_bytes: decoded.canonical_bytes,
+        digest,
+        manifest: decoded.value,
+    })
 }
 
 pub fn read_qvrp(bytes: &[u8]) -> M2Result<QvrpResult<'_>> {

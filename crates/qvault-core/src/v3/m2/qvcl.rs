@@ -1,10 +1,24 @@
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+
+use serde_json::Value;
+
 use crate::v3::archive_objects::{
+    archive_state::read_archive_state,
+    ceremony_result::read_ceremony_result,
+    custody_cohort::read_custody_cohort,
     package_snapshot::{read_package_snapshot, PackageSnapshotResult},
+    participant_set::read_participant_set,
+    public_description::read_public_description,
     recovery_closure::{read_recovery_closure, RecoveryClosureResult},
+    recovery_route::read_recovery_route,
     ArchiveObjectError, ArchiveObjectErrorCode,
 };
+use crate::v3::qenc::{read_envelope_frame, QencError, QencErrorCode};
 
-use super::{fail, usize_length, Cursor, M2Error, M2ErrorCode, M2Result, STATUS};
+use super::{
+    fail, qvrp::read_representation_manifest, usize_length, Cursor, M2Error, M2ErrorCode, M2Result,
+    STATUS,
+};
 
 pub const HEADER_BYTES: usize = 28;
 pub const WIRE_MAXIMUM_BYTES: u64 = 68_190_192;
@@ -31,6 +45,37 @@ pub struct QvclResult<'a> {
     pub snapshot: PackageSnapshotResult,
     pub standalone_framing_validated: bool,
     pub status: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QvclEdgeTrace {
+    pub path: String,
+    pub source: String,
+    pub target: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerifiedQvclResult<'a> {
+    pub breadth_first_trace: Vec<String>,
+    pub conforming_bytes_enabled: bool,
+    pub extraction_trace: Vec<QvclEdgeTrace>,
+    pub graph_closure_evaluated: bool,
+    pub inventory_identity_evaluated: bool,
+    pub inventory_records_semantically_validated: bool,
+    pub operationally_enabled: bool,
+    pub plaintext_release_enabled: bool,
+    pub production_eligible: bool,
+    pub qvcl: QvclResult<'a>,
+    pub release_eligible: bool,
+    pub status: &'static str,
+    pub topological_trace: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+struct ParsedRecord {
+    expected: Value,
+    computed_key: String,
+    value: Value,
 }
 
 fn map_archive(error: ArchiveObjectError) -> M2Error {
@@ -130,5 +175,442 @@ pub fn read_qvcl(bytes: &[u8]) -> M2Result<QvclResult<'_>> {
         snapshot,
         standalone_framing_validated: true,
         status: STATUS,
+    })
+}
+
+fn map_qenc(error: QencError) -> M2Error {
+    M2Error::new(match error.code() {
+        QencErrorCode::Cancelled => M2ErrorCode::Cancelled,
+        QencErrorCode::ResourceLimit => M2ErrorCode::ResourceLimit,
+        QencErrorCode::FormatInvalid | QencErrorCode::UnsupportedSuite => {
+            M2ErrorCode::FormatInvalid
+        }
+    })
+}
+
+fn check_cancelled(cancelled: &mut impl FnMut() -> bool) -> M2Result<()> {
+    if cancelled() {
+        return fail(M2ErrorCode::Cancelled);
+    }
+    Ok(())
+}
+
+fn reference_key(reference: &Value) -> M2Result<String> {
+    let object = reference
+        .as_object()
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    if object.len() != 3
+        || !object.contains_key("digestAlgorithm")
+        || !object.contains_key("digestValue")
+        || !object.contains_key("objectType")
+    {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let algorithm = reference["digestAlgorithm"]
+        .as_str()
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let digest = reference["digestValue"]
+        .as_str()
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let object_type = reference["objectType"]
+        .as_str()
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    if algorithm != "QV-DIGEST-SHA3-512-v1"
+        || digest.len() != 128
+        || !digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+        || object_type.is_empty()
+        || !object_type.is_ascii()
+    {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    Ok(format!("{object_type}\0{algorithm}\0{digest}"))
+}
+
+fn identity_key(object_type: &str, digest: &[u8; 64]) -> String {
+    format!(
+        "{object_type}\0QV-DIGEST-SHA3-512-v1\0{}",
+        hex::encode(digest)
+    )
+}
+
+fn parse_record(record: &QvclRecord<'_>) -> M2Result<Option<ParsedRecord>> {
+    let object_type = record.reference["objectType"]
+        .as_str()
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let (computed_key, value) = match object_type {
+        "archive-state" => {
+            let parsed = read_archive_state(record.bytes).map_err(map_archive)?;
+            if parsed.value["operatingProfileId"] != "QV-OPERATING-PERSONAL-BACKUP-v1"
+                || !parsed.value["archiveApprovalPolicyRef"].is_null()
+                || !parsed.value["governanceRootRef"].is_null()
+            {
+                return fail(M2ErrorCode::FormatInvalid);
+            }
+            (
+                identity_key(&parsed.reference.object_type, &parsed.identity_digest),
+                parsed.value,
+            )
+        }
+        "custody-ceremony-result" => {
+            let parsed = read_ceremony_result(record.bytes)
+                .map_err(map_archive)?
+                .object;
+            (
+                identity_key(&parsed.reference.object_type, &parsed.identity_digest),
+                parsed.value,
+            )
+        }
+        "custody-cohort" => {
+            let parsed = read_custody_cohort(record.bytes)
+                .map_err(map_archive)?
+                .object;
+            (
+                identity_key(&parsed.reference.object_type, &parsed.identity_digest),
+                parsed.value,
+            )
+        }
+        "envelope" => {
+            let parsed = read_envelope_frame(record.bytes, || false).map_err(map_qenc)?;
+            (
+                identity_key(parsed.identity.object_type, &parsed.identity.digest),
+                parsed.document,
+            )
+        }
+        "participant-set" => {
+            let parsed = read_participant_set(record.bytes)
+                .map_err(map_archive)?
+                .object;
+            (
+                identity_key(&parsed.reference.object_type, &parsed.identity_digest),
+                parsed.value,
+            )
+        }
+        "public-description" => {
+            let parsed = read_public_description(record.bytes)
+                .map_err(map_archive)?
+                .object;
+            (
+                identity_key(&parsed.reference.object_type, &parsed.identity_digest),
+                parsed.value,
+            )
+        }
+        "recovery-route" => {
+            let parsed = read_recovery_route(record.bytes)
+                .map_err(map_archive)?
+                .object;
+            (
+                identity_key(&parsed.reference.object_type, &parsed.identity_digest),
+                parsed.value,
+            )
+        }
+        "representation-manifest" => {
+            let parsed = read_representation_manifest(record.bytes)?;
+            (
+                identity_key("representation-manifest", &parsed.digest),
+                parsed.manifest,
+            )
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(ParsedRecord {
+        expected: record.reference.clone(),
+        computed_key,
+        value,
+    }))
+}
+
+fn is_typed_reference_shape(value: &Value) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.len() == 3
+            && object.contains_key("digestAlgorithm")
+            && object.contains_key("digestValue")
+            && object.contains_key("objectType")
+    })
+}
+
+fn collect_typed_reference_paths(value: &Value, path: &str, output: &mut Vec<String>) {
+    if is_typed_reference_shape(value) {
+        output.push(path.to_owned());
+    } else if let Some(array) = value.as_array() {
+        for (index, child) in array.iter().enumerate() {
+            collect_typed_reference_paths(child, &format!("{path}/{index}"), output);
+        }
+    } else if let Some(object) = value.as_object() {
+        for (key, child) in object {
+            collect_typed_reference_paths(child, &format!("{path}/{key}"), output);
+        }
+    }
+}
+
+fn push_edge(edges: &mut Vec<(String, Value)>, path: String, reference: &Value) {
+    if !reference.is_null() {
+        edges.push((path, reference.clone()));
+    }
+}
+
+fn record_edges(record: &ParsedRecord) -> M2Result<Vec<(String, Value)>> {
+    let object_type = record.expected["objectType"]
+        .as_str()
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let value = &record.value;
+    let mut edges = Vec::new();
+    match object_type {
+        "archive-state" => {
+            for field in [
+                "envelopeRef",
+                "payloadRef",
+                "publicDescriptionRef",
+                "representationManifestRef",
+            ] {
+                push_edge(&mut edges, format!("/{field}"), &value[field]);
+            }
+        }
+        "custody-ceremony-result" => {
+            for field in [
+                "actorAuthenticationKeyRef",
+                "participantSetRef",
+                "predecessorCohortRef",
+                "recoveryRouteRef",
+                "stateRef",
+            ] {
+                push_edge(&mut edges, format!("/{field}"), &value[field]);
+            }
+        }
+        "custody-cohort" => {
+            for field in [
+                "ceremonyResultRef",
+                "participantSetRef",
+                "recoveryRouteRef",
+                "stateRef",
+            ] {
+                push_edge(&mut edges, format!("/{field}"), &value[field]);
+            }
+        }
+        "envelope" => {
+            push_edge(
+                &mut edges,
+                "/manifest/payloadRef".to_owned(),
+                &value["manifest"]["payloadRef"],
+            );
+            let slots = value["manifest"]["slots"]
+                .as_array()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+            for (index, slot) in slots.iter().enumerate() {
+                if slot["slotKind"] == "ml-kem-recipient" {
+                    for field in ["recipientAcceptanceKeyRef", "recipientKeyRef"] {
+                        push_edge(
+                            &mut edges,
+                            format!("/manifest/slots/{index}/{field}"),
+                            &slot[field],
+                        );
+                    }
+                } else {
+                    push_edge(
+                        &mut edges,
+                        format!("/manifest/slots/{index}/recoveryRouteRef"),
+                        &slot["recoveryRouteRef"],
+                    );
+                }
+            }
+        }
+        "participant-set" => {
+            let participants = value["participants"]
+                .as_array()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+            for (index, participant) in participants.iter().enumerate() {
+                push_edge(
+                    &mut edges,
+                    format!("/participants/{index}/authenticationKeyRef"),
+                    &participant["authenticationKeyRef"],
+                );
+            }
+        }
+        "representation-manifest" => {
+            let entries = value["entries"]
+                .as_array()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+            for (index, entry) in entries.iter().enumerate() {
+                push_edge(
+                    &mut edges,
+                    format!("/entries/{index}/digest"),
+                    &entry["digest"],
+                );
+            }
+        }
+        "public-description" | "recovery-route" => {}
+        _ => return fail(M2ErrorCode::ContextMismatch),
+    }
+    let allowed: HashSet<_> = edges.iter().map(|(path, _)| path.as_str()).collect();
+    let mut actual = Vec::new();
+    collect_typed_reference_paths(value, "", &mut actual);
+    if actual.iter().any(|path| !allowed.contains(path.as_str())) {
+        return fail(M2ErrorCode::ContextMismatch);
+    }
+    let mut seen = HashSet::new();
+    let mut unique = Vec::with_capacity(edges.len());
+    for edge in edges {
+        if seen.insert(reference_key(&edge.1)?) {
+            unique.push(edge);
+        }
+    }
+    Ok(unique)
+}
+
+pub fn verify_qvcl(
+    bytes: &[u8],
+    mut cancelled: impl FnMut() -> bool,
+) -> M2Result<VerifiedQvclResult<'_>> {
+    check_cancelled(&mut cancelled)?;
+    let qvcl = read_qvcl(bytes)?;
+    let mut records = Vec::with_capacity(qvcl.records.len());
+    let mut unknown = false;
+    for record in &qvcl.records {
+        check_cancelled(&mut cancelled)?;
+        if let Some(parsed) = parse_record(record)? {
+            records.push(parsed);
+        } else {
+            unknown = true;
+        }
+    }
+    for record in &records {
+        check_cancelled(&mut cancelled)?;
+        if reference_key(&record.expected)? != record.computed_key {
+            return fail(M2ErrorCode::FixityFailed);
+        }
+    }
+    if unknown {
+        return fail(M2ErrorCode::ContextMismatch);
+    }
+
+    let inventory: BTreeMap<_, _> = records
+        .iter()
+        .map(|record| Ok((reference_key(&record.expected)?, record)))
+        .collect::<M2Result<_>>()?;
+    let registered: HashSet<_> = [
+        "archive-state",
+        "custody-ceremony-result",
+        "custody-cohort",
+        "envelope",
+        "participant-set",
+        "public-description",
+        "recovery-route",
+        "representation-manifest",
+    ]
+    .into_iter()
+    .collect();
+    let terminals: HashSet<_> = ["immutable-payload", "public-key", "representation-entry"]
+        .into_iter()
+        .collect();
+    let forbidden: HashSet<_> = ["archive-package-snapshot", "recovery-closure"]
+        .into_iter()
+        .collect();
+    let mut complete_edges = BTreeMap::<String, Vec<String>>::new();
+    let mut extraction_trace = Vec::new();
+    for record in &records {
+        check_cancelled(&mut cancelled)?;
+        let source = reference_key(&record.expected)?;
+        let mut inventory_edges = Vec::new();
+        for (path, target) in record_edges(record)? {
+            check_cancelled(&mut cancelled)?;
+            let target_key = reference_key(&target)?;
+            extraction_trace.push(QvclEdgeTrace {
+                path,
+                source: source.clone(),
+                target: target_key.clone(),
+            });
+            let object_type = target["objectType"]
+                .as_str()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+            if forbidden.contains(object_type) {
+                return fail(M2ErrorCode::ContextMismatch);
+            }
+            if inventory.contains_key(&target_key) {
+                inventory_edges.push(target_key);
+            } else if terminals.contains(object_type) {
+                // Registered reader and path establish exact terminal location eligibility.
+            } else if registered.contains(object_type) {
+                return fail(M2ErrorCode::FixityFailed);
+            } else {
+                return fail(M2ErrorCode::ContextMismatch);
+            }
+        }
+        inventory_edges.sort();
+        complete_edges.insert(source, inventory_edges);
+    }
+
+    let roots = qvcl.closure.object.value["requiredRoots"]
+        .as_array()
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let mut queue: VecDeque<String> = roots
+        .iter()
+        .map(|root| reference_key(&root["reference"]))
+        .collect::<M2Result<_>>()?;
+    let mut visited = BTreeSet::new();
+    let mut breadth_first_trace = Vec::new();
+    while let Some(current) = queue.pop_front() {
+        check_cancelled(&mut cancelled)?;
+        if !inventory.contains_key(&current) {
+            return fail(M2ErrorCode::FixityFailed);
+        }
+        if !visited.insert(current.clone()) {
+            continue;
+        }
+        breadth_first_trace.push(current.clone());
+        for dependency in &complete_edges[&current] {
+            if !visited.contains(dependency) {
+                queue.push_back(dependency.clone());
+            }
+        }
+    }
+    if visited.len() != inventory.len() {
+        return fail(M2ErrorCode::FixityFailed);
+    }
+
+    let mut indegree: BTreeMap<_, usize> = inventory.keys().map(|key| (key.clone(), 0)).collect();
+    for dependencies in complete_edges.values() {
+        for dependency in dependencies {
+            *indegree
+                .get_mut(dependency)
+                .ok_or_else(|| M2Error::new(M2ErrorCode::FixityFailed))? += 1;
+        }
+    }
+    let mut ready: BTreeSet<String> = indegree
+        .iter()
+        .filter(|(_, count)| **count == 0)
+        .map(|(key, _)| key.clone())
+        .collect();
+    let mut topological_trace = Vec::new();
+    while let Some(current) = ready.pop_first() {
+        check_cancelled(&mut cancelled)?;
+        topological_trace.push(current.clone());
+        for dependency in &complete_edges[&current] {
+            let count = indegree
+                .get_mut(dependency)
+                .ok_or_else(|| M2Error::new(M2ErrorCode::FixityFailed))?;
+            *count -= 1;
+            if *count == 0 {
+                ready.insert(dependency.clone());
+            }
+        }
+    }
+    if topological_trace.len() != inventory.len() {
+        return fail(M2ErrorCode::ContextMismatch);
+    }
+    Ok(VerifiedQvclResult {
+        breadth_first_trace,
+        conforming_bytes_enabled: false,
+        extraction_trace,
+        graph_closure_evaluated: true,
+        inventory_identity_evaluated: true,
+        inventory_records_semantically_validated: true,
+        operationally_enabled: false,
+        plaintext_release_enabled: false,
+        production_eligible: false,
+        qvcl,
+        release_eligible: false,
+        status: STATUS,
+        topological_trace,
     })
 }

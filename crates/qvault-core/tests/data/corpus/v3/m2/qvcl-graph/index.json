@@ -1,0 +1,52 @@
+{
+  "corpus": "quantum-vault-v3-m2-qvcl-graph/v1",
+  "implementationScope": "inventory-identity-and-closed-reference-graph",
+  "networkResolutionCount": 0,
+  "status": "exploratory-disabled",
+  "vectors": [
+    {
+      "allocationCeilingBytes": 8388608,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 5,
+      "file": "five-root-dag.qvcl",
+      "firstFailingStage": null,
+      "outcome": "positive",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": null,
+      "sha3_512": "4192720f3d6e7853de9235f8e416a4daecd8708518715dc75b0b7d1fb116ba5743244da1e41c7f3c015b9f2035959baf8552eb3884323c434ebbe73991859ddf"
+    },
+    {
+      "allocationCeilingBytes": 8388608,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 5,
+      "file": "identity-substitution.qvcl",
+      "firstFailingStage": 9,
+      "outcome": "negative",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": "fixity-failed",
+      "sha3_512": "c120dc07b06cddef21c61bff459f6a77e42e90b0acc0f1c583b061194f0ca2281635d14c371b96026cea9d432d6299989088e7273c6c62c5211a20c2f78cb5ee"
+    },
+    {
+      "allocationCeilingBytes": 8388608,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 6,
+      "file": "unreachable-inventory.qvcl",
+      "firstFailingStage": 9,
+      "outcome": "negative",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": "fixity-failed",
+      "sha3_512": "b5486b6405a30d6409c221bc4078c1cfe1c67f56d1d1b77cf91e486bb70e371c835e39d61625cc6d14cf7dd92b5035fcbb0aacba6dfc7bf7888743b5350f72e5"
+    },
+    {
+      "allocationCeilingBytes": 8388608,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 5,
+      "file": "missing-registered-record.qvcl",
+      "firstFailingStage": 9,
+      "outcome": "negative",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": "fixity-failed",
+      "sha3_512": "1256e2cd3c7e866afa88cc1a4df486eaa0e1522546e48611a48fc67a79f747b79534462847fd5d4c0805874b649cca98877a82a9008763289693de771a7055ca"
+    }
+  ]
+}
