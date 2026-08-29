@@ -74,6 +74,19 @@ pub struct VerifiedQvicResult<'a> {
     pub status: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct QvspParticipantBinding {
+    pub participant_binding_kind: u8,
+    pub participant_set_reference_digest: [u8; 64],
+    pub participant_id: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QvicCarrier {
+    Transparent,
+    Sealed(QvspParticipantBinding),
+}
+
 fn lower_hex(value: &str, bytes: usize) -> bool {
     value.len() == bytes * 2
         && value
@@ -264,6 +277,14 @@ fn record<'a>(closure: &'a VerifiedQvclResult<'_>, reference: &Value) -> Option<
 
 pub fn verify_qvic(
     bytes: &[u8],
+    cancelled: impl FnMut() -> bool,
+) -> M2Result<VerifiedQvicResult<'_>> {
+    verify_qvic_for_carrier(bytes, QvicCarrier::Transparent, cancelled)
+}
+
+pub fn verify_qvic_for_carrier(
+    bytes: &[u8],
+    carrier: QvicCarrier,
     mut cancelled: impl FnMut() -> bool,
 ) -> M2Result<VerifiedQvicResult<'_>> {
     if cancelled() {
@@ -451,18 +472,126 @@ pub fn verify_qvic(
             && leaf["shareLength"].as_u64() == Some(41)
             && leaf["fragmentLength"].as_u64() == Some((36 + capsule.fragment.body.len()) as u64)
     );
-    checked!(
-        "14.1",
-        cohort["participantSetRef"].is_null() && cohort["ceremonyResultRef"].is_null()
-    );
-    checked!(
-        "14.2",
-        leaf["holderKind"] == "personal"
-            && leaf["participantSetRef"].is_null()
-            && leaf["participantId"].is_null()
-            && leaf["participantAuthenticationKeyRef"].is_null()
-    );
-    checked!("14.3", cohort["shareEpoch"].as_u64() == Some(0));
+    let personal = cohort["participantSetRef"].is_null() && cohort["ceremonyResultRef"].is_null();
+    if personal {
+        checked!(
+            "14.1",
+            cohort["participantSetRef"].is_null() && cohort["ceremonyResultRef"].is_null()
+        );
+        checked!(
+            "14.2",
+            leaf["holderKind"] == "personal"
+                && leaf["participantSetRef"].is_null()
+                && leaf["participantId"].is_null()
+                && leaf["participantAuthenticationKeyRef"].is_null()
+        );
+        checked!("14.3", cohort["shareEpoch"].as_u64() == Some(0));
+        if let QvicCarrier::Sealed(binding) = carrier {
+            checked!(
+                "14.4",
+                binding.participant_binding_kind == 0
+                    && binding.participant_set_reference_digest == [0_u8; 64]
+                    && binding.participant_id == [0_u8; 32]
+            );
+        }
+    } else {
+        checked!(
+            "15.1",
+            !cohort["participantSetRef"].is_null() && !cohort["ceremonyResultRef"].is_null()
+        );
+        checked!(
+            "15.2",
+            leaf["holderKind"] == "participant"
+                && leaf["participantSetRef"] == cohort["participantSetRef"]
+                && !leaf["participantId"].is_null()
+                && !leaf["participantAuthenticationKeyRef"].is_null()
+        );
+        if let QvicCarrier::Sealed(binding) = carrier {
+            let participant_set_digest: [u8; 64] = hex::decode(
+                cohort["participantSetRef"]["digestValue"]
+                    .as_str()
+                    .unwrap_or_default(),
+            )
+            .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?
+            .try_into()
+            .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+            let participant_id: [u8; 32] =
+                hex::decode(leaf["participantId"].as_str().unwrap_or_default())
+                    .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?
+                    .try_into()
+                    .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+            checked!(
+                "15.3",
+                binding.participant_binding_kind == 1
+                    && binding.participant_set_reference_digest == participant_set_digest
+                    && binding.participant_id == participant_id
+            );
+        }
+        let participant_set = record(&closure, &cohort["participantSetRef"])
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
+        let ceremony = record(&closure, &cohort["ceremonyResultRef"])
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
+        checked!(
+            "16.1",
+            participant_set["archiveId"] == state["archiveId"]
+                && participant_set["archiveId"] == cohort["archiveId"]
+        );
+        let participants = participant_set["participants"]
+            .as_array()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
+        checked!(
+            "16.2",
+            participants.len() as u64 <= cohort["outputCardinality"].as_u64().unwrap_or(0)
+        );
+        checked!(
+            "16.3",
+            participants
+                .iter()
+                .filter(|participant| {
+                    participant["participantId"] == leaf["participantId"]
+                        && participant["authenticationKeyRef"]
+                            == leaf["participantAuthenticationKeyRef"]
+                })
+                .count()
+                == 1
+        );
+        checked!(
+            "17.1",
+            record(&closure, &cohort["ceremonyResultRef"]).is_some()
+        );
+        let ceremony_fields = [
+            "archiveId",
+            "stateRef",
+            "participantSetRef",
+            "recoveryRouteRef",
+            "distributionNonce",
+            "rootDescriptor",
+            "custodySchemeId",
+            "indexProfileId",
+            "shareEpoch",
+            "shareProfileId",
+            "shareThreshold",
+            "shareCount",
+            "fragmentProfileId",
+            "fragmentRecoveryCount",
+            "fragmentCount",
+            "outputCardinality",
+        ];
+        checked!(
+            "17.2",
+            ceremony_fields
+                .iter()
+                .all(|field| ceremony[*field] == cohort[*field])
+        );
+        checked!("18.1", ceremony["ceremonyKind"] == "dealer-genesis");
+        checked!(
+            "18.2",
+            ceremony["predecessorCohortRef"].is_null()
+                && ceremony["predecessorShareEpoch"].is_null()
+                && ceremony["shareEpoch"].as_u64() == Some(0)
+                && cohort["shareEpoch"].as_u64() == Some(0)
+        );
+    }
     checked!(
         "19.1",
         state["publicDescriptionRef"].is_null()

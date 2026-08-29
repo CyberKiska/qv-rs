@@ -12,7 +12,10 @@ pub use qvcl::{
 pub use qvcs::{read_qvcs_structure, QvcsResult};
 pub use qvct::{read_qvct, QvctResult};
 pub use qvfr::{read_qvfr, QvfrResult};
-pub use qvic::{read_qvic, verify_qvic, QvicResult, VerifiedQvicResult};
+pub use qvic::{
+    read_qvic, verify_qvic, verify_qvic_for_carrier, QvicCarrier, QvicResult,
+    QvspParticipantBinding, VerifiedQvicResult,
+};
 pub use qvrp::{read_qvrp, read_representation_manifest, QvrpResult, RepresentationManifestResult};
 pub use qvsh::{read_qvsh, QvshResult};
 
