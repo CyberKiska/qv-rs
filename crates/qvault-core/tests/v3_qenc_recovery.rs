@@ -229,3 +229,21 @@ fn cancellation_is_normalized_and_releases_nothing() {
     assert_eq!(error.to_string(), "V3 recovery work was cancelled");
     assert!(!error.to_string().contains("secret"));
 }
+
+#[test]
+fn candidate_count_above_frozen_limit_is_a_resource_error_before_candidate_use() {
+    let secret = fixed::<32>("inputs", "recoverySecret");
+    let candidates = (0..65).map(|_| candidate(&secret)).collect::<Vec<_>>();
+    assert_eq!(
+        recover_authenticated_dek(
+            &bytes("expected", "envelopeFrameHex"),
+            identities(),
+            &candidates,
+            || true,
+            || false,
+        )
+        .expect_err("65 candidates exceed the frozen limit")
+        .code(),
+        RecoveryErrorCode::ResourceLimit
+    );
+}

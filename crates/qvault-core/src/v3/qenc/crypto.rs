@@ -18,7 +18,7 @@ use super::framing::{
 const CRYPTO_SUITE_ID: &str = "QV-ARCHIVE-CRYPTO-SUITE-v3-candidate-1";
 const PAYLOAD_SUITE_ID: &str = "QV-PAYLOAD-AES-256-GCM-CHUNKED-v1";
 const SLOT_SET_PROFILE_ID: &str = "QV-SLOT-SET-KMAC256-v1";
-const MAXIMUM_CANDIDATES: usize = 255;
+const MAXIMUM_CANDIDATES: usize = 64;
 type Aes256GcmNonce = Nonce<<Aes256Gcm as AeadCore>::NonceSize>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -422,7 +422,10 @@ pub fn recover_authenticated_dek(
     if !authorize_secret_work() {
         return fail(RecoveryErrorCode::PolicyIneligible);
     }
-    if candidates.is_empty() || candidates.len() > MAXIMUM_CANDIDATES {
+    if candidates.len() > MAXIMUM_CANDIDATES {
+        return fail(RecoveryErrorCode::ResourceLimit);
+    }
+    if candidates.is_empty() {
         return fail(RecoveryErrorCode::FormatInvalid);
     }
     let document = &envelope.document;
@@ -551,7 +554,7 @@ fn record_aad(
         &[
             ContextField::Canonical(&header.canonical_bytes),
             ContextField::Uint64(u64::from(index)),
-            ContextField::Uint64(header.plaintext_length),
+            ContextField::Uint64(ciphertext_length as u64),
             ContextField::Uint64(ciphertext_length as u64),
             ContextField::Uint64(u64::from(header.chunk_count)),
         ],
@@ -639,6 +642,18 @@ mod tests {
 
     const COMPOSITION_BYTES: &[u8] =
         include_bytes!("../../../tests/data/corpus/v3/crypto-suite/composition.kat.json");
+    const QENC_RECORD_CORPUS_BYTES: &[u8] =
+        include_bytes!("../../../tests/data/corpus/v3/m2/qenc-records/index.json");
+    const ZERO_PAYLOAD_BYTES: &[u8] =
+        include_bytes!("../../../tests/data/corpus/v3/m2/qenc-records/zero-plaintext.qvpl");
+    const ZERO_TAMPER_BYTES: &[u8] = include_bytes!(
+        "../../../tests/data/corpus/v3/m2/qenc-records/zero-plaintext.tampered-final-tag.qvpl"
+    );
+    const TWO_RECORD_PAYLOAD_BYTES: &[u8] =
+        include_bytes!("../../../tests/data/corpus/v3/m2/qenc-records/two-record-short-final.qvpl");
+    const TWO_RECORD_TAMPER_BYTES: &[u8] = include_bytes!(
+        "../../../tests/data/corpus/v3/m2/qenc-records/two-record-short-final.tampered-final-tag.qvpl"
+    );
 
     fn corpus() -> Value {
         parse_json_bytes_strict(COMPOSITION_BYTES).expect("strict composition corpus")
@@ -649,6 +664,147 @@ mod tests {
             .unwrap()
             .try_into()
             .unwrap()
+    }
+
+    fn qenc_record_corpus() -> Value {
+        parse_json_bytes_strict(QENC_RECORD_CORPUS_BYTES).expect("strict QENC record corpus")
+    }
+
+    fn qenc_record_frame(name: &str) -> &'static [u8] {
+        match name {
+            "zero-plaintext.qvpl" => ZERO_PAYLOAD_BYTES,
+            "zero-plaintext.tampered-final-tag.qvpl" => ZERO_TAMPER_BYTES,
+            "two-record-short-final.qvpl" => TWO_RECORD_PAYLOAD_BYTES,
+            "two-record-short-final.tampered-final-tag.qvpl" => TWO_RECORD_TAMPER_BYTES,
+            _ => panic!("unknown QENC record corpus file"),
+        }
+    }
+
+    fn qenc_record_secret<const N: usize>(name: &str) -> [u8; N] {
+        hex::decode(qenc_record_corpus()["inputs"][name].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap()
+    }
+
+    fn expected_qenc_record_plaintext(length: usize) -> Vec<u8> {
+        (0..length)
+            .map(|index| {
+                ((197 * index + 29 * (index / 256) + 0x53) & 0xff)
+                    .try_into()
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shared_zero_and_two_record_corpus_pins_current_record_aad_and_decrypts() {
+        let corpus = qenc_record_corpus();
+        for vector in corpus["cases"].as_array().unwrap() {
+            let frame = qenc_record_frame(vector["file"].as_str().unwrap());
+            let parsed = read_payload_frame(frame, || false).expect("shared QVPL frame");
+            let expected_aad = vector["aadHex"].as_array().unwrap();
+            assert_eq!(parsed.records.len(), expected_aad.len());
+            for (record, expected) in parsed.records.iter().zip(expected_aad) {
+                assert_eq!(
+                    hex::encode(
+                        record_aad(&parsed.header, record.index, record.ciphertext.len()).unwrap()
+                    ),
+                    expected.as_str().unwrap()
+                );
+            }
+            assert_eq!(
+                hex::encode(sha3_512(frame)),
+                vector["frameSha3_512"].as_str().unwrap()
+            );
+            let authenticated = AuthenticatedDek {
+                dek: Zeroizing::new(qenc_record_secret("dekHex")),
+                archive_id: qenc_record_secret("archiveId"),
+                envelope_identity: [0_u8; 64],
+                payload_identity: parsed.identity.digest,
+            };
+            let length = vector["plaintextLength"].as_u64().unwrap() as usize;
+            let expected_plaintext = expected_qenc_record_plaintext(length);
+            let consumed = Cell::new(false);
+            let result = with_authenticated_payload(
+                &authenticated,
+                frame,
+                |plaintext, header| {
+                    assert_eq!(header.plaintext_length, length as u64);
+                    plaintext == expected_plaintext
+                },
+                |_| true,
+                |plaintext, _| {
+                    consumed.set(true);
+                    plaintext.len()
+                },
+                || false,
+            )
+            .expect("shared QENC record corpus authentication");
+            assert_eq!(result, length);
+            assert!(consumed.get());
+        }
+    }
+
+    #[test]
+    fn shared_qenc_tag_negatives_pin_metadata_and_release_nothing() {
+        let corpus = qenc_record_corpus();
+        for vector in corpus["negatives"].as_array().unwrap() {
+            for field in [
+                "allocationCeilingBytes",
+                "expectedGcmDecryptCalls",
+                "expectedPlaintextCallbackCount",
+                "expectedProviderCallCount",
+                "family",
+                "firstFailingStage",
+                "firstFailingSuborder",
+                "internalErrorClass",
+                "publicErrorClass",
+                "treatment",
+            ] {
+                assert!(vector.get(field).is_some(), "negative missing {field}");
+            }
+            assert_eq!(vector["plaintextCallbackForbidden"], true);
+            assert_eq!(vector["expectedPlaintextCallbackCount"], 0);
+            let frame = qenc_record_frame(vector["file"].as_str().unwrap());
+            assert_eq!(
+                hex::encode(sha3_512(frame)),
+                vector["frameSha3_512"].as_str().unwrap()
+            );
+            let parsed = read_payload_frame(frame, || false).expect("structural tag tamper");
+            assert_eq!(
+                parsed.records.len() as u64,
+                vector["expectedGcmDecryptCalls"].as_u64().unwrap()
+            );
+            let authenticated = AuthenticatedDek {
+                dek: Zeroizing::new(qenc_record_secret("dekHex")),
+                archive_id: qenc_record_secret("archiveId"),
+                envelope_identity: [0_u8; 64],
+                payload_identity: parsed.identity.digest,
+            };
+            let validated = Cell::new(false);
+            let authorized = Cell::new(false);
+            let consumed = Cell::new(false);
+            let error = with_authenticated_payload(
+                &authenticated,
+                frame,
+                |_, _| {
+                    validated.set(true);
+                    true
+                },
+                |_| {
+                    authorized.set(true);
+                    true
+                },
+                |_, _| consumed.set(true),
+                || false,
+            )
+            .expect_err("shared final-tag tamper");
+            assert_eq!(error.code(), RecoveryErrorCode::PayloadAuthenticationFailed);
+            assert!(!validated.get());
+            assert!(!authorized.get());
+            assert!(!consumed.get());
+        }
     }
 
     #[test]
