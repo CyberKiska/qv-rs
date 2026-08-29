@@ -17,7 +17,7 @@
   "providerKat": {
     "format": "quantum-vault-v3-provider-public-kat-corpus/v1",
     "path": "docs/schema/corpus/v3/providers/public-kats.json",
-    "sha3_512": "f182f3ad09eb74176c64edf7e59f9ab5b6c6bac6e93037119267f2cb25206eb90e6f5d507306bce91abf3e103f4ac20442faef027e71a2e1e45662e41622f058",
+    "sha3_512": "cc3aa503b342eff990cccfface6d44e85383b0274d331b64290737265bb28eb38e4a1835ad512c056674e08962f107b850716cea2e366c808a526afab281560f",
     "status": "proposed-disabled-public-test-data"
   },
   "qsigCorpus": {
@@ -35,8 +35,56 @@
   "merkleCorpus": {
     "format": "quantum-vault-v3-cohort-merkle-corpus/v1",
     "path": "docs/schema/corpus/v3/vectors/merkle/cohort-merkle.json",
-    "sha3_512": "269de89d0aafafcdaba438fbd1a328fbb9e116e911634e764f87abe890b5719c25343c39fd1ee0e034b980f5298d7d17c7221d1f58be67fe5be0fedad462698d",
+    "sha3_512": "900e38ee30d035e411f42b90ef88eeac69ca4a9e729727651cc071620b768378371dc153a45ccfe9d7c10d12fc811b57f22e811f6896012d904747f854baa66f",
     "status": "proposed-disabled-public-test-data"
+  },
+  "m2MathematicsKat": {
+    "format": "quantum-vault-v3-m2-mathematics-kat/v1",
+    "path": "docs/schema/corpus/v3/m2/mathematics.kat.json",
+    "sha3_512": "34db047000d2a2581edb08e6560cfa73c1651c271339f36d88f220799b3937a41f7c1f81adb2b5367271d710e1cf3115d9d9234dee80804f52a5869301363ef1",
+    "status": "proposed-disabled-reference-vectors-not-independent-evidence"
+  },
+  "m2LocalSpoolContextKat": {
+    "format": "quantum-vault-v3-m2-local-spool-context-kat/v1",
+    "path": "docs/schema/corpus/v3/m2/local-spool-contexts.kat.json",
+    "sha3_512": "cec003ad7996ba3e513ce1b861ac8934c645684177217e10fa6d1871c63de66dced88fc6e62e4384f92ed77d4f949e51e74c27af439073c953d2b6336fd15316",
+    "status": "proposed-disabled-public-test-constants-not-independent-evidence"
+  },
+  "m2SealedCarrierContextKat": {
+    "format": "quantum-vault-v3-m2-sealed-carrier-context-kat/v1",
+    "path": "docs/schema/corpus/v3/m2/sealed-carrier-contexts.kat.json",
+    "sha3_512": "263bebbf8922a387c79e3f7a27779258610f897bfbd50723321ec31e15cf13834be33b80862ccdc3c7747b3292a5c2e699101e288974f8d344b066e78d9dbdd8",
+    "status": "proposed-disabled-reference-vectors-not-independent-evidence"
+  },
+  "m2QencRecordCorpus": {
+    "format": "quantum-vault-v3-qenc-record-kat/v1",
+    "path": "docs/schema/corpus/v3/m2/qenc-records/index.json",
+    "sha3_512": "e5aac91df5292e5e0bdcb58d382acc451fdc917647b1a78bbee728d3d072128bd848f549edea70958964b54be5c5c16daa059ce203ebfbd971b0fc288df5a366",
+    "status": "proposed-disabled-reference-vectors-not-independent-evidence"
+  },
+  "m2StructuralReaderCorpus": {
+    "format": "quantum-vault-v3-m2-structural-readers/v1",
+    "path": "docs/schema/corpus/v3/m2/structural-readers/index.json",
+    "sha3_512": "f5ecc0306a3ad2c98b8351781e48704320dff79177c5eea0ea9780e4bf8b191add62f9af682e530ca99f6ba8ecb869640adb7ee9bdcc1af6d938d75fd1613d3c",
+    "status": "exploratory-disabled"
+  },
+  "m2QvclGraphCorpus": {
+    "format": "quantum-vault-v3-m2-qvcl-graph/v1",
+    "path": "docs/schema/corpus/v3/m2/qvcl-graph/index.json",
+    "sha3_512": "3767a5fc08957768b4421e28f1cf2534109b6c488b67740c3dcf56737b471464c0b90909f1027630809f67f1630a64c106fefb8d50df65f4a53bf66b24f37c17",
+    "status": "exploratory-disabled"
+  },
+  "m2QvicJoinCorpus": {
+    "format": "quantum-vault-v3-m2-qvic-ordered-joins/v1",
+    "path": "docs/schema/corpus/v3/m2/qvic-joins/index.json",
+    "sha3_512": "a984002f91f00eb2d8ec8f00360d0a5cb6d51f7ed2d4d874b5d6b3b094108ac509e7f0cf0a6ec601ebb184866ad89aeac9a9403096bb3303e0dfbcca8703093b",
+    "status": "exploratory-disabled"
+  },
+  "m2RecoveryPipelineCorpus": {
+    "format": "quantum-vault-v3-m2-recovery-pipeline/v1",
+    "path": "docs/schema/corpus/v3/m2/recovery-pipeline/index.json",
+    "sha3_512": "7b49cb3b8b3f3e2be1e67fa0437ff259431ecfd42683988c7c8ddb0702e2744bcc888c74f9ac3309e4f03a92efe8b58b50a2d62783894a8330ae517bc8c3e65c",
+    "status": "exploratory-disabled"
   },
   "releaseEvidenceInstances": {
     "carrierPath": "docs/schema/corpus/v3/release-evidence/positive.qvre",
@@ -68,6 +116,36 @@
         "manifestMember": "merkleCorpus",
         "path": "docs/schema/corpus/v3/vectors/merkle/cohort-merkle.json",
         "resultLanes": ["exact-root", "exact-proof", "normalized-rejection"]
+      },
+      {
+        "id": "m2-qenc-records",
+        "manifestMember": "m2QencRecordCorpus",
+        "path": "docs/schema/corpus/v3/m2/qenc-records/index.json",
+        "resultLanes": ["exact-frame", "exact-record-aad", "authenticated-rejection-no-plaintext"]
+      },
+      {
+        "id": "m2-qvcl-graph",
+        "manifestMember": "m2QvclGraphCorpus",
+        "path": "docs/schema/corpus/v3/m2/qvcl-graph/index.json",
+        "resultLanes": ["exact-identity", "closed-graph", "normalized-rejection"]
+      },
+      {
+        "id": "m2-qvic-joins",
+        "manifestMember": "m2QvicJoinCorpus",
+        "path": "docs/schema/corpus/v3/m2/qvic-joins/index.json",
+        "resultLanes": ["ordered-join", "exact-merkle", "normalized-rejection-no-plaintext"]
+      },
+      {
+        "id": "m2-recovery-pipeline",
+        "manifestMember": "m2RecoveryPipelineCorpus",
+        "path": "docs/schema/corpus/v3/m2/recovery-pipeline/index.json",
+        "resultLanes": ["exact-stage-11-order", "threshold-and-loss", "authenticated-release", "normalized-rejection-no-plaintext"]
+      },
+      {
+        "id": "m2-structural-readers",
+        "manifestMember": "m2StructuralReaderCorpus",
+        "path": "docs/schema/corpus/v3/m2/structural-readers/index.json",
+        "resultLanes": ["accept", "boundary-rejection", "normalized-rejection", "exact-eof"]
       },
       {
         "id": "ml-kem-key-object",

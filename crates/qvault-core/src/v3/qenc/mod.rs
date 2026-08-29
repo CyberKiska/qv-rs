@@ -6,6 +6,7 @@ pub use crypto::{
     AuthenticatedPayloadInfo, ExpectedQencIdentities, RecoveryError, RecoveryErrorCode,
     SlotCandidate,
 };
+pub(crate) use crypto::{recover_authenticated_dek_observed, with_authenticated_payload_observed};
 pub use framing::{
     read_envelope_frame, read_payload_frame, EnvelopeFrame, PayloadFrame, PayloadHeader,
     PayloadRecord, QencError, QencErrorCode, TypedIdentity, ENVELOPE_FRAME_PROFILE_ID,

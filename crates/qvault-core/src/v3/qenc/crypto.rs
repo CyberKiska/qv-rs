@@ -413,6 +413,24 @@ pub fn recover_authenticated_dek(
     expected: ExpectedQencIdentities,
     candidates: &[SlotCandidate<'_>],
     authorize_secret_work: impl FnOnce() -> bool,
+    cancelled: impl FnMut() -> bool,
+) -> RecoveryResult<AuthenticatedDek> {
+    recover_authenticated_dek_observed(
+        envelope_bytes,
+        expected,
+        candidates,
+        authorize_secret_work,
+        || {},
+        cancelled,
+    )
+}
+
+pub(crate) fn recover_authenticated_dek_observed(
+    envelope_bytes: &[u8],
+    expected: ExpectedQencIdentities,
+    candidates: &[SlotCandidate<'_>],
+    authorize_secret_work: impl FnOnce() -> bool,
+    mut provider_work: impl FnMut(),
     mut cancelled: impl FnMut() -> bool,
 ) -> RecoveryResult<AuthenticatedDek> {
     let envelope = read_envelope_frame(envelope_bytes, &mut cancelled).map_err(map_qenc)?;
@@ -465,11 +483,15 @@ pub fn recover_authenticated_dek(
             continue;
         };
         let context = slot_context(&archive_id, &payload_identity, slot)?;
+        provider_work();
         let kek = kmac32(secret.as_slice(), &context, "QV-v3 slot KEK")?;
         let wrapped = hex_bytes::<40>(string(slot, "wrappedDEK")?)?;
+        provider_work();
         let Some(dek) = aes_kw_unwrap_32(&kek, &wrapped) else {
             continue;
         };
+        provider_work();
+        provider_work();
         let tag = slot_set_tag(&dek, &archive_id, &payload_identity, manifest)?;
         if timing_safe_equal(tag.as_slice(), &expected_tag) {
             authenticated.push(dek);
@@ -565,9 +587,29 @@ fn record_aad(
 pub fn with_authenticated_payload<T>(
     authenticated_dek: &AuthenticatedDek,
     payload_bytes: &[u8],
+    validate_representation: impl FnMut(&[u8], &PayloadHeader) -> bool,
+    authorize_plaintext_release: impl FnOnce(&PayloadHeader) -> bool,
+    consume: impl FnOnce(&[u8], AuthenticatedPayloadInfo) -> T,
+    cancelled: impl FnMut() -> bool,
+) -> RecoveryResult<T> {
+    with_authenticated_payload_observed(
+        authenticated_dek,
+        payload_bytes,
+        validate_representation,
+        authorize_plaintext_release,
+        consume,
+        || {},
+        cancelled,
+    )
+}
+
+pub(crate) fn with_authenticated_payload_observed<T>(
+    authenticated_dek: &AuthenticatedDek,
+    payload_bytes: &[u8],
     mut validate_representation: impl FnMut(&[u8], &PayloadHeader) -> bool,
     authorize_plaintext_release: impl FnOnce(&PayloadHeader) -> bool,
     consume: impl FnOnce(&[u8], AuthenticatedPayloadInfo) -> T,
+    mut provider_work: impl FnMut(),
     mut cancelled: impl FnMut() -> bool,
 ) -> RecoveryResult<T> {
     let payload = read_payload_frame(payload_bytes, &mut cancelled).map_err(map_qenc)?;
@@ -578,6 +620,9 @@ pub fn with_authenticated_payload<T>(
     {
         return fail(RecoveryErrorCode::FixityFailed);
     }
+    provider_work();
+    provider_work();
+    provider_work();
     let keys = payload_keys(&authenticated_dek.dek, &payload.header)?;
     let mut staged = Zeroizing::new(Vec::with_capacity(payload.header.plaintext_length as usize));
     let cipher = Aes256Gcm::new_from_slice(keys.encryption.as_slice())
@@ -593,6 +638,7 @@ pub fn with_authenticated_payload<T>(
         let mut sealed = Zeroizing::new(Vec::with_capacity(record.ciphertext.len() + 16));
         sealed.extend_from_slice(&record.ciphertext);
         sealed.extend_from_slice(&record.tag);
+        provider_work();
         let plaintext = Zeroizing::new(
             cipher
                 .decrypt(

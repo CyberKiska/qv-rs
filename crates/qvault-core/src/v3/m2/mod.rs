@@ -5,6 +5,7 @@ mod qvfr;
 mod qvic;
 mod qvrp;
 mod qvsh;
+mod recovery;
 
 pub use qvcl::{
     read_qvcl, verify_qvcl, QvclEdgeTrace, QvclResult, VerifiedQvclRecord, VerifiedQvclResult,
@@ -18,6 +19,7 @@ pub use qvic::{
 };
 pub use qvrp::{read_qvrp, read_representation_manifest, QvrpResult, RepresentationManifestResult};
 pub use qvsh::{read_qvsh, QvshResult};
+pub use recovery::{reconstruct_qvic_archive, Stage11Counters, Stage11Info};
 
 use std::fmt::{Display, Formatter};
 
@@ -29,7 +31,12 @@ pub enum M2ErrorCode {
     ContextMismatch,
     FixityFailed,
     FormatInvalid,
+    InsufficientFragmentCoverage,
+    InsufficientShareCoverage,
+    PayloadAuthenticationFailed,
+    PolicyIneligible,
     ResourceLimit,
+    SlotAuthenticationFailed,
     UnsupportedGeneration,
     UnsupportedSuite,
 }
@@ -41,7 +48,12 @@ impl M2ErrorCode {
             Self::ContextMismatch => "context-mismatch",
             Self::FixityFailed => "fixity-failed",
             Self::FormatInvalid => "format-invalid",
+            Self::InsufficientFragmentCoverage => "insufficient-fragment-coverage",
+            Self::InsufficientShareCoverage => "insufficient-share-coverage",
+            Self::PayloadAuthenticationFailed => "payload-authentication-failed",
+            Self::PolicyIneligible => "policy-ineligible",
             Self::ResourceLimit => "resource-limit",
+            Self::SlotAuthenticationFailed => "slot-authentication-failed",
             Self::UnsupportedGeneration => "unsupported-generation",
             Self::UnsupportedSuite => "unsupported-suite",
         }
@@ -68,7 +80,12 @@ impl Display for M2Error {
             M2ErrorCode::ContextMismatch => "V3 M2 authenticated context does not match",
             M2ErrorCode::FixityFailed => "V3 M2 authenticated bytes are inconsistent",
             M2ErrorCode::FormatInvalid => "V3 M2 format is invalid",
+            M2ErrorCode::InsufficientFragmentCoverage => "V3 M2 fragment coverage is insufficient",
+            M2ErrorCode::InsufficientShareCoverage => "V3 M2 share coverage is insufficient",
+            M2ErrorCode::PayloadAuthenticationFailed => "V3 M2 payload authentication failed",
+            M2ErrorCode::PolicyIneligible => "V3 M2 policy does not authorize this operation",
             M2ErrorCode::ResourceLimit => "V3 M2 resource limit exceeded",
+            M2ErrorCode::SlotAuthenticationFailed => "V3 M2 slot authentication failed",
             M2ErrorCode::UnsupportedGeneration => "V3 M2 generation is unsupported",
             M2ErrorCode::UnsupportedSuite => "V3 M2 suite is unsupported",
         })
