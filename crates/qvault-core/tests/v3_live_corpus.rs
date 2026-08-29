@@ -177,7 +177,7 @@ fn shared_live_manifest_has_a_closed_offline_disabled_handler_inventory() {
 }
 
 #[test]
-fn rust_reconstructs_and_hashes_all_twenty_shared_preimage_kats() {
+fn rust_reconstructs_and_hashes_all_twenty_one_shared_preimage_kats() {
     let index = parse_file(&mirrored_path("docs/schema/corpus/v3/preimages/index.json"));
     assert_eq!(
         string(&index, "format"),
@@ -187,7 +187,7 @@ fn rust_reconstructs_and_hashes_all_twenty_shared_preimage_kats() {
     let vectors = field(&index, "vectors")
         .as_array()
         .expect("preimage vectors must be an array");
-    assert_eq!(vectors.len(), 20);
+    assert_eq!(vectors.len(), 21);
     let mut ids = BTreeSet::new();
     for vector in vectors {
         let id = string(vector, "preimageId");
