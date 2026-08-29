@@ -74,18 +74,17 @@ fn validate_geometry(cohort: &serde_json::Value) -> ArchiveObjectResult<()> {
     )?;
     require_hex_member(root, "root", 64)?;
     let leaf_count = require_u64_range(root, "leafCount", 1, MAXIMUM_OUTPUTS)?;
-    let fragment_count = require_u64_range(cohort, "fragmentCount", 1, MAXIMUM_OUTPUTS)?;
-    let fragment_recovery_count =
-        require_u64_range(cohort, "fragmentRecoveryCount", 1, MAXIMUM_OUTPUTS)?;
-    let output_cardinality = require_u64_range(cohort, "outputCardinality", 1, MAXIMUM_OUTPUTS)?;
-    let share_count = require_u64_range(cohort, "shareCount", 1, MAXIMUM_OUTPUTS)?;
-    let share_threshold = require_u64_range(cohort, "shareThreshold", 1, MAXIMUM_OUTPUTS)?;
+    let fragment_count = require_u64_range(cohort, "fragmentCount", 3, MAXIMUM_OUTPUTS)?;
+    let fragment_recovery_count = require_u64_range(cohort, "fragmentRecoveryCount", 2, 254)?;
+    let output_cardinality = require_u64_range(cohort, "outputCardinality", 3, MAXIMUM_OUTPUTS)?;
+    let share_count = require_u64_range(cohort, "shareCount", 3, MAXIMUM_OUTPUTS)?;
+    let share_threshold = require_u64_range(cohort, "shareThreshold", 2, 254)?;
     require_u64_range(cohort, "shareEpoch", 0, u64::from(u32::MAX))?;
     if share_count != fragment_count
         || share_count != output_cardinality
         || share_count != leaf_count
-        || share_threshold > share_count
-        || fragment_recovery_count > fragment_count
+        || share_threshold >= share_count
+        || fragment_recovery_count >= fragment_count
     {
         return fail(ArchiveObjectErrorCode::RelationshipInvalid);
     }
@@ -171,7 +170,7 @@ pub fn read_custody_cohort(bytes: &[u8]) -> ArchiveObjectResult<CustodyCohortRes
             identity_digest,
             CUSTODY_COHORT_ID.object_type(),
         ),
-        recovery_profile_status: "adr-011-wire-grammars-unaccepted",
+        recovery_profile_status: "adr-011-proposed-disabled-independent-evidence-required",
         recovery_profiles_accepted: false,
     })
 }
@@ -185,7 +184,16 @@ mod tests {
     const SOURCE: &[u8] = br#"{"archiveId":"1111111111111111111111111111111111111111111111111111111111111111","ceremonyResultRef":null,"custodySchemeId":"dealer-shamir","distributionNonce":"5555555555555555555555555555555555555555555555555555555555555555","fragmentCount":1,"fragmentProfileId":"QV-FRAGMENT-CANDIDATE-v1","fragmentRecoveryCount":1,"indexProfileId":"QV-CONTIGUOUS-CAPSULE-INDEX-v1","outputCardinality":1,"participantSetRef":null,"recoveryRouteRef":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"66666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666","objectType":"recovery-route"},"recoverySecretProfileId":"QV-RECOVERY-SECRET-32-v1","rootDescriptor":{"hashAlgorithmId":"QV-DIGEST-SHA3-512-v1","leafCount":1,"root":"77777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777","treeProfileId":"QV-STATIC-BINARY-MERKLE-SHA3-512-v1"},"schema":"quantum-vault-custody-cohort/v3","shareCount":1,"shareEpoch":0,"shareProfileId":"QV-SHARE-CANDIDATE-v1","shareThreshold":1,"stateRef":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888","objectType":"archive-state"},"version":3}"#;
 
     fn source_value() -> Value {
-        serde_json::from_slice(SOURCE).expect("source JSON")
+        let mut value: Value = serde_json::from_slice(SOURCE).expect("source JSON");
+        value["fragmentCount"] = json!(3);
+        value["fragmentProfileId"] = json!(FRAGMENT_PROFILE_ID);
+        value["fragmentRecoveryCount"] = json!(2);
+        value["outputCardinality"] = json!(3);
+        value["rootDescriptor"]["leafCount"] = json!(3);
+        value["shareCount"] = json!(3);
+        value["shareProfileId"] = json!(SHARE_PROFILE_ID);
+        value["shareThreshold"] = json!(2);
+        value
     }
 
     fn canonical_bytes(value: &Value) -> Vec<u8> {
@@ -202,17 +210,17 @@ mod tests {
 
     #[test]
     fn source_identity_matches_javascript_and_preserves_disabled_recovery_profiles() {
-        let result = read_custody_cohort(SOURCE).expect("valid cohort");
+        let result = read_custody_cohort(&canonical_bytes(&source_value())).expect("valid cohort");
         assert_eq!(
             hex::encode(result.object.identity_digest),
-            "fb853b0f969cf6fe6c0a90ef6d3f37a6fa7909b7454bde5b0997d7888aa8115ad02f9305ff82d90243988b023c825bcc99a48d9af4b1a1d0b7c80c6f918a2f82"
+            "fb8ca74b1a3813f353409a10fb1f4b2490c1618b6df318c88cf35adbd78e55c77bf4f02a1d6561ac425b05c7a3cf7fa1cd00a41e1cc1c59c626eb5dfc03d378a"
         );
         assert_eq!(result.holder_mode, HolderMode::Personal);
         assert!(!result.external_joins_established);
         assert!(!result.recovery_profiles_accepted);
         assert_eq!(
             result.recovery_profile_status,
-            "adr-011-wire-grammars-unaccepted"
+            "adr-011-proposed-disabled-independent-evidence-required"
         );
     }
 
@@ -238,7 +246,7 @@ mod tests {
     #[test]
     fn geometry_profile_and_reference_substitutions_fail() {
         let mut value = source_value();
-        value["shareThreshold"] = json!(2);
+        value["shareThreshold"] = json!(3);
         assert_eq!(
             read_custody_cohort(&canonical_bytes(&value))
                 .expect_err("threshold")
