@@ -452,17 +452,30 @@ fn rust_provider_primitives_match_public_kats_and_fail_closed_crypto_negatives()
     let negative_cases = field(&corpus, "negativeCases")
         .as_array()
         .expect("provider negatives must be an array");
-    assert_eq!(negative_cases.len(), 14);
     let ids = negative_cases
         .iter()
         .map(|entry| string(entry, "id"))
         .collect::<Vec<_>>();
     assert_eq!(
-        ids.iter()
-            .copied()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len(),
-        ids.len()
+        ids,
+        [
+            "aes-gcm-altered-tag",
+            "aes-gcm-key-geometry",
+            "aes-kw-altered-integrity",
+            "aes-kw-kek-geometry",
+            "kmac-outputlength-256-as-bytes",
+            "kmac-outputlength-32-as-bits",
+            "kmac-outputlength-64-as-bytes",
+            "kmac-outputlength-8-as-bits",
+            "ml-kem-same-length-ciphertext-mismatch",
+            "ml-kem-seed-expand-63-byte-seed",
+            "ml-kem-seed-expand-output-geometry",
+            "node-outputlength-byte-era",
+            "node-runtime-version-mismatch",
+            "provider-operational-failure",
+            "random-bytes-one-over-limit",
+            "selftest-cancellation",
+        ]
     );
     assert!(negative_cases
         .iter()
