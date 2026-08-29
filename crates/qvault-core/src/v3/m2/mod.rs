@@ -1,0 +1,192 @@
+mod qvcl;
+mod qvct;
+mod qvfr;
+mod qvic;
+mod qvrp;
+mod qvsh;
+
+pub use qvcl::{read_qvcl, QvclResult};
+pub use qvct::{read_qvct, QvctResult};
+pub use qvfr::{read_qvfr, QvfrResult};
+pub use qvic::{read_qvic, QvicResult};
+pub use qvrp::{read_qvrp, QvrpResult};
+pub use qvsh::{read_qvsh, QvshResult};
+
+use std::fmt::{Display, Formatter};
+
+pub const STATUS: &str = "exploratory-disabled";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum M2ErrorCode {
+    FixityFailed,
+    FormatInvalid,
+    ResourceLimit,
+}
+
+impl M2ErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FixityFailed => "fixity-failed",
+            Self::FormatInvalid => "format-invalid",
+            Self::ResourceLimit => "resource-limit",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct M2Error(M2ErrorCode);
+
+impl M2Error {
+    pub const fn new(code: M2ErrorCode) -> Self {
+        Self(code)
+    }
+
+    pub const fn code(self) -> M2ErrorCode {
+        self.0
+    }
+}
+
+impl Display for M2Error {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self.0 {
+            M2ErrorCode::FixityFailed => "V3 M2 authenticated bytes are inconsistent",
+            M2ErrorCode::FormatInvalid => "V3 M2 format is invalid",
+            M2ErrorCode::ResourceLimit => "V3 M2 resource limit exceeded",
+        })
+    }
+}
+
+impl std::error::Error for M2Error {}
+
+pub type M2Result<T> = Result<T, M2Error>;
+
+fn fail<T>(code: M2ErrorCode) -> M2Result<T> {
+    Err(M2Error::new(code))
+}
+
+fn map_decoder(error: crate::v3::format::DecoderError) -> M2Error {
+    M2Error::new(
+        if error.code() == crate::v3::format::DecoderErrorCode::ResourceLimit {
+            M2ErrorCode::ResourceLimit
+        } else {
+            M2ErrorCode::FormatInvalid
+        },
+    )
+}
+
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(bytes: &'a [u8], maximum: usize) -> M2Result<Self> {
+        if bytes.len() > maximum {
+            return fail(M2ErrorCode::ResourceLimit);
+        }
+        Ok(Self { bytes, offset: 0 })
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len() - self.offset
+    }
+
+    fn bytes(&mut self, length: usize) -> M2Result<&'a [u8]> {
+        let end = self
+            .offset
+            .checked_add(length)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        let value = self
+            .bytes
+            .get(self.offset..end)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        self.offset = end;
+        Ok(value)
+    }
+
+    fn expect(&mut self, expected: &[u8]) -> M2Result<()> {
+        let actual = self.bytes(expected.len())?;
+        if actual
+            .iter()
+            .zip(expected)
+            .fold(0_u8, |difference, (left, right)| {
+                difference | (left ^ right)
+            })
+            != 0
+        {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        Ok(())
+    }
+
+    fn u8(&mut self) -> M2Result<u8> {
+        Ok(self.bytes(1)?[0])
+    }
+
+    fn u16(&mut self) -> M2Result<u16> {
+        Ok(u16::from_be_bytes(
+            self.bytes(2)?.try_into().expect("exact slice"),
+        ))
+    }
+
+    fn u32(&mut self) -> M2Result<u32> {
+        Ok(u32::from_be_bytes(
+            self.bytes(4)?.try_into().expect("exact slice"),
+        ))
+    }
+
+    fn u64(&mut self) -> M2Result<u64> {
+        Ok(u64::from_be_bytes(
+            self.bytes(8)?.try_into().expect("exact slice"),
+        ))
+    }
+
+    fn exhausted(&self) -> M2Result<()> {
+        if self.remaining() != 0 {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        Ok(())
+    }
+}
+
+fn usize_length(value: u64, maximum: u64) -> M2Result<usize> {
+    if value > maximum || value > 9_007_199_254_740_991 {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    usize::try_from(value).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))
+}
+
+fn exact_fields(value: &serde_json::Value, fields: &[&str]) -> M2Result<()> {
+    crate::v3::format::assert_closed_object(value, fields, &[]).map_err(map_decoder)
+}
+
+fn member<'a>(value: &'a serde_json::Value, name: &str) -> M2Result<&'a serde_json::Value> {
+    value
+        .get(name)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))
+}
+
+fn exact_string(value: &serde_json::Value, name: &str, expected: &str) -> M2Result<()> {
+    if member(value, name)?.as_str() != Some(expected) {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    Ok(())
+}
+
+fn typed_reference(value: &serde_json::Value, object_type: &str) -> M2Result<()> {
+    const FIELDS: &[&str] = &["digestAlgorithm", "digestValue", "objectType"];
+    exact_fields(value, FIELDS)?;
+    let digest = member(value, "digestValue")?
+        .as_str()
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    if member(value, "digestAlgorithm")?.as_str() != Some("QV-DIGEST-SHA3-512-v1")
+        || member(value, "objectType")?.as_str() != Some(object_type)
+        || digest.len() != 128
+        || !digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    Ok(())
+}

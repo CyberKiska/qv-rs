@@ -1,0 +1,117 @@
+use crate::v3::digest::{digest_hash_frame, HashField, HashFieldValue, PAYLOAD_FRAGMENT_ID};
+
+use super::{fail, usize_length, Cursor, M2Error, M2ErrorCode, M2Result, STATUS};
+
+pub const HEADER_BYTES: usize = 36;
+pub const SYMBOL_BYTES: u32 = 4_096;
+pub const PROFILE_ID: &str = "QV-RS-GF256-RFC5510-E4096-FRAGMENT-v1";
+pub const WIRE_MAXIMUM_BYTES: u64 = 8_590_659_620;
+pub const LOCAL_MAXIMUM_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct QvfrResult<'a> {
+    pub block_count: u64,
+    pub body: &'a [u8],
+    pub conforming_bytes_enabled: bool,
+    pub fragment_count: u8,
+    pub fragment_digest: [u8; 64],
+    pub fragment_index: u8,
+    pub operationally_enabled: bool,
+    pub original_length: u64,
+    pub production_eligible: bool,
+    pub recovery_count: u8,
+    pub release_eligible: bool,
+    pub status: &'static str,
+}
+
+pub fn read_qvfr(bytes: &[u8]) -> M2Result<QvfrResult<'_>> {
+    let mut reader = Cursor::new(bytes, LOCAL_MAXIMUM_BYTES)?;
+    let magic = reader.bytes(4)?;
+    let version = reader.u16()?;
+    let flags = reader.u16()?;
+    let suite = reader.u16()?;
+    let fragment_index = reader.u8()?;
+    let recovery_count = reader.u8()?;
+    let fragment_count = reader.u8()?;
+    let symbol_bits = reader.u8()?;
+    let reserved = reader.u16()?;
+    let symbol_bytes = reader.u32()?;
+    let original_length = reader.u64()?;
+    let block_count = reader.u64()?;
+    if original_length > 17_181_311_000 || block_count > 2_097_329 {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let body_length = block_count
+        .checked_mul(u64::from(SYMBOL_BYTES))
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    let total = (HEADER_BYTES as u64)
+        .checked_add(body_length)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    if total > WIRE_MAXIMUM_BYTES {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    if magic != b"QVFR"
+        || version != 1
+        || flags != 0
+        || suite != 1
+        || symbol_bits != 8
+        || reserved != 0
+        || symbol_bytes != SYMBOL_BYTES
+    {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    if original_length == 0
+        || recovery_count < 2
+        || recovery_count >= fragment_count
+        || fragment_count < 3
+        || fragment_index >= fragment_count
+    {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let source_block = u64::from(recovery_count) * u64::from(SYMBOL_BYTES);
+    let expected_blocks = original_length
+        .checked_add(source_block - 1)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?
+        / source_block;
+    if block_count != expected_blocks || total != bytes.len() as u64 {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let body = reader.bytes(usize_length(body_length, WIRE_MAXIMUM_BYTES)?)?;
+    reader.exhausted()?;
+    let digest = digest_hash_frame(
+        PAYLOAD_FRAGMENT_ID,
+        &[
+            HashField {
+                id: 1,
+                value: HashFieldValue::AsciiId(PROFILE_ID),
+            },
+            HashField {
+                id: 2,
+                value: HashFieldValue::Uint64(u64::from(fragment_index)),
+            },
+            HashField {
+                id: 3,
+                value: HashFieldValue::Uint64(total),
+            },
+            HashField {
+                id: 4,
+                value: HashFieldValue::Octets(bytes),
+            },
+        ],
+    )
+    .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    Ok(QvfrResult {
+        block_count,
+        body,
+        conforming_bytes_enabled: false,
+        fragment_count,
+        fragment_digest: digest,
+        fragment_index,
+        operationally_enabled: false,
+        original_length,
+        production_eligible: false,
+        recovery_count,
+        release_eligible: false,
+        status: STATUS,
+    })
+}

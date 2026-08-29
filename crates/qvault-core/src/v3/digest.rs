@@ -141,6 +141,22 @@ const FRAMED_ID_FIELDS: &[FieldDefinition] = &[
     definition(1, FieldType::AsciiId),
     definition(2, FieldType::Octets),
 ];
+const REPRESENTATION_ENTRY_FIELDS: &[FieldDefinition] = &[
+    definition(1, FieldType::AsciiId),
+    definition(2, FieldType::Uint64),
+    definition(3, FieldType::Octets),
+];
+const REPRESENTATION_MANIFEST_FIELDS: &[FieldDefinition] = &[
+    definition(1, FieldType::AsciiId),
+    definition(2, FieldType::Octets),
+    definition(3, FieldType::CanonicalJcs),
+];
+const RECOVERY_COMPONENT_FIELDS: &[FieldDefinition] = &[
+    definition(1, FieldType::AsciiId),
+    definition(2, FieldType::Uint64),
+    definition(3, FieldType::Uint64),
+    definition(4, FieldType::Octets),
+];
 
 pub const ARCHIVE_STATE_ID: Purpose = Purpose {
     purpose_id: "archive-state-id/v1",
@@ -216,6 +232,26 @@ pub const ENVELOPE_ID: Purpose = Purpose {
     purpose_id: "envelope-id/v1",
     object_type: "envelope",
     fields: FRAMED_ID_FIELDS,
+};
+pub const REPRESENTATION_ENTRY_ID: Purpose = Purpose {
+    purpose_id: "representation-entry-id/v1",
+    object_type: "representation-entry",
+    fields: REPRESENTATION_ENTRY_FIELDS,
+};
+pub const REPRESENTATION_MANIFEST_ID: Purpose = Purpose {
+    purpose_id: "representation-manifest-commitment/v1",
+    object_type: "representation-manifest",
+    fields: REPRESENTATION_MANIFEST_FIELDS,
+};
+pub const RECOVERY_SHARE_ID: Purpose = Purpose {
+    purpose_id: "recovery-share-commitment/v1",
+    object_type: "recovery-share",
+    fields: RECOVERY_COMPONENT_FIELDS,
+};
+pub const PAYLOAD_FRAGMENT_ID: Purpose = Purpose {
+    purpose_id: "payload-fragment-commitment/v1",
+    object_type: "payload-fragment",
+    fields: RECOVERY_COMPONENT_FIELDS,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
