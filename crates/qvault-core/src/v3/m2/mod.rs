@@ -6,11 +6,13 @@ mod qvic;
 mod qvrp;
 mod qvsh;
 
-pub use qvcl::{read_qvcl, verify_qvcl, QvclEdgeTrace, QvclResult, VerifiedQvclResult};
+pub use qvcl::{
+    read_qvcl, verify_qvcl, QvclEdgeTrace, QvclResult, VerifiedQvclRecord, VerifiedQvclResult,
+};
 pub use qvcs::{read_qvcs_structure, QvcsResult};
 pub use qvct::{read_qvct, QvctResult};
 pub use qvfr::{read_qvfr, QvfrResult};
-pub use qvic::{read_qvic, QvicResult};
+pub use qvic::{read_qvic, verify_qvic, QvicResult, VerifiedQvicResult};
 pub use qvrp::{read_qvrp, read_representation_manifest, QvrpResult, RepresentationManifestResult};
 pub use qvsh::{read_qvsh, QvshResult};
 

@@ -1,11 +1,12 @@
 use serde_json::Value;
 
 use crate::v3::format::{decode_canonical_json, JsonDecoderLimits};
+use crate::v3::merkle::{verify_proof, MerkleErrorCode, MerkleRootDescriptor};
 
 use super::{
     exact_fields, exact_string, fail, map_decoder, member, read_qvcl, read_qvfr, read_qvsh,
-    typed_reference, usize_length, Cursor, M2Error, M2ErrorCode, M2Result, QvclResult, QvfrResult,
-    QvshResult, STATUS,
+    typed_reference, usize_length, verify_qvcl, Cursor, M2Error, M2ErrorCode, M2Result, QvclResult,
+    QvfrResult, QvshResult, VerifiedQvclResult, STATUS,
 };
 
 pub const HEADER_BYTES: usize = 32;
@@ -55,6 +56,21 @@ pub struct QvicResult<'a> {
     pub release_eligible: bool,
     pub share: QvshResult<'a>,
     pub standalone_framing_validated: bool,
+    pub status: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerifiedQvicResult<'a> {
+    pub capsule: QvicResult<'a>,
+    pub closure: VerifiedQvclResult<'a>,
+    pub conforming_bytes_enabled: bool,
+    pub operationally_enabled: bool,
+    pub ordered_join_trace: Vec<String>,
+    pub ordered_joins_evaluated: bool,
+    pub plaintext_release_enabled: bool,
+    pub production_eligible: bool,
+    pub release_eligible: bool,
+    pub stage9_eligible: bool,
     pub status: &'static str,
 }
 
@@ -228,6 +244,291 @@ pub fn read_qvic(bytes: &[u8]) -> M2Result<QvicResult<'_>> {
         release_eligible: false,
         share,
         standalone_framing_validated: true,
+        status: STATUS,
+    })
+}
+
+fn identity_matches(reference: &Value, object_type: &str, digest: &[u8; 64]) -> bool {
+    reference["digestAlgorithm"] == "QV-DIGEST-SHA3-512-v1"
+        && reference["objectType"] == object_type
+        && reference["digestValue"].as_str() == Some(hex::encode(digest).as_str())
+}
+
+fn record<'a>(closure: &'a VerifiedQvclResult<'_>, reference: &Value) -> Option<&'a Value> {
+    closure
+        .records
+        .iter()
+        .find(|record| record.reference == *reference)
+        .map(|record| &record.value)
+}
+
+pub fn verify_qvic(
+    bytes: &[u8],
+    mut cancelled: impl FnMut() -> bool,
+) -> M2Result<VerifiedQvicResult<'_>> {
+    if cancelled() {
+        return fail(M2ErrorCode::Cancelled);
+    }
+    let capsule = read_qvic(bytes)?;
+    let descriptor_length = u32::from_be_bytes(bytes[8..12].try_into().expect("validated header"));
+    let closure_length = u64::from_be_bytes(bytes[16..24].try_into().expect("validated header"));
+    let closure_start = HEADER_BYTES + descriptor_length as usize + 41;
+    let closure_end = closure_start
+        + usize::try_from(closure_length).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    let closure = verify_qvcl(&bytes[closure_start..closure_end], &mut cancelled)?;
+    let mut trace = Vec::new();
+    macro_rules! checked {
+        ($label:literal, $condition:expr, $code:expr) => {{
+            if cancelled() {
+                return fail(M2ErrorCode::Cancelled);
+            }
+            if !$condition {
+                return fail($code);
+            }
+            trace.push($label.to_owned());
+        }};
+        ($label:literal, $condition:expr) => {
+            checked!($label, $condition, M2ErrorCode::ContextMismatch)
+        };
+    }
+
+    let descriptor = &capsule.descriptor;
+    checked!(
+        "1.1",
+        identity_matches(
+            &descriptor["closureRef"],
+            "recovery-closure",
+            &closure.qvcl.closure.object.identity_digest,
+        ),
+        M2ErrorCode::FixityFailed
+    );
+    checked!(
+        "2.1",
+        identity_matches(
+            &descriptor["packageSnapshotRef"],
+            "archive-package-snapshot",
+            &closure.qvcl.snapshot.object.identity_digest,
+        ),
+        M2ErrorCode::FixityFailed
+    );
+    let roots = closure.qvcl.closure.object.value["requiredRoots"]
+        .as_array()
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let expected_roles = [
+        "cohort",
+        "envelope",
+        "recovery-route",
+        "representation-manifest",
+        "state",
+    ];
+    checked!(
+        "3.1",
+        roots.len() == expected_roles.len()
+            && roots
+                .iter()
+                .zip(expected_roles)
+                .all(|(root, expected)| root["role"] == expected)
+    );
+    checked!(
+        "3.2",
+        closure.qvcl.closure.object.value["requiredRoots"]
+            == closure.qvcl.snapshot.object.value["criticalRoots"]
+    );
+    let root = |role: &str| {
+        roots
+            .iter()
+            .find(|root| root["role"] == role)
+            .map(|root| &root["reference"])
+    };
+    let cohort_ref = root("cohort").ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
+    checked!("4.1", *cohort_ref == descriptor["cohortRef"]);
+    let cohort =
+        record(&closure, cohort_ref).ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
+    let state_ref = root("state").ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
+    checked!(
+        "5.1",
+        *state_ref == cohort["stateRef"] && *state_ref == descriptor["merkleLeaf"]["stateRef"]
+    );
+    let state =
+        record(&closure, state_ref).ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
+    let route_ref =
+        root("recovery-route").ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
+    checked!(
+        "6.1",
+        *route_ref == descriptor["recoveryRouteRef"] && *route_ref == cohort["recoveryRouteRef"]
+    );
+    let route =
+        record(&closure, route_ref).ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
+    checked!(
+        "6.2",
+        route["recoverySecretProfileId"] == cohort["recoverySecretProfileId"]
+    );
+    let envelope_ref =
+        root("envelope").ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
+    checked!("7.1", *envelope_ref == state["envelopeRef"]);
+    let envelope =
+        record(&closure, envelope_ref).ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
+    checked!(
+        "7.2",
+        state["cryptoSuiteId"] == envelope["manifest"]["cryptoSuiteId"]
+    );
+    let representation_ref = root("representation-manifest")
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
+    checked!(
+        "8.1",
+        *representation_ref == state["representationManifestRef"]
+            && record(&closure, representation_ref).is_some()
+    );
+    let archive_id = &state["archiveId"];
+    checked!(
+        "9.1",
+        closure.qvcl.closure.object.value["archiveId"] == *archive_id
+            && cohort["archiveId"] == *archive_id
+            && route["archiveId"] == *archive_id
+            && envelope["manifest"]["archiveId"] == *archive_id
+    );
+    checked!(
+        "10.1",
+        state["payloadRef"] == envelope["manifest"]["payloadRef"]
+    );
+    checked!(
+        "11.1",
+        state["representationProfileId"] == "QV-PRIVATE-REPRESENTATION-v1"
+    );
+    checked!(
+        "11.2",
+        state["representationManifestRef"] == *representation_ref
+    );
+    let slots = envelope["manifest"]["slots"]
+        .as_array()
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
+    let matches: Vec<_> = slots
+        .iter()
+        .filter(|slot| {
+            slot["slotKind"] == "threshold-recovery"
+                && slot["recoveryRouteRef"] == descriptor["recoveryRouteRef"]
+        })
+        .collect();
+    checked!("12.1", matches.len() == 1);
+    checked!(
+        "12.2",
+        route["thresholdSlotSuiteId"] == matches[0]["slotSuiteId"]
+    );
+    let leaf = &descriptor["merkleLeaf"];
+    checked!(
+        "13.1",
+        cohort["distributionNonce"] == leaf["distributionNonce"]
+    );
+    checked!(
+        "13.2",
+        cohort["rootDescriptor"]["leafCount"] == cohort["shareCount"]
+            && cohort["shareCount"] == cohort["fragmentCount"]
+            && cohort["fragmentCount"] == cohort["outputCardinality"]
+    );
+    checked!(
+        "13.3",
+        descriptor["shareProfileId"] == cohort["shareProfileId"]
+            && leaf["shareCoordinate"].as_u64() == Some(u64::from(capsule.share.coordinate))
+    );
+    checked!(
+        "13.4",
+        descriptor["fragmentProfileId"] == cohort["fragmentProfileId"]
+            && cohort["fragmentRecoveryCount"].as_u64()
+                == Some(u64::from(capsule.fragment.recovery_count))
+            && cohort["fragmentCount"].as_u64() == Some(u64::from(capsule.fragment.fragment_count))
+    );
+    checked!(
+        "13.5",
+        descriptor["capsuleIndex"] == leaf["capsuleIndex"]
+            && descriptor["capsuleIndex"].as_u64()
+                == Some(u64::from(capsule.fragment.fragment_index))
+            && u64::from(capsule.share.coordinate)
+                == descriptor["capsuleIndex"].as_u64().unwrap_or(u64::MAX) + 1
+    );
+    checked!(
+        "13.6",
+        cohort["indexProfileId"] == "QV-CONTIGUOUS-CAPSULE-INDEX-v1"
+            && leaf["shareLength"].as_u64() == Some(41)
+            && leaf["fragmentLength"].as_u64() == Some((36 + capsule.fragment.body.len()) as u64)
+    );
+    checked!(
+        "14.1",
+        cohort["participantSetRef"].is_null() && cohort["ceremonyResultRef"].is_null()
+    );
+    checked!(
+        "14.2",
+        leaf["holderKind"] == "personal"
+            && leaf["participantSetRef"].is_null()
+            && leaf["participantId"].is_null()
+            && leaf["participantAuthenticationKeyRef"].is_null()
+    );
+    checked!("14.3", cohort["shareEpoch"].as_u64() == Some(0));
+    checked!(
+        "19.1",
+        state["publicDescriptionRef"].is_null()
+            || record(&closure, &state["publicDescriptionRef"]).is_some()
+    );
+    checked!(
+        "19.2",
+        state["archiveApprovalPolicyRef"].is_null() && state["governanceRootRef"].is_null()
+    );
+    checked!(
+        "20.1",
+        identity_matches(
+            &leaf["shareDigest"],
+            "recovery-share",
+            &capsule.share.share_digest
+        ),
+        M2ErrorCode::FixityFailed
+    );
+    checked!(
+        "20.2",
+        identity_matches(
+            &leaf["fragmentDigest"],
+            "payload-fragment",
+            &capsule.fragment.fragment_digest,
+        ),
+        M2ErrorCode::FixityFailed
+    );
+    let root_value = &cohort["rootDescriptor"];
+    let root_bytes: [u8; 64] = hex::decode(root_value["root"].as_str().unwrap_or_default())
+        .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?
+        .try_into()
+        .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let merkle_descriptor = MerkleRootDescriptor {
+        tree_profile_id: root_value["treeProfileId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        hash_algorithm_id: root_value["hashAlgorithmId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        leaf_count: usize::try_from(root_value["leafCount"].as_u64().unwrap_or_default())
+            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+        root: root_bytes,
+    };
+    let leaf_bytes =
+        serde_json::to_vec(leaf).map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    verify_proof(&leaf_bytes, &merkle_descriptor, &capsule.merkle_proof).map_err(|error| {
+        M2Error::new(if error.code() == MerkleErrorCode::ResourceLimit {
+            M2ErrorCode::ResourceLimit
+        } else {
+            M2ErrorCode::FixityFailed
+        })
+    })?;
+    trace.push("20.3".to_owned());
+    Ok(VerifiedQvicResult {
+        capsule,
+        closure,
+        conforming_bytes_enabled: false,
+        operationally_enabled: false,
+        ordered_join_trace: trace,
+        ordered_joins_evaluated: true,
+        plaintext_release_enabled: false,
+        production_eligible: false,
+        release_eligible: false,
+        stage9_eligible: true,
         status: STATUS,
     })
 }

@@ -66,9 +66,16 @@ pub struct VerifiedQvclResult<'a> {
     pub plaintext_release_enabled: bool,
     pub production_eligible: bool,
     pub qvcl: QvclResult<'a>,
+    pub records: Vec<VerifiedQvclRecord>,
     pub release_eligible: bool,
     pub status: &'static str,
     pub topological_trace: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerifiedQvclRecord {
+    pub reference: Value,
+    pub value: Value,
 }
 
 #[derive(Clone, Debug)]
@@ -609,6 +616,13 @@ pub fn verify_qvcl(
         plaintext_release_enabled: false,
         production_eligible: false,
         qvcl,
+        records: records
+            .iter()
+            .map(|record| VerifiedQvclRecord {
+                reference: record.expected.clone(),
+                value: record.value.clone(),
+            })
+            .collect(),
         release_eligible: false,
         status: STATUS,
         topological_trace,

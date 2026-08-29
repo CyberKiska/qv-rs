@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use qvault_core::hash::sha3_512;
 use qvault_core::v3::m2::{
     read_qvcl, read_qvcs_structure, read_qvct, read_qvfr, read_qvic, read_qvrp, read_qvsh,
-    verify_qvcl, M2ErrorCode,
+    verify_qvcl, verify_qvic, M2ErrorCode,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -215,6 +215,63 @@ fn independent_rust_qvcl_verifier_cancels_before_work() {
     .unwrap();
     assert_eq!(
         verify_qvcl(&bytes, || true).unwrap_err().code(),
+        M2ErrorCode::Cancelled
+    );
+}
+
+#[test]
+fn independent_rust_verifier_consumes_exact_qvic_join_corpus() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/corpus/v3/m2/qvic-joins");
+    let index: GraphIndex =
+        serde_json::from_slice(&fs::read(root.join("index.json")).unwrap()).unwrap();
+    assert_eq!(
+        index.implementation_scope,
+        "transparent-qvic-stage-9-ordered-joins"
+    );
+    assert_eq!(index.network_resolution_count, 0);
+    assert_eq!(index.status, "exploratory-disabled");
+    for vector in index.vectors {
+        let bytes = fs::read(root.join(&vector.file)).unwrap();
+        assert_eq!(hex::encode(sha3_512(&bytes)), vector.sha3_512);
+        assert!(vector.allocation_ceiling_bytes >= bytes.len() as u64);
+        assert_eq!(vector.expected_secret_provider_call_count, 0);
+        assert_eq!(vector.plaintext_callback_count, 0);
+        let outcome = verify_qvic(&bytes, || false);
+        if vector.outcome == "positive" {
+            let verified = outcome.expect("shared positive QVIC join vector");
+            assert_eq!(
+                verified.ordered_join_trace.len() as u64,
+                vector.expected_work_count
+            );
+            assert_eq!(
+                &verified.ordered_join_trace[..6],
+                ["1.1", "2.1", "3.1", "3.2", "4.1", "5.1"]
+            );
+            assert!(verified.ordered_joins_evaluated);
+            assert!(verified.stage9_eligible);
+            assert!(!verified.plaintext_release_enabled);
+        } else {
+            assert_eq!(
+                outcome
+                    .expect_err("shared negative QVIC join vector")
+                    .code()
+                    .as_str(),
+                vector.public_error_class.as_deref().unwrap()
+            );
+            assert_eq!(vector.first_failing_stage, Some(9));
+        }
+    }
+}
+
+#[test]
+fn independent_rust_qvic_verifier_cancels_before_work() {
+    let bytes = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/corpus/v3/m2/qvic-joins/personal-three-leaf.qvic"),
+    )
+    .unwrap();
+    assert_eq!(
+        verify_qvic(&bytes, || true).unwrap_err().code(),
         M2ErrorCode::Cancelled
     );
 }
