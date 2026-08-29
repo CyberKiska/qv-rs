@@ -10,7 +10,9 @@ mod recovery;
 pub use qvcl::{
     read_qvcl, verify_qvcl, QvclEdgeTrace, QvclResult, VerifiedQvclRecord, VerifiedQvclResult,
 };
-pub use qvcs::{read_qvcs_structure, QvcsResult};
+pub use qvcs::{
+    read_qvcs_structure, with_opened_qvcs, QvcsCandidate, QvcsOpenCounters, QvcsResult,
+};
 pub use qvct::{read_qvct, QvctResult};
 pub use qvfr::{read_qvfr, QvfrResult};
 pub use qvic::{
@@ -33,8 +35,10 @@ pub enum M2ErrorCode {
     FormatInvalid,
     InsufficientFragmentCoverage,
     InsufficientShareCoverage,
+    LockedOrCorrupt,
     PayloadAuthenticationFailed,
     PolicyIneligible,
+    ProviderFailure,
     ResourceLimit,
     SlotAuthenticationFailed,
     UnsupportedGeneration,
@@ -50,8 +54,10 @@ impl M2ErrorCode {
             Self::FormatInvalid => "format-invalid",
             Self::InsufficientFragmentCoverage => "insufficient-fragment-coverage",
             Self::InsufficientShareCoverage => "insufficient-share-coverage",
+            Self::LockedOrCorrupt => "locked-or-corrupt",
             Self::PayloadAuthenticationFailed => "payload-authentication-failed",
             Self::PolicyIneligible => "policy-ineligible",
+            Self::ProviderFailure => "provider-failure",
             Self::ResourceLimit => "resource-limit",
             Self::SlotAuthenticationFailed => "slot-authentication-failed",
             Self::UnsupportedGeneration => "unsupported-generation",
@@ -82,8 +88,10 @@ impl Display for M2Error {
             M2ErrorCode::FormatInvalid => "V3 M2 format is invalid",
             M2ErrorCode::InsufficientFragmentCoverage => "V3 M2 fragment coverage is insufficient",
             M2ErrorCode::InsufficientShareCoverage => "V3 M2 share coverage is insufficient",
+            M2ErrorCode::LockedOrCorrupt => "V3 M2 carrier is locked or corrupt",
             M2ErrorCode::PayloadAuthenticationFailed => "V3 M2 payload authentication failed",
             M2ErrorCode::PolicyIneligible => "V3 M2 policy does not authorize this operation",
+            M2ErrorCode::ProviderFailure => "V3 M2 provider preflight failed",
             M2ErrorCode::ResourceLimit => "V3 M2 resource limit exceeded",
             M2ErrorCode::SlotAuthenticationFailed => "V3 M2 slot authentication failed",
             M2ErrorCode::UnsupportedGeneration => "V3 M2 generation is unsupported",

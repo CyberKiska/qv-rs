@@ -1,0 +1,90 @@
+{
+  "candidate": {
+    "claimedPublicKeyRef": {
+      "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
+      "digestValue": "8781aa94eb9bc7b965b39d3c5641c5becef5615f283a5a14744a3a9e03dd514ca9c7ec75f1c328639f6d5f33b73f9c6d0eb63c6f283c6737d419b34fd23f2320",
+      "objectType": "public-key"
+    },
+    "kemSuiteId": "ML-KEM-1024-FIPS203-v1",
+    "keyObjectGeneration": "QV-KEY-OBJECT-GENERATION-1",
+    "privateKeyDerHex": "3054020100300b0609608648016503040403044280400102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+    "privateKeyEncodingId": "ML-KEM-1024-RFC9935-SEED-ONEASYMMETRICKEY-v1"
+  },
+  "corpus": "quantum-vault-v3-m2-qvcs-open/v1",
+  "innerCapsuleSha3_512": "56f7dae927e4d9d4d32958dcab7d31334be2ac200aa7b25e0802ce0ca61f1f11663d34c3d6eec68bb782aea20cacdc42ddcac909fa309d7076392afe172bbe3e",
+  "networkResolutionCount": 0,
+  "status": "exploratory-disabled",
+  "vectors": [
+    {
+      "allocationCeilingBytes": 17825792,
+      "cancellationInjectionPoint": null,
+      "expectedInnerCapsuleCallbackCount": 1,
+      "expectedPlaintextCallbackCount": 0,
+      "expectedProviderCallCount": 12,
+      "expectedWorkCount": 1,
+      "expectedWork": {
+        "preflightCalls": 1,
+        "seedExpandCalls": 1,
+        "sha3_256Calls": 1,
+        "pairwiseEncapsulationCalls": 1,
+        "pairwiseDecapsulationCalls": 1,
+        "carrierDecapsulationCalls": 1,
+        "kmac256Calls": 5,
+        "gcmDecryptCalls": 1
+      },
+      "file": "positive.qvcs",
+      "firstFailingStage": null,
+      "outcome": "positive",
+      "publicErrorClass": null,
+      "quarantineTreatment": "not-applicable",
+      "sha3_512": "84d19252023a2960633ad4871cc2cfd610812afe53090edbe851f88785d5e56970bfab44c21a8e51dfb0c1ca99380f798c6aaa1a5d31bc7e149526e1a55780b3"
+    },
+    {
+      "allocationCeilingBytes": 17825792,
+      "cancellationInjectionPoint": null,
+      "expectedInnerCapsuleCallbackCount": 0,
+      "expectedPlaintextCallbackCount": 0,
+      "expectedProviderCallCount": 7,
+      "expectedWorkCount": 0,
+      "expectedWork": {
+        "preflightCalls": 1,
+        "seedExpandCalls": 1,
+        "sha3_256Calls": 1,
+        "pairwiseEncapsulationCalls": 1,
+        "pairwiseDecapsulationCalls": 1,
+        "carrierDecapsulationCalls": 1,
+        "kmac256Calls": 1
+      },
+      "file": "key-check-tamper.qvcs",
+      "firstFailingStage": 6,
+      "outcome": "negative",
+      "publicErrorClass": "locked-or-corrupt",
+      "quarantineTreatment": "terminal-no-release",
+      "sha3_512": "1d1b0d8dcf0f7e4520f9470cf79d4a3084f41e82b0680c12ee773d798f642f348780861244291c8098aa981314032719949c1c9a08b7789157703b9f320815e3"
+    },
+    {
+      "allocationCeilingBytes": 17825792,
+      "cancellationInjectionPoint": null,
+      "expectedInnerCapsuleCallbackCount": 0,
+      "expectedPlaintextCallbackCount": 0,
+      "expectedProviderCallCount": 12,
+      "expectedWorkCount": 1,
+      "expectedWork": {
+        "preflightCalls": 1,
+        "seedExpandCalls": 1,
+        "sha3_256Calls": 1,
+        "pairwiseEncapsulationCalls": 1,
+        "pairwiseDecapsulationCalls": 1,
+        "carrierDecapsulationCalls": 1,
+        "kmac256Calls": 5,
+        "gcmDecryptCalls": 1
+      },
+      "file": "record-tag-tamper.qvcs",
+      "firstFailingStage": 7,
+      "outcome": "negative",
+      "publicErrorClass": "locked-or-corrupt",
+      "quarantineTreatment": "terminal-no-release",
+      "sha3_512": "aae8904e243fa6a859bba5c5d00364393b4cb2f2a9565f8a75fe8c88c219a85ec5fcffbb3e7655647db7068c76fc58d3680a92d3175bba422daac96fb45357f8"
+    }
+  ]
+}
