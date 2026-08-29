@@ -8,11 +8,18 @@ use serde_json::Value;
 
 const CORPUS_ROOT: &str = "tests/data/corpus/v3";
 const INDEX_BYTES: &[u8] = include_bytes!("data/corpus/v3/index.json");
-const INDEX_SHA3_512: &str = "babffc3616435422d66d7b2381add32aec95b73559416b4317e06e8f0f232795aba9a55b1d6bc511c34c1bc010a7efdea783f4e1af37483f25799f420e98250c";
+const INDEX_SHA3_512: &str = "f039d4272c38740b43429aeebfded4aaf5ce60a833bd0a24ade676ace0c408460d67cd548b2eef643ce1e25016c0d6ea7169c901236a21682249779ad8dd53b1";
 const RUST_HANDLER_TEST_TARGETS: &[(&str, &str)] = &[
     ("crypto-suite-composition", "v3_crypto_corpus.rs"),
     ("format-decoder", "v3_format_corpus.rs"),
     ("merkle", "v3_merkle_corpus.rs"),
+    ("m2-qenc-records", "v3_m2_parser_parity.rs"),
+    ("m2-qvcl-graph", "v3_m2_parser_parity.rs"),
+    ("m2-qvic-joins", "v3_m2_parser_parity.rs"),
+    ("m2-qvcs-open", "v3_m2_qvcs_open.rs"),
+    ("m2-sealed-recovery", "v3_m2_recovery.rs"),
+    ("m2-recovery-pipeline", "v3_m2_recovery.rs"),
+    ("m2-structural-readers", "v3_m2_parser_parity.rs"),
     ("ml-kem-key-object", "v3_crypto_corpus.rs"),
     ("preimage-identities", "v3_live_corpus.rs"),
     ("provider-public-kats", "v3_crypto_corpus.rs"),
