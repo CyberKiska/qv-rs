@@ -157,6 +157,28 @@
       "plaintextCallbackCount": 0,
       "publicErrorClass": "format-invalid",
       "sha3_512": "2fdf8fd02ab1120adc7a939b4904569156b715f9ac3ccb9cccb2d03981600968263301a062e911e89307efc4ae850c0d809c29f819214f14fc67f2d61fd032bc"
+    },
+    {
+      "allocationCeilingBytes": 17825792,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
+      "file": "qvcs-positive.qvcs",
+      "firstFailingStage": null,
+      "outcome": "positive",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": null,
+      "sha3_512": "0784a6a3d9a068c90c693217084108bc566a4717fdadc98e7e4472ae50acfda52f7e0550f0d91ad06a8004e9d7a4a779d4a88afaffda1c9092874b2657939a5d"
+    },
+    {
+      "allocationCeilingBytes": 17825792,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
+      "file": "qvcs-record-index.qvcs",
+      "firstFailingStage": 1,
+      "outcome": "negative",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": "format-invalid",
+      "sha3_512": "118cc8ea849428b08929f4c4c24a62b0ade0802102f3bda0588ae9b6b19218389b0f17eba7e9576c04f1740e51baa03ae5e71e75dda789eb6df1f45bd910f155"
     }
   ]
 }

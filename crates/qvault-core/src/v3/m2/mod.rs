@@ -1,4 +1,5 @@
 mod qvcl;
+mod qvcs;
 mod qvct;
 mod qvfr;
 mod qvic;
@@ -6,6 +7,7 @@ mod qvrp;
 mod qvsh;
 
 pub use qvcl::{read_qvcl, QvclResult};
+pub use qvcs::{read_qvcs_structure, QvcsResult};
 pub use qvct::{read_qvct, QvctResult};
 pub use qvfr::{read_qvfr, QvfrResult};
 pub use qvic::{read_qvic, QvicResult};
@@ -21,6 +23,8 @@ pub enum M2ErrorCode {
     FixityFailed,
     FormatInvalid,
     ResourceLimit,
+    UnsupportedGeneration,
+    UnsupportedSuite,
 }
 
 impl M2ErrorCode {
@@ -29,6 +33,8 @@ impl M2ErrorCode {
             Self::FixityFailed => "fixity-failed",
             Self::FormatInvalid => "format-invalid",
             Self::ResourceLimit => "resource-limit",
+            Self::UnsupportedGeneration => "unsupported-generation",
+            Self::UnsupportedSuite => "unsupported-suite",
         }
     }
 }
@@ -52,6 +58,8 @@ impl Display for M2Error {
             M2ErrorCode::FixityFailed => "V3 M2 authenticated bytes are inconsistent",
             M2ErrorCode::FormatInvalid => "V3 M2 format is invalid",
             M2ErrorCode::ResourceLimit => "V3 M2 resource limit exceeded",
+            M2ErrorCode::UnsupportedGeneration => "V3 M2 generation is unsupported",
+            M2ErrorCode::UnsupportedSuite => "V3 M2 suite is unsupported",
         })
     }
 }

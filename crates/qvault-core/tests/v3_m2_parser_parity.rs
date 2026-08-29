@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use qvault_core::hash::sha3_512;
 use qvault_core::v3::m2::{
-    read_qvcl, read_qvct, read_qvfr, read_qvic, read_qvrp, read_qvsh, M2ErrorCode,
+    read_qvcl, read_qvcs_structure, read_qvct, read_qvfr, read_qvic, read_qvrp, read_qvsh,
+    M2ErrorCode,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -47,8 +48,10 @@ fn parse(file: &str, bytes: &[u8]) -> Result<(), M2ErrorCode> {
         read_qvcl(bytes).map(|_| ())
     } else if file.ends_with(".qvic") {
         read_qvic(bytes).map(|_| ())
-    } else {
+    } else if file.ends_with(".qvct") {
         read_qvct(bytes).map(|_| ())
+    } else {
+        read_qvcs_structure(bytes).map(|_| ())
     };
     result.map_err(|error| error.code())
 }
@@ -141,4 +144,12 @@ fn parsed_carriers_preserve_the_exploratory_disabled_boundary() {
     assert_eq!(qvct.disclosure, "complete-inner-capsule-public");
     assert!(!qvct.disclosure_floor_evaluated);
     assert!(!qvct.release_eligible);
+    let qvcs_bytes = fs::read(root.join("qvcs-positive.qvcs")).unwrap();
+    let qvcs = read_qvcs_structure(&qvcs_bytes).unwrap();
+    assert_eq!(qvcs.records.len(), 1);
+    assert_eq!(qvcs.records[0].ciphertext.len(), 65_536);
+    assert_eq!(qvcs.provider_calls, 0);
+    assert!(!qvcs.authenticated);
+    assert!(!qvcs.plaintext_parsed);
+    assert!(!qvcs.release_eligible);
 }
