@@ -227,6 +227,18 @@ fn rust_qvcs_rejects_cancel_and_bad_candidate_before_provider_work() {
     assert_eq!(error.code(), M2ErrorCode::PolicyIneligible);
     assert_eq!(counters.preflight_calls, 0);
     assert_eq!(counters.gcm_decrypt_calls, 0);
+
+    let error = with_opened_qvcs(
+        &bytes,
+        &[candidate, candidate],
+        || true,
+        |_, _| panic!("duplicate candidates released an inner capsule"),
+        &mut counters,
+        || false,
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), M2ErrorCode::PolicyIneligible);
+    assert_eq!(counters, QvcsOpenCounters::default());
 }
 
 #[test]

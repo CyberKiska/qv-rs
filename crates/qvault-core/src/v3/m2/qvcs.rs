@@ -71,6 +71,37 @@ struct NormalizedCandidate {
     private_key: Zeroizing<Vec<u8>>,
 }
 
+#[derive(Default)]
+struct CarrierTrialSelection {
+    match_count: usize,
+    operation_failed: bool,
+    selected: Option<(Zeroizing<[u8; 32]>, [u8; 64])>,
+}
+
+impl CarrierTrialSelection {
+    fn observe(
+        &mut self,
+        claimed_digest: [u8; 64],
+        shared: &[u8; 32],
+        matched: bool,
+        operation_failed: bool,
+    ) {
+        self.operation_failed |= operation_failed;
+        if matched && !operation_failed {
+            self.match_count += 1;
+            self.selected = Some((Zeroizing::new(*shared), claimed_digest));
+        }
+    }
+
+    fn finish(self) -> M2Result<(Zeroizing<[u8; 32]>, [u8; 64])> {
+        if self.operation_failed || self.match_count != 1 {
+            return fail(M2ErrorCode::LockedOrCorrupt);
+        }
+        self.selected
+            .ok_or_else(|| M2Error::new(M2ErrorCode::LockedOrCorrupt))
+    }
+}
+
 enum ContextField<'a> {
     Octets(&'a [u8]),
     Ascii(&'a str),
@@ -212,6 +243,14 @@ fn normalize_candidates(
             return fail(M2ErrorCode::PolicyIneligible);
         }
     }
+    let mut ordered = candidates.to_vec();
+    ordered.sort_by_key(|candidate| candidate.claimed_public_key_digest);
+    if ordered
+        .windows(2)
+        .any(|pair| pair[0].claimed_public_key_digest == pair[1].claimed_public_key_digest)
+    {
+        return fail(M2ErrorCode::PolicyIneligible);
+    }
     counters.preflight_calls += 1;
     let (preflight_public, preflight_private) = crate::mlkem::generate_key_pair()
         .map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?;
@@ -228,14 +267,6 @@ fn normalize_candidates(
     }
     let mut failed = false;
     let mut normalized = Vec::with_capacity(candidates.len());
-    let mut ordered = candidates.to_vec();
-    ordered.sort_by_key(|candidate| candidate.claimed_public_key_digest);
-    if ordered
-        .windows(2)
-        .any(|pair| pair[0].claimed_public_key_digest == pair[1].claimed_public_key_digest)
-    {
-        return fail(M2ErrorCode::PolicyIneligible);
-    }
     for candidate in ordered {
         counters.seed_expand_calls += 1;
         let seed = &candidate.private_key_der[private_der_prefix.len()..];
@@ -525,36 +556,39 @@ pub fn with_opened_qvcs<T>(
         return fail(M2ErrorCode::PolicyIneligible);
     }
     let normalized = normalize_candidates(candidates, counters)?;
-    let mut match_count = 0_usize;
-    let mut selected_secret: Option<Zeroizing<[u8; 32]>> = None;
-    let mut selected_digest = [0_u8; 64];
+    let mut trials = CarrierTrialSelection::default();
     for candidate in &normalized {
         if cancel() {
             return fail(M2ErrorCode::Cancelled);
         }
         counters.carrier_decapsulation_calls += 1;
-        let shared = Zeroizing::new(
-            decapsulate(structure.ml_kem_1024_ciphertext, &candidate.private_key)
-                .unwrap_or([0_u8; 32]),
-        );
+        let (shared, mut operation_failed) =
+            match decapsulate(structure.ml_kem_1024_ciphertext, &candidate.private_key) {
+                Ok(shared) => (Zeroizing::new(shared), false),
+                Err(_) => (Zeroizing::new([0_u8; 32]), true),
+            };
         let context = key_context(&structure, &candidate.claimed_digest)?;
-        let check = kmac(
+        let check = match kmac(
             shared.as_slice(),
             &context,
             32,
             "QV-v3 sealed carrier key check",
             counters,
-        )?;
-        if timing_safe_equal(check.as_slice(), structure.key_check) {
-            match_count += 1;
-            selected_secret = Some(Zeroizing::new(*shared));
-            selected_digest = candidate.claimed_digest;
-        }
+        ) {
+            Ok(check) => check,
+            Err(_) => {
+                operation_failed = true;
+                Zeroizing::new(vec![0_u8; 32])
+            }
+        };
+        trials.observe(
+            candidate.claimed_digest,
+            &shared,
+            timing_safe_equal(check.as_slice(), structure.key_check),
+            operation_failed,
+        );
     }
-    if match_count != 1 {
-        return fail(M2ErrorCode::LockedOrCorrupt);
-    }
-    let shared = selected_secret.ok_or_else(|| M2Error::new(M2ErrorCode::LockedOrCorrupt))?;
+    let (shared, selected_digest) = trials.finish()?;
     let key_context = key_context(&structure, &selected_digest)?;
     let record_root = kmac(
         shared.as_slice(),
@@ -661,4 +695,23 @@ pub fn with_opened_qvcs<T>(
         return fail(M2ErrorCode::Cancelled);
     }
     Ok(consume(inner, &verified))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carrier_operation_failure_latch_rejects_a_later_match() {
+        let mut trials = CarrierTrialSelection::default();
+        trials.observe([1_u8; 64], &[2_u8; 32], false, true);
+        trials.observe([3_u8; 64], &[4_u8; 32], true, false);
+
+        assert!(trials.operation_failed);
+        assert_eq!(trials.match_count, 1);
+        assert_eq!(
+            trials.finish().unwrap_err().code(),
+            M2ErrorCode::LockedOrCorrupt
+        );
+    }
 }
