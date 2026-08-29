@@ -1,0 +1,50 @@
+{
+  "candidate": {
+    "claimedPublicKeyRef": {
+      "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
+      "digestValue": "8781aa94eb9bc7b965b39d3c5641c5becef5615f283a5a14744a3a9e03dd514ca9c7ec75f1c328639f6d5f33b73f9c6d0eb63c6f283c6737d419b34fd23f2320",
+      "objectType": "public-key"
+    },
+    "kemSuiteId": "ML-KEM-1024-FIPS203-v1",
+    "keyObjectGeneration": "QV-KEY-OBJECT-GENERATION-1",
+    "privateKeyDerHex": "3054020100300b0609608648016503040403044280400102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+    "privateKeyEncodingId": "ML-KEM-1024-RFC9935-SEED-ONEASYMMETRICKEY-v1"
+  },
+  "corpus": "quantum-vault-v3-m2-sealed-recovery/v1",
+  "expectedEntryHex": "61757468656e74696361746564207265636f76657279206f75747075740a",
+  "expectedStateRef": {
+    "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
+    "digestValue": "d22a02961353d9aeb1aef7d1965ede3ae1e702117d6d60aa05cc768fccbf54d6bfb3a81ed49019ce93fc9a20c69b8ca120532061df75971e3a3694c831384ef8",
+    "objectType": "archive-state"
+  },
+  "networkResolutionCount": 0,
+  "status": "exploratory-disabled",
+  "vectors": [
+    {
+      "allocationCeilingBytes": 17825792,
+      "cancellationInjectionPoint": null,
+      "capsules": [
+        {
+          "file": "capsule-0.qvcs",
+          "sha3_512": "bf1b30cd7338af2418e5cce9b6040b4a17becee0b9677f82256273471a9cb3138fc19647873b057dff9dbf40ff87f29408bd20ed2fbb668de97587da504cc25a"
+        },
+        {
+          "file": "capsule-1.qvcs",
+          "sha3_512": "8f38a12b39345c7c1d1cfc0b11dcb13bc6a1da6ee03382c3cc8e37706d4333eda3715a2614fa3fedaa422942f541c333bbd481c00298bd83bf37ab1c9224de60"
+        },
+        {
+          "file": "capsule-2.qvcs",
+          "sha3_512": "b46aacadd6b566a0ee1d9192d468f4e9333ae2539cb3d8ba3b4971019e314d2bb4f1c7424873a5c4ef6aeb938271001a84beb47e74adfb1f926f65f0db278b65"
+        }
+      ],
+      "expectedPlaintextCallbackCount": 1,
+      "expectedProviderWorkCount": 44,
+      "expectedWorkCount": 24592,
+      "firstFailingStage": null,
+      "id": "sealed-three-capsule-stage-11",
+      "outcome": "positive",
+      "publicErrorClass": null,
+      "quarantineTreatment": "not-applicable"
+    }
+  ]
+}

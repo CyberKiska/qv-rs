@@ -86,6 +86,12 @@
     "sha3_512": "d78eddd44d24343af381adebaa98f80928a431d2eb1306183af907877d57ec1a006bb49dc952c595fa0f56b797ae644fa2b3694c8f95fe9ef900ab48fe653579",
     "status": "exploratory-disabled"
   },
+  "m2SealedRecoveryCorpus": {
+    "format": "quantum-vault-v3-m2-sealed-recovery/v1",
+    "path": "docs/schema/corpus/v3/m2/sealed-recovery/index.json",
+    "sha3_512": "29a5c7bd76950683c32bf47bad4559fc21194cb4cf5af45026bfbb3df96fe1499971c46f43c5d4728c194d281f0faf36219bee68848c5202474ad4f9c7914b0a",
+    "status": "exploratory-disabled"
+  },
   "m2RecoveryPipelineCorpus": {
     "format": "quantum-vault-v3-m2-recovery-pipeline/v1",
     "path": "docs/schema/corpus/v3/m2/recovery-pipeline/index.json",
@@ -146,6 +152,12 @@
         "manifestMember": "m2QvcsOpenCorpus",
         "path": "docs/schema/corpus/v3/m2/qvcs-open/index.json",
         "resultLanes": ["exact-open", "fixed-candidate-work", "normalized-rejection-no-inner-release"]
+      },
+      {
+        "id": "m2-sealed-recovery",
+        "manifestMember": "m2SealedRecoveryCorpus",
+        "path": "docs/schema/corpus/v3/m2/sealed-recovery/index.json",
+        "resultLanes": ["exact-open", "sealed-to-stage-11", "authenticated-release"]
       },
       {
         "id": "m2-recovery-pipeline",

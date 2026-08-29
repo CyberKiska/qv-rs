@@ -3,7 +3,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use qvault_core::hash::sha3_512;
-use qvault_core::v3::m2::{with_opened_qvcs, M2ErrorCode, QvcsCandidate, QvcsOpenCounters};
+use qvault_core::v3::m2::{
+    read_qvrp, reconstruct_qvic_archive, with_opened_qvcs, M2ErrorCode, QvcsCandidate,
+    QvcsOpenCounters, Stage11Counters,
+};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -64,6 +67,34 @@ struct Work {
     sha3_256_calls: u64,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SealedRecoveryCorpus {
+    candidate: Candidate,
+    expected_entry_hex: String,
+    expected_state_ref: TypedReference,
+    network_resolution_count: u64,
+    status: String,
+    vectors: Vec<SealedRecoveryVector>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SealedRecoveryVector {
+    capsules: Vec<CapsuleFile>,
+    expected_plaintext_callback_count: u64,
+    expected_provider_work_count: u64,
+    expected_work_count: u64,
+    outcome: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CapsuleFile {
+    file: String,
+    #[serde(rename = "sha3_512")]
+    sha3_512: String,
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/corpus/v3/m2/qvcs-open")
 }
@@ -74,6 +105,17 @@ fn corpus() -> Corpus {
 
 fn fixed<const N: usize>(hex_value: &str) -> [u8; N] {
     hex::decode(hex_value).unwrap().try_into().unwrap()
+}
+
+fn provider_work(counters: QvcsOpenCounters) -> u64 {
+    counters.carrier_decapsulation_calls
+        + counters.gcm_decrypt_calls
+        + counters.kmac256_calls
+        + counters.pairwise_decapsulation_calls
+        + counters.pairwise_encapsulation_calls
+        + counters.preflight_calls
+        + counters.seed_expand_calls
+        + counters.sha3_256_calls
 }
 
 #[test]
@@ -185,4 +227,71 @@ fn rust_qvcs_rejects_cancel_and_bad_candidate_before_provider_work() {
     assert_eq!(error.code(), M2ErrorCode::PolicyIneligible);
     assert_eq!(counters.preflight_calls, 0);
     assert_eq!(counters.gcm_decrypt_calls, 0);
+}
+
+#[test]
+fn rust_opens_sealed_capsules_then_completes_stage11() {
+    let sealed_root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/corpus/v3/m2/sealed-recovery");
+    let corpus: SealedRecoveryCorpus =
+        serde_json::from_slice(&fs::read(sealed_root.join("index.json")).unwrap()).unwrap();
+    assert_eq!(corpus.status, "exploratory-disabled");
+    assert_eq!(corpus.network_resolution_count, 0);
+    let private_key_der = hex::decode(&corpus.candidate.private_key_der_hex).unwrap();
+    let candidate = QvcsCandidate {
+        claimed_public_key_digest: fixed(&corpus.candidate.claimed_public_key_ref.digest_value),
+        kem_suite_id: &corpus.candidate.kem_suite_id,
+        key_object_generation: &corpus.candidate.key_object_generation,
+        private_key_der: &private_key_der,
+        private_key_encoding_id: &corpus.candidate.private_key_encoding_id,
+    };
+    let vector = &corpus.vectors[0];
+    assert_eq!(vector.outcome, "positive");
+    let mut inner_capsules = Vec::new();
+    let mut outer_provider_work = 0_u64;
+    for capsule in &vector.capsules {
+        let bytes = fs::read(sealed_root.join(&capsule.file)).unwrap();
+        assert_eq!(hex::encode(sha3_512(&bytes)), capsule.sha3_512);
+        let mut counters = QvcsOpenCounters::default();
+        with_opened_qvcs(
+            &bytes,
+            &[candidate],
+            || true,
+            |inner, verified| {
+                assert!(verified.stage9_eligible);
+                inner_capsules.push(inner.to_vec());
+            },
+            &mut counters,
+            || false,
+        )
+        .expect("authenticated sealed recovery capsule");
+        outer_provider_work += provider_work(counters);
+    }
+    let borrowed: Vec<&[u8]> = inner_capsules.iter().map(Vec::as_slice).collect();
+    let expected_entry = hex::decode(&corpus.expected_entry_hex).unwrap();
+    let mut stage11 = Stage11Counters::default();
+    reconstruct_qvic_archive(
+        &borrowed,
+        fixed(&corpus.expected_state_ref.digest_value),
+        64 * 1024 * 1024,
+        || true,
+        |_| true,
+        |plaintext, _, info| {
+            assert!(info.stage11_complete);
+            let qvrp = read_qvrp(plaintext).expect("authenticated representation");
+            assert_eq!(qvrp.entries, [expected_entry.as_slice()]);
+        },
+        &mut stage11,
+        || false,
+    )
+    .expect("sealed stage-11 recovery");
+    assert_eq!(stage11.rs_charged_work_units, vector.expected_work_count);
+    assert_eq!(
+        stage11.plaintext_callback_count,
+        vector.expected_plaintext_callback_count
+    );
+    assert_eq!(
+        outer_provider_work + stage11.provider_work_count,
+        vector.expected_provider_work_count
+    );
 }
