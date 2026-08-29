@@ -18,10 +18,10 @@ use super::{
 
 const QVPL_LOCAL_MAXIMUM_BYTES: usize = 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Stage11Info {
-    pub basis_fragment_indices: [u8; 2],
-    pub basis_share_coordinates: [u8; 2],
+    pub basis_fragment_indices: Vec<u8>,
+    pub basis_share_coordinates: Vec<u8>,
     pub extra_fragments: usize,
     pub extra_shares: usize,
     pub provider_work_count: u64,
@@ -218,12 +218,12 @@ fn reconstruct_qvpl(
     fragments: &[QvfrResult<'_>],
     maximum_work_units: u64,
     cancel: &mut impl FnMut() -> bool,
-) -> M2Result<(Zeroizing<Vec<u8>>, u64, [u8; 2])> {
+) -> M2Result<(Zeroizing<Vec<u8>>, u64, Vec<u8>)> {
     let first = fragments
         .first()
         .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
     let recovery_count = usize::from(first.recovery_count);
-    if recovery_count != 2 || fragments.len() < recovery_count {
+    if recovery_count == 0 || fragments.len() < recovery_count {
         return fail(M2ErrorCode::InsufficientFragmentCoverage);
     }
     if first.original_length > QVPL_LOCAL_MAXIMUM_BYTES as u64 {
@@ -241,16 +241,14 @@ fn reconstruct_qvpl(
     }
     let generator = generator_matrix(recovery_count, usize::from(first.fragment_count))?;
     let basis = &fragments[..recovery_count];
-    let selected = vec![
-        vec![
-            generator[0][usize::from(basis[0].fragment_index)],
-            generator[0][usize::from(basis[1].fragment_index)],
-        ],
-        vec![
-            generator[1][usize::from(basis[0].fragment_index)],
-            generator[1][usize::from(basis[1].fragment_index)],
-        ],
-    ];
+    let selected: Vec<Vec<u8>> = (0..recovery_count)
+        .map(|symbol| {
+            basis
+                .iter()
+                .map(|fragment| generator[symbol][usize::from(fragment.fragment_index)])
+                .collect()
+        })
+        .collect();
     let decoding = invert_matrix(&selected, 0x1d)?;
     let original_length = usize::try_from(first.original_length)
         .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
@@ -261,13 +259,15 @@ fn reconstruct_qvpl(
     {
         for offset in 0..4096 {
             cancelled(cancel)?;
-            let received = [
-                basis[0].body[block * 4096 + offset],
-                basis[1].body[block * 4096 + offset],
-            ];
             for symbol in 0..recovery_count {
-                let value = gf_mul(received[0], decoding[0][symbol], 0x1d)
-                    ^ gf_mul(received[1], decoding[1][symbol], 0x1d);
+                let mut value = 0_u8;
+                for (received_index, fragment) in basis.iter().enumerate() {
+                    value ^= gf_mul(
+                        fragment.body[block * 4096 + offset],
+                        decoding[received_index][symbol],
+                        0x1d,
+                    );
+                }
                 let source_offset = block * recovery_count * 4096 + symbol * 4096 + offset;
                 if source_offset < original_length {
                     staged[source_offset] = value;
@@ -307,7 +307,10 @@ fn reconstruct_qvpl(
     Ok((
         staged,
         charged,
-        [basis[0].fragment_index, basis[1].fragment_index],
+        basis
+            .iter()
+            .map(|fragment| fragment.fragment_index)
+            .collect(),
     ))
 }
 
@@ -335,9 +338,9 @@ fn reconstruct_secret(
     shares: &[QvshResult<'_>],
     threshold: u8,
     cancel: &mut impl FnMut() -> bool,
-) -> M2Result<(Zeroizing<[u8; 32]>, [u8; 2])> {
+) -> M2Result<(Zeroizing<[u8; 32]>, Vec<u8>)> {
     let threshold = usize::from(threshold);
-    if threshold != 2 || shares.len() < threshold {
+    if threshold == 0 || shares.len() < threshold {
         return fail(M2ErrorCode::InsufficientShareCoverage);
     }
     let basis = &shares[..threshold];
@@ -356,7 +359,7 @@ fn reconstruct_secret(
     if mismatch != 0 {
         return fail(M2ErrorCode::FixityFailed);
     }
-    Ok((secret, [basis[0].coordinate, basis[1].coordinate]))
+    Ok((secret, basis.iter().map(|share| share.coordinate).collect()))
 }
 
 fn map_qenc(error: crate::v3::qenc::QencErrorCode) -> M2Error {
@@ -543,4 +546,76 @@ pub fn reconstruct_qvic_archive<T>(
     counters.provider_work_count = provider_work_count.get();
     counters.plaintext_callback_count = plaintext_callback_count.get();
     result.map_err(|error| map_payload(error.code()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v3::m2::STATUS;
+
+    #[test]
+    fn reconstructs_three_of_five_rs_and_shamir_without_subset_search() {
+        let original: Vec<u8> = (0..8_193).map(|index| index as u8).collect();
+        let generator = generator_matrix(3, 5).unwrap();
+        let mut bodies = vec![vec![0_u8; 4_096]; 5];
+        for (fragment_index, body) in bodies.iter_mut().enumerate() {
+            for (offset, encoded) in body.iter_mut().enumerate() {
+                for symbol in 0..3 {
+                    let source = original.get(symbol * 4_096 + offset).copied().unwrap_or(0);
+                    *encoded ^= gf_mul(source, generator[symbol][fragment_index], 0x1d);
+                }
+            }
+        }
+        let order = [0_usize, 2, 4, 1, 3];
+        let fragments: Vec<_> = order
+            .iter()
+            .map(|index| QvfrResult {
+                block_count: 1,
+                body: bodies[*index].as_slice(),
+                conforming_bytes_enabled: false,
+                fragment_count: 5,
+                fragment_digest: [0_u8; 64],
+                fragment_index: *index as u8,
+                operationally_enabled: false,
+                original_length: original.len() as u64,
+                production_eligible: false,
+                recovery_count: 3,
+                release_eligible: false,
+                status: STATUS,
+            })
+            .collect();
+        let (reconstructed, _, basis) =
+            reconstruct_qvpl(&fragments, u64::MAX, &mut || false).unwrap();
+        assert_eq!(reconstructed.as_slice(), original);
+        assert_eq!(basis, [0, 2, 4]);
+
+        let secret = [0x5a_u8; 32];
+        let coefficients = [[0x31_u8; 32], [0xc7_u8; 32]];
+        let mut evaluations = [[0_u8; 32]; 5];
+        for (index, values) in evaluations.iter_mut().enumerate() {
+            let x = (index + 1) as u8;
+            let x_squared = gf_mul(x, x, 0x1b);
+            for byte in 0..32 {
+                values[byte] = secret[byte]
+                    ^ gf_mul(coefficients[0][byte], x, 0x1b)
+                    ^ gf_mul(coefficients[1][byte], x_squared, 0x1b);
+            }
+        }
+        let shares: Vec<_> = order
+            .iter()
+            .map(|index| QvshResult {
+                conforming_bytes_enabled: false,
+                coordinate: (*index + 1) as u8,
+                evaluations: evaluations[*index].as_slice(),
+                operationally_enabled: false,
+                production_eligible: false,
+                release_eligible: false,
+                share_digest: [0_u8; 64],
+                status: STATUS,
+            })
+            .collect();
+        let (reconstructed_secret, basis) = reconstruct_secret(&shares, 3, &mut || false).unwrap();
+        assert_eq!(*reconstructed_secret, secret);
+        assert_eq!(basis, [1, 3, 5]);
+    }
 }
