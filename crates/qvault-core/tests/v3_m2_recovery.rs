@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -171,4 +172,37 @@ fn rust_stage11_cancellation_and_work_limit_release_no_plaintext() {
     assert_eq!(error.code(), M2ErrorCode::ResourceLimit);
     assert_eq!(counters.plaintext_callback_count, 0);
     assert_eq!(counters.provider_work_count, 0);
+}
+
+#[test]
+fn rust_stage11_denial_precedes_matrix_shamir_provider_and_plaintext_work() {
+    let corpus = corpus();
+    let vector = &corpus.vectors[0];
+    let owned: Vec<Vec<u8>> = vector
+        .capsules
+        .iter()
+        .map(|capsule| fs::read(root().join(&capsule.file)).unwrap())
+        .collect();
+    let borrowed: Vec<&[u8]> = owned.iter().map(Vec::as_slice).collect();
+    let authorization_count = Cell::new(0_u64);
+    let mut counters = Stage11Counters::default();
+    let error = reconstruct_qvic_archive(
+        &borrowed,
+        Stage11Limits {
+            expected_state_digest: state_digest(&vector.expected_state_ref),
+            maximum_rs_work_units: u64::MAX,
+        },
+        || {
+            authorization_count.set(authorization_count.get() + 1);
+            false
+        },
+        |_| panic!("denied recovery evaluated plaintext release policy"),
+        |_, _, _| panic!("denied recovery released plaintext"),
+        &mut counters,
+        || false,
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), M2ErrorCode::PolicyIneligible);
+    assert_eq!(authorization_count.get(), 1);
+    assert_eq!(counters, Stage11Counters::default());
 }

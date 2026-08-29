@@ -461,6 +461,9 @@ pub fn reconstruct_qvic_archive<T>(
     {
         return fail(M2ErrorCode::ContextMismatch);
     }
+    if !authorize_secret_work() {
+        return fail(M2ErrorCode::PolicyIneligible);
+    }
     let fragments: Vec<_> = verified.iter().map(|item| item.capsule.fragment).collect();
     let (qvpl, rs_charged_work_units, basis_fragment_indices) =
         reconstruct_qvpl(&fragments, limits.maximum_rs_work_units, &mut cancel)?;
@@ -508,7 +511,7 @@ pub fn reconstruct_qvic_archive<T>(
             payload: expected_payload_digest,
         },
         &candidates,
-        authorize_secret_work,
+        || true,
         || provider_work_count.set(provider_work_count.get() + 1),
         &mut cancel,
     );
