@@ -2,7 +2,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use qvault_core::hash::sha3_512;
-use qvault_core::v3::m2::{read_qvrp, reconstruct_qvic_archive, M2ErrorCode, Stage11Counters};
+use qvault_core::v3::m2::{
+    read_qvrp, reconstruct_qvic_archive, M2ErrorCode, Stage11Counters, Stage11Limits,
+};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -81,8 +83,10 @@ fn independent_rust_stage11_consumes_exact_javascript_corpus() {
         let mut counters = Stage11Counters::default();
         let result = reconstruct_qvic_archive(
             &borrowed,
-            state_digest(&vector.expected_state_ref),
-            64 * 1024 * 1024,
+            Stage11Limits {
+                expected_state_digest: state_digest(&vector.expected_state_ref),
+                maximum_rs_work_units: 64 * 1024 * 1024,
+            },
             || true,
             |_| true,
             |plaintext, _, info| {
@@ -137,8 +141,10 @@ fn rust_stage11_cancellation_and_work_limit_release_no_plaintext() {
     let mut counters = Stage11Counters::default();
     let error = reconstruct_qvic_archive(
         &borrowed,
-        state_digest(&vector.expected_state_ref),
-        u64::MAX,
+        Stage11Limits {
+            expected_state_digest: state_digest(&vector.expected_state_ref),
+            maximum_rs_work_units: u64::MAX,
+        },
         || true,
         |_| true,
         |_, _, _| panic!("cancelled recovery released plaintext"),
@@ -151,8 +157,10 @@ fn rust_stage11_cancellation_and_work_limit_release_no_plaintext() {
 
     let error = reconstruct_qvic_archive(
         &borrowed,
-        state_digest(&vector.expected_state_ref),
-        vector.expected_work_count - 1,
+        Stage11Limits {
+            expected_state_digest: state_digest(&vector.expected_state_ref),
+            maximum_rs_work_units: vector.expected_work_count - 1,
+        },
         || true,
         |_| true,
         |_, _, _| panic!("resource-limited recovery released plaintext"),

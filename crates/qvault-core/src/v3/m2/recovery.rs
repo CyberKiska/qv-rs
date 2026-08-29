@@ -36,6 +36,12 @@ pub struct Stage11Counters {
     pub rs_charged_work_units: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Stage11Limits {
+    pub expected_state_digest: [u8; 64],
+    pub maximum_rs_work_units: u64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct RecoveryContext {
     archive_id: [u8; 32],
@@ -171,16 +177,17 @@ fn invert_matrix(input: &[Vec<u8>], reduction: u8) -> M2Result<Vec<Vec<u8>>> {
             .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
         augmented.swap(column, pivot);
         let scale = gf_pow(augmented[column][column], 254, reduction);
-        for offset in 0..size * 2 {
-            augmented[column][offset] = gf_mul(augmented[column][offset], scale, reduction);
+        for value in &mut augmented[column] {
+            *value = gf_mul(*value, scale, reduction);
         }
-        for row in 0..size {
+        let pivot_row = augmented[column].clone();
+        for (row, row_values) in augmented.iter_mut().enumerate() {
             if row == column {
                 continue;
             }
-            let factor = augmented[row][column];
-            for offset in 0..size * 2 {
-                augmented[row][offset] ^= gf_mul(factor, augmented[column][offset], reduction);
+            let factor = row_values[column];
+            for (value, pivot_value) in row_values.iter_mut().zip(&pivot_row) {
+                *value ^= gf_mul(factor, *pivot_value, reduction);
             }
         }
     }
@@ -250,6 +257,9 @@ fn reconstruct_qvpl(
         })
         .collect();
     let decoding = invert_matrix(&selected, 0x1d)?;
+    let decoding_by_symbol: Vec<Vec<u8>> = (0..recovery_count)
+        .map(|symbol| decoding.iter().map(|row| row[symbol]).collect())
+        .collect();
     let original_length = usize::try_from(first.original_length)
         .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
     let mut staged = Zeroizing::new(vec![0_u8; original_length]);
@@ -259,14 +269,10 @@ fn reconstruct_qvpl(
     {
         for offset in 0..4096 {
             cancelled(cancel)?;
-            for symbol in 0..recovery_count {
+            for (symbol, coefficients) in decoding_by_symbol.iter().enumerate() {
                 let mut value = 0_u8;
-                for (received_index, fragment) in basis.iter().enumerate() {
-                    value ^= gf_mul(
-                        fragment.body[block * 4096 + offset],
-                        decoding[received_index][symbol],
-                        0x1d,
-                    );
+                for (fragment, coefficient) in basis.iter().zip(coefficients) {
+                    value ^= gf_mul(fragment.body[block * 4096 + offset], *coefficient, 0x1d);
                 }
                 let source_offset = block * recovery_count * 4096 + symbol * 4096 + offset;
                 if source_offset < original_length {
@@ -288,12 +294,12 @@ fn reconstruct_qvpl(
             for offset in 0..4096 {
                 cancelled(cancel)?;
                 let mut expected = 0_u8;
-                for symbol in 0..recovery_count {
+                for (symbol, generator_row) in generator.iter().enumerate().take(recovery_count) {
                     let source_offset = block * recovery_count * 4096 + symbol * 4096 + offset;
                     let source = staged.get(source_offset).copied().unwrap_or(0);
                     expected ^= gf_mul(
                         source,
-                        generator[symbol][usize::from(extra.fragment_index)],
+                        generator_row[usize::from(extra.fragment_index)],
                         0x1d,
                     );
                 }
@@ -397,8 +403,7 @@ fn map_payload(error: RecoveryErrorCode) -> M2Error {
 
 pub fn reconstruct_qvic_archive<T>(
     capsule_bytes: &[&[u8]],
-    expected_state_digest: [u8; 64],
-    maximum_rs_work_units: u64,
+    limits: Stage11Limits,
     authorize_secret_work: impl FnOnce() -> bool,
     authorize_plaintext_release: impl FnOnce(&PayloadHeader) -> bool,
     consume: impl FnOnce(&[u8], AuthenticatedPayloadInfo, Stage11Info) -> T,
@@ -436,7 +441,7 @@ pub fn reconstruct_qvic_archive<T>(
         .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
     let expected_context = context(first)?;
     let actual_state_digest = fixed_hex::<64>(&expected_context.state_ref["digestValue"])?;
-    if !timing_safe_equal(&expected_state_digest, &actual_state_digest) {
+    if !timing_safe_equal(&limits.expected_state_digest, &actual_state_digest) {
         return fail(M2ErrorCode::ContextMismatch);
     }
     for candidate in &verified[1..] {
@@ -458,7 +463,7 @@ pub fn reconstruct_qvic_archive<T>(
     }
     let fragments: Vec<_> = verified.iter().map(|item| item.capsule.fragment).collect();
     let (qvpl, rs_charged_work_units, basis_fragment_indices) =
-        reconstruct_qvpl(&fragments, maximum_rs_work_units, &mut cancel)?;
+        reconstruct_qvpl(&fragments, limits.maximum_rs_work_units, &mut cancel)?;
     counters.rs_charged_work_units = rs_charged_work_units;
     let payload =
         read_payload_frame(qvpl.as_slice(), &mut cancel).map_err(|error| map_qenc(error.code()))?;
@@ -560,9 +565,9 @@ mod tests {
         let mut bodies = vec![vec![0_u8; 4_096]; 5];
         for (fragment_index, body) in bodies.iter_mut().enumerate() {
             for (offset, encoded) in body.iter_mut().enumerate() {
-                for symbol in 0..3 {
+                for (symbol, generator_row) in generator.iter().enumerate().take(3) {
                     let source = original.get(symbol * 4_096 + offset).copied().unwrap_or(0);
-                    *encoded ^= gf_mul(source, generator[symbol][fragment_index], 0x1d);
+                    *encoded ^= gf_mul(source, generator_row[fragment_index], 0x1d);
                 }
             }
         }

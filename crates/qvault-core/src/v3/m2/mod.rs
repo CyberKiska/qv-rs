@@ -21,7 +21,7 @@ pub use qvic::{
 };
 pub use qvrp::{read_qvrp, read_representation_manifest, QvrpResult, RepresentationManifestResult};
 pub use qvsh::{read_qvsh, QvshResult};
-pub use recovery::{reconstruct_qvic_archive, Stage11Counters, Stage11Info};
+pub use recovery::{reconstruct_qvic_archive, Stage11Counters, Stage11Info, Stage11Limits};
 
 use std::fmt::{Display, Formatter};
 

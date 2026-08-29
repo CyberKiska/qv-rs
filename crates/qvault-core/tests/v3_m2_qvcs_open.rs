@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use qvault_core::hash::sha3_512;
 use qvault_core::v3::m2::{
     read_qvrp, reconstruct_qvic_archive, with_opened_qvcs, M2ErrorCode, QvcsCandidate,
-    QvcsOpenCounters, Stage11Counters,
+    QvcsOpenCounters, Stage11Counters, Stage11Limits,
 };
 use serde::Deserialize;
 
@@ -272,8 +272,10 @@ fn rust_opens_sealed_capsules_then_completes_stage11() {
     let mut stage11 = Stage11Counters::default();
     reconstruct_qvic_archive(
         &borrowed,
-        fixed(&corpus.expected_state_ref.digest_value),
-        64 * 1024 * 1024,
+        Stage11Limits {
+            expected_state_digest: fixed(&corpus.expected_state_ref.digest_value),
+            maximum_rs_work_units: 64 * 1024 * 1024,
+        },
         || true,
         |_| true,
         |plaintext, _, info| {
