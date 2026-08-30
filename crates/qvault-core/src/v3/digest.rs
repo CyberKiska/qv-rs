@@ -1,5 +1,7 @@
 use std::fmt::{Display, Formatter};
 
+use tiny_keccak::{Hasher, Sha3};
+
 use crate::hash::sha3_512;
 
 use super::format::{decode_canonical_json, JsonDecoderLimits};
@@ -391,6 +393,68 @@ pub fn digest_hash_frame(
     Ok(sha3_512(&encode_hash_frame(purpose, fields)?))
 }
 
+pub(crate) struct RepresentationEntryDigest {
+    hasher: Sha3,
+    remaining: u64,
+}
+
+impl RepresentationEntryDigest {
+    pub(crate) fn update(&mut self, bytes: &[u8]) -> DigestResult<()> {
+        let length = u64::try_from(bytes.len())
+            .map_err(|_| DigestError::new(DigestErrorCode::ResourceLimit))?;
+        if length > self.remaining {
+            return fail(DigestErrorCode::InvalidFrame);
+        }
+        self.hasher.update(bytes);
+        self.remaining -= length;
+        Ok(())
+    }
+
+    pub(crate) fn finalize(self) -> DigestResult<[u8; HASH_BYTES]> {
+        if self.remaining != 0 {
+            return fail(DigestErrorCode::InvalidFrame);
+        }
+        let mut output = [0_u8; HASH_BYTES];
+        self.hasher.finalize(&mut output);
+        Ok(output)
+    }
+}
+
+pub(crate) fn begin_representation_entry_digest(
+    byte_length: u64,
+) -> DigestResult<RepresentationEntryDigest> {
+    // Reuse the closed encoder for every control byte, then replace only the
+    // final OCTETS field's encoded value length. Entry bytes follow by stream.
+    let mut prefix = encode_hash_frame(
+        REPRESENTATION_ENTRY_ID,
+        &[
+            HashField {
+                id: 1,
+                value: HashFieldValue::AsciiId("QV-REPRESENTATION-ENTRY-BYTES-v1"),
+            },
+            HashField {
+                id: 2,
+                value: HashFieldValue::Uint64(byte_length),
+            },
+            HashField {
+                id: 3,
+                value: HashFieldValue::Octets(&[]),
+            },
+        ],
+    )?;
+    let length_offset = prefix
+        .len()
+        .checked_sub(8)
+        .ok_or_else(|| DigestError::new(DigestErrorCode::InvalidFrame))?;
+    prefix[length_offset..].copy_from_slice(&byte_length.to_be_bytes());
+    let mut hasher = Sha3::v512();
+    hasher.update(&prefix);
+    Ok(RepresentationEntryDigest {
+        hasher,
+        remaining: byte_length,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,5 +541,65 @@ mod tests {
         assert_eq!(error.to_string(), "V3 digest frame is invalid");
         assert!(!error.to_string().contains("secret"));
         assert_eq!(STATUS, "exploratory-disabled");
+    }
+
+    #[test]
+    fn streamed_representation_entry_matches_the_closed_frame() {
+        let bytes = [0x00, 0x80, 0xff];
+        let expected = digest_hash_frame(
+            REPRESENTATION_ENTRY_ID,
+            &[
+                HashField {
+                    id: 1,
+                    value: HashFieldValue::AsciiId("QV-REPRESENTATION-ENTRY-BYTES-v1"),
+                },
+                HashField {
+                    id: 2,
+                    value: HashFieldValue::Uint64(bytes.len() as u64),
+                },
+                HashField {
+                    id: 3,
+                    value: HashFieldValue::Octets(&bytes),
+                },
+            ],
+        )
+        .expect("closed digest");
+        let mut streamed =
+            begin_representation_entry_digest(bytes.len() as u64).expect("streamed digest prefix");
+        streamed.update(&bytes[..1]).expect("first chunk");
+        streamed.update(&bytes[1..]).expect("second chunk");
+        assert_eq!(streamed.finalize().expect("streamed digest"), expected);
+    }
+
+    #[test]
+    fn multi_chunk_representation_entry_matches_the_closed_frame() {
+        const CHUNK_BYTES: usize = 1_048_576;
+        let bytes: Vec<u8> = (0..CHUNK_BYTES + 17)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let expected = digest_hash_frame(
+            REPRESENTATION_ENTRY_ID,
+            &[
+                HashField {
+                    id: 1,
+                    value: HashFieldValue::AsciiId("QV-REPRESENTATION-ENTRY-BYTES-v1"),
+                },
+                HashField {
+                    id: 2,
+                    value: HashFieldValue::Uint64(bytes.len() as u64),
+                },
+                HashField {
+                    id: 3,
+                    value: HashFieldValue::Octets(&bytes),
+                },
+            ],
+        )
+        .expect("closed digest");
+        let mut streamed =
+            begin_representation_entry_digest(bytes.len() as u64).expect("streamed digest prefix");
+        for chunk in bytes.chunks(CHUNK_BYTES) {
+            streamed.update(chunk).expect("bounded digest chunk");
+        }
+        assert_eq!(streamed.finalize().expect("streamed digest"), expected);
     }
 }

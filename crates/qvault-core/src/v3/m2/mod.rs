@@ -20,7 +20,11 @@ pub use qvic::{
     read_qvic, verify_qvic, verify_qvic_for_carrier, QvicCarrier, QvicResult,
     QvspParticipantBinding, VerifiedQvicResult,
 };
-pub use qvrp::{read_qvrp, read_representation_manifest, QvrpResult, RepresentationManifestResult};
+pub use qvrp::{
+    read_qvrp, read_representation_manifest, validate_qvrp_read_at, ExploratoryQvrpReadAt,
+    QvrpReadAtError, QvrpResult, QvrpValidationResult, RepresentationManifestResult,
+    READ_MAXIMUM_BYTES as QVRP_READ_MAXIMUM_BYTES, WIRE_MAXIMUM_BYTES as QVRP_WIRE_MAXIMUM_BYTES,
+};
 pub use qvsh::{read_qvsh, QvshResult};
 pub use recovery::{reconstruct_qvic_archive, Stage11Counters, Stage11Info, Stage11Limits};
 pub use spool::{

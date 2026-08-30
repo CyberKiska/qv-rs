@@ -19,6 +19,17 @@
       "allocationCeilingBytes": 8388608,
       "expectedSecretProviderCallCount": 0,
       "expectedWorkCount": 0,
+      "file": "qvrp-stream-multi-positive.qvrp",
+      "firstFailingStage": null,
+      "outcome": "positive",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": null,
+      "sha3_512": "4c45d21e8712d259f015642f52b39517cc2858d278f544bc7b9da49d6e55d5a70101cf21d1eea53e1a184b83d7b7551c77d653333f13a1176ae62353b546f693"
+    },
+    {
+      "allocationCeilingBytes": 8388608,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
       "file": "qvrp-trailing-byte.qvrp",
       "firstFailingStage": 11,
       "outcome": "negative",
