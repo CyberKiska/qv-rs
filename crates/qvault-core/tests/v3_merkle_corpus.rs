@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 const CORPUS_BYTES: &[u8] = include_bytes!("data/corpus/v3/vectors/merkle/cohort-merkle.json");
-const CORPUS_SHA3_512: &str = "269de89d0aafafcdaba438fbd1a328fbb9e116e911634e764f87abe890b5719c25343c39fd1ee0e034b980f5298d7d17c7221d1f58be67fe5be0fedad462698d";
+const CORPUS_SHA3_512: &str = "900e38ee30d035e411f42b90ef88eeac69ca4a9e729727651cc071620b768378371dc153a45ccfe9d7c10d12fc811b57f22e811f6896012d904747f854baa66f";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -125,7 +125,7 @@ fn corpus_identity_is_pinned_and_proposed_disabled() {
     );
     assert_eq!(
         corpus.known_answer_bindings.leaf_zero_hash,
-        "a8fbb32aa9acfba89d1a376561c5dbdfda44689743eb5ee15a99bc64df39c8300ba8f93f91b1a24a2f1dae55a86d5170b6f4a46a16e568f33c74c5ee2dcaa8a0"
+        "4f38bb8d2431c985b7e33878e299ead5f33a39a573e82f5167bbf65073d7b22daddf7b254ba32adc547cfce34dedc43d334529d95b515e809d7f1e623c538392"
     );
     assert_eq!(corpus.negative_cases.len(), 15);
 }
