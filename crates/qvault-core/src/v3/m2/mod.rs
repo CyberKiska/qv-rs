@@ -6,6 +6,7 @@ mod qvic;
 mod qvrp;
 mod qvsh;
 mod recovery;
+mod spool;
 
 pub use qvcl::{
     read_qvcl, verify_qvcl, QvclEdgeTrace, QvclResult, VerifiedQvclRecord, VerifiedQvclResult,
@@ -22,6 +23,13 @@ pub use qvic::{
 pub use qvrp::{read_qvrp, read_representation_manifest, QvrpResult, RepresentationManifestResult};
 pub use qvsh::{read_qvsh, QvshResult};
 pub use recovery::{reconstruct_qvic_archive, Stage11Counters, Stage11Info, Stage11Limits};
+pub use spool::{
+    create_exploratory_encrypted_transactional_spool, encode_local_spool_record_aad,
+    EncryptedTransactionalSpool, ExploratoryStagedPublication, ExploratoryTransactionalStore,
+    PublicationInfo, PublicationRecordContext, SpoolCounters, SpoolCreateRequest, SpoolInfo,
+    SpoolOperationError, SpoolOperationResult, SpoolPurpose,
+    RECORD_MAXIMUM_BYTES as SPOOL_RECORD_MAXIMUM_BYTES, TRANSACTIONAL_SPOOL_STATUS,
+};
 
 use std::fmt::{Display, Formatter};
 
@@ -41,6 +49,7 @@ pub enum M2ErrorCode {
     ProviderFailure,
     ResourceLimit,
     SlotAuthenticationFailed,
+    StagingFailed,
     UnsupportedGeneration,
     UnsupportedSuite,
 }
@@ -60,6 +69,7 @@ impl M2ErrorCode {
             Self::ProviderFailure => "provider-failure",
             Self::ResourceLimit => "resource-limit",
             Self::SlotAuthenticationFailed => "slot-authentication-failed",
+            Self::StagingFailed => "staging-failed",
             Self::UnsupportedGeneration => "unsupported-generation",
             Self::UnsupportedSuite => "unsupported-suite",
         }
@@ -94,6 +104,7 @@ impl Display for M2Error {
             M2ErrorCode::ProviderFailure => "V3 M2 provider preflight failed",
             M2ErrorCode::ResourceLimit => "V3 M2 resource limit exceeded",
             M2ErrorCode::SlotAuthenticationFailed => "V3 M2 slot authentication failed",
+            M2ErrorCode::StagingFailed => "V3 M2 transactional staging failed",
             M2ErrorCode::UnsupportedGeneration => "V3 M2 generation is unsupported",
             M2ErrorCode::UnsupportedSuite => "V3 M2 suite is unsupported",
         })
