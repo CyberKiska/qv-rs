@@ -9,9 +9,10 @@ use qvault_core::v3::m2::{
     recover_qvcs_sources_to_transactional_publication,
     recover_qvct_sources_to_transactional_publication, ByteSourceError,
     ExploratoryImmutableByteSource, ExploratoryQvrpStagedPublication,
-    ExploratoryTransactionalStore, M2ErrorCode, QvcsCandidate, QvrpEntryPublicationContext,
-    QvrpPublicationAuthorization, RecoveryIntent, RecoveryPublicationCounters, SpoolOperationError,
-    SpoolPurpose, Stage11Limits,
+    ExploratoryTransactionalStore, M2Error, M2ErrorCode, QvcsCandidate,
+    QvrpEntryPublicationContext, QvrpPublicationAuthorization, RecoveryIntent,
+    RecoveryPublicationCounters, RecoveryPublicationResult, SpoolOperationError, SpoolPurpose,
+    Stage11Limits,
 };
 use serde_json::Value;
 
@@ -924,4 +925,260 @@ fn cancellation_after_private_stage12_write_rolls_back_before_commit() {
         .borrow()
         .iter()
         .all(|state| state.borrow().removed && state.borrow().bytes.is_empty()));
+}
+
+fn intent_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/corpus/v3/m2/recovery-intent")
+}
+
+fn admission_probe(
+    capsule_bytes: Vec<Vec<u8>>,
+    intent: &RecoveryIntent,
+    sealed: bool,
+    expect_admitted: bool,
+) -> (
+    Result<RecoveryPublicationResult, M2Error>,
+    RecoveryPublicationCounters,
+) {
+    let mut values: Vec<_> = capsule_bytes
+        .into_iter()
+        .map(|bytes| MemoryByteSource(if sealed { bytes } else { qvct(&bytes) }))
+        .collect();
+    let mut sources: Vec<&mut dyn ExploratoryImmutableByteSource> = values
+        .iter_mut()
+        .map(|value| value as &mut dyn ExploratoryImmutableByteSource)
+        .collect();
+    let final_store = Rc::new(RefCell::new(StoreState::default()));
+    let mut stores = Vec::new();
+    let mut publication = Publication::new(final_store.clone());
+    let mut counters = RecoveryPublicationCounters::default();
+    let mut create_store = |purpose: SpoolPurpose, _: usize| {
+        if !expect_admitted {
+            assert!(matches!(
+                purpose,
+                SpoolPurpose::AuthenticatedQvfrFromQvctSource
+                    | SpoolPurpose::AuthenticatedQvfrFromQvcsPass2
+            ));
+        }
+        let state = if purpose == SpoolPurpose::ValidatedQvrpBeforeStage12Release {
+            final_store.clone()
+        } else {
+            Rc::new(RefCell::new(StoreState::default()))
+        };
+        stores.push(state.clone());
+        Ok(MemoryStore(state))
+    };
+    let mut random_bytes = |_: SpoolPurpose, _: usize, bytes: &mut [u8]| {
+        bytes.fill(0x5a);
+        Ok(())
+    };
+    let secret_authorization = || {
+        assert!(expect_admitted);
+        true
+    };
+    let release_authorization = |_: &qvault_core::v3::qenc::PayloadHeader| {
+        assert!(expect_admitted);
+        true
+    };
+    let publication_authorization = |_| {
+        assert!(expect_admitted);
+        true
+    };
+    let result = if sealed {
+        let corpus = sealed_corpus();
+        let private_der =
+            hex::decode(corpus["candidate"]["privateKeyDerHex"].as_str().unwrap()).unwrap();
+        recover_qvcs_sources_to_transactional_publication(
+            &mut sources,
+            &[candidate(&corpus, &private_der)],
+            8 * 1024 * 1024,
+            intent,
+            state_limits(),
+            |_| true,
+            secret_authorization,
+            release_authorization,
+            &mut create_store,
+            &mut random_bytes,
+            &mut publication,
+            publication_authorization,
+            &mut counters,
+            || false,
+        )
+    } else {
+        recover_qvct_sources_to_transactional_publication(
+            &mut sources,
+            8 * 1024 * 1024,
+            intent,
+            state_limits(),
+            secret_authorization,
+            release_authorization,
+            &mut create_store,
+            &mut random_bytes,
+            &mut publication,
+            publication_authorization,
+            &mut counters,
+            || false,
+        )
+    };
+    assert!(stores
+        .iter()
+        .all(|store| store.borrow().removed && store.borrow().bytes.is_empty()));
+    assert_eq!(counters.stage11.plaintext_callback_count, 0);
+    if expect_admitted {
+        let local = result.as_ref().unwrap();
+        assert!(local.publication.committed);
+        assert!(local.publication.cleanup_completed_before_commit);
+        assert_eq!(publication.commit_calls, 1);
+        assert_eq!(publication.visible.len(), 1);
+        assert_eq!(publication.visible[0].0, "restored/output.txt");
+        assert_eq!(publication.visible[0].1, b"authenticated recovery output\n");
+        publication.visible[0].1.fill(0);
+        publication.visible.clear();
+    } else {
+        assert_eq!(result.as_ref().unwrap_err().code(), M2ErrorCode::Unanchored);
+        assert_eq!(counters.stage10.anchored_capsule_count, 0);
+        assert_eq!(counters.stage10.disclosure_evaluation_count, 0);
+        assert_eq!(counters.stage10.eligible_capsule_count, 0);
+        assert_eq!(counters.stage11.rs_charged_work_units, 0);
+        assert_eq!(counters.stage11.provider_work_count, 0);
+        assert_eq!(publication.commit_calls, 0);
+        assert!(publication.visible.is_empty());
+    }
+    (result, counters)
+}
+
+fn assert_local_origin(local: &RecoveryPublicationResult, cohort: &Value, state: &Value) {
+    assert_eq!(local.anchored_cohort_ref(), typed_reference(cohort));
+    assert_eq!(local.anchored_state_ref(), typed_reference(state));
+    assert_eq!(
+        local.state_origin(),
+        "bound-transitively-through-pinned-cohort"
+    );
+    assert_eq!(
+        local.distribution_origin(),
+        "bound-to-independent-creation-record"
+    );
+    let debug = format!("{local:?}");
+    assert!(!debug.contains(cohort["digestValue"].as_str().unwrap()));
+    assert!(!debug.contains(state["digestValue"].as_str().unwrap()));
+    let mut exported = local.anchored_cohort_ref();
+    exported.digest_value = "00".repeat(64);
+    assert_eq!(local.anchored_cohort_ref(), typed_reference(cohort));
+}
+
+#[test]
+fn same_state_distribution_replacement_needs_explicit_independent_adoption() {
+    let root = intent_root();
+    let index: Value = serde_json::from_slice(&fs::read(root.join("index.json")).unwrap()).unwrap();
+    let original = RecoveryIntent::from_canonical_json(
+        &fs::read(root.join("original-pin.json")).unwrap(),
+        || false,
+    )
+    .unwrap();
+    let replacement = RecoveryIntent::from_canonical_json(
+        &fs::read(root.join("replacement-pin.json")).unwrap(),
+        || false,
+    )
+    .unwrap();
+    let originals: Vec<_> = (0..2)
+        .map(|i| fs::read(transparent_root().join(format!("positive-capsule-{i}.qvic"))).unwrap())
+        .collect();
+    let replacements: Vec<_> = (0..2)
+        .map(|i| fs::read(root.join(format!("replacement-capsule-{i}.qvic"))).unwrap())
+        .collect();
+    let state = &index["expectedResult"]["anchoredStateRef"];
+    let attack = fs::read(root.join("substituted-share.qvic")).unwrap();
+    // The companion structural test establishes that this audit-B capsule
+    // passes stage 9 and retains the original state, so stage 10 must stop it.
+    let _ = admission_probe(vec![attack], &original, false, false);
+    let _ = admission_probe(replacements.clone(), &original, false, false);
+    let _ = admission_probe(originals.clone(), &replacement, false, false);
+    let mixed = vec![originals[0].clone(), replacements[1].clone()];
+    let (_, counters) = admission_probe(mixed, &original, false, false);
+    assert_eq!(counters.stage10.anchor_evaluation_count, 2);
+
+    let (result, counters) = admission_probe(replacements, &replacement, false, true);
+    assert_eq!(counters.stage10.anchored_capsule_count, 2);
+    assert_local_origin(&result.unwrap(), &index["replacementCohortRef"], state);
+    // Explicit adoption does not revoke a separately retained original kit.
+    let (result, _) = admission_probe(originals, &original, false, true);
+    assert_local_origin(&result.unwrap(), &index["expectedCohortRef"], state);
+}
+
+#[test]
+fn sealed_local_origin_is_explicit_and_wrong_pin_diagnostics_contain_no_references() {
+    let index: Value =
+        serde_json::from_slice(&fs::read(intent_root().join("index.json")).unwrap()).unwrap();
+    let corpus = sealed_corpus();
+    let original = recovery_intent(&corpus);
+    let stale = recovery_intent_from_reference(&index["replacementCohortRef"]);
+    let (result, counters) = admission_probe(sealed_inputs(&corpus), &stale, true, false);
+    let diagnostics = format!("{result:?} {counters:?}");
+    for reference in [
+        &index["expectedCohortRef"],
+        &index["replacementCohortRef"],
+        &index["expectedResult"]["anchoredStateRef"],
+    ] {
+        assert!(!diagnostics.contains(reference["digestValue"].as_str().unwrap()));
+    }
+    let (result, _) = admission_probe(sealed_inputs(&corpus), &original, true, true);
+    assert_local_origin(
+        &result.unwrap(),
+        &index["expectedCohortRef"],
+        &index["expectedResult"]["anchoredStateRef"],
+    );
+
+    let replacement_root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fix0203-sealed-replacement");
+    let replacement_index: Value =
+        serde_json::from_slice(&fs::read(replacement_root.join("index.json")).unwrap()).unwrap();
+    assert_eq!(
+        replacement_index["testMaterialClassification"],
+        "public-deterministic-nonsecret-vector"
+    );
+    assert_eq!(replacement_index["candidate"], corpus["candidate"]);
+    assert_eq!(
+        replacement_index["originalCohortRef"],
+        index["expectedCohortRef"]
+    );
+    assert_eq!(
+        replacement_index["expectedCohortRef"],
+        index["replacementCohortRef"]
+    );
+    assert_eq!(
+        replacement_index["expectedResult"]["anchoredStateRef"],
+        index["expectedResult"]["anchoredStateRef"]
+    );
+    assert_eq!(
+        replacement_index["expectedEntryHex"],
+        corpus["expectedEntryHex"]
+    );
+    let replacements: Vec<_> = replacement_index["capsules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|capsule| {
+            let bytes = fs::read(replacement_root.join(capsule["file"].as_str().unwrap())).unwrap();
+            assert_eq!(
+                hex::encode(sha3_512(&bytes)),
+                capsule["sha3_512"].as_str().unwrap()
+            );
+            bytes
+        })
+        .collect();
+    let (result, counters) = admission_probe(replacements.clone(), &original, true, false);
+    let diagnostics = format!("{result:?} {counters:?}");
+    for reference in [
+        &index["expectedCohortRef"],
+        &index["replacementCohortRef"],
+        &index["expectedResult"]["anchoredStateRef"],
+    ] {
+        assert!(!diagnostics.contains(reference["digestValue"].as_str().unwrap()));
+    }
+    let (result, _) = admission_probe(replacements, &stale, true, true);
+    assert_local_origin(
+        &result.unwrap(),
+        &index["replacementCohortRef"],
+        &index["expectedResult"]["anchoredStateRef"],
+    );
 }
