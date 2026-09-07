@@ -11,7 +11,7 @@
     "privateKeyEncodingId": "ML-KEM-1024-RFC9935-SEED-ONEASYMMETRICKEY-v1"
   },
   "corpus": "quantum-vault-v3-m2-qvcs-open/v1",
-  "innerCapsuleSha3_512": "56f7dae927e4d9d4d32958dcab7d31334be2ac200aa7b25e0802ce0ca61f1f11663d34c3d6eec68bb782aea20cacdc42ddcac909fa309d7076392afe172bbe3e",
+  "innerCapsuleSha3_512": "6f9d48b63fd7feb9ce27880fb72550ccd5786ca513ccc003f81a693296cf69edd59b787a14a6d00338b3087f294af52e61606a469b69b39c41b117a26fe656ec",
   "networkResolutionCount": 0,
   "status": "exploratory-disabled",
   "vectors": [
@@ -37,7 +37,7 @@
       "outcome": "positive",
       "publicErrorClass": null,
       "quarantineTreatment": "not-applicable",
-      "sha3_512": "84d19252023a2960633ad4871cc2cfd610812afe53090edbe851f88785d5e56970bfab44c21a8e51dfb0c1ca99380f798c6aaa1a5d31bc7e149526e1a55780b3"
+      "sha3_512": "cb272beb829342d8a9ebb926abba5285b1db6f2c25cef2815ddf394a96dd974649a73202b7dae8eee4ef2ddf6b39b542c22307565079a93f89cce5b2ed32cc27"
     },
     {
       "allocationCeilingBytes": 17825792,
@@ -60,7 +60,7 @@
       "outcome": "negative",
       "publicErrorClass": "locked-or-corrupt",
       "quarantineTreatment": "terminal-no-release",
-      "sha3_512": "1d1b0d8dcf0f7e4520f9470cf79d4a3084f41e82b0680c12ee773d798f642f348780861244291c8098aa981314032719949c1c9a08b7789157703b9f320815e3"
+      "sha3_512": "369629a7516eec391ef92f9b0494f71d3dea7ee931cc8208646f6fae07e74309e5fc00aab75391076f9b04ce6f8235138d3ee595bbf0622de4e426965fade8d4"
     },
     {
       "allocationCeilingBytes": 17825792,
@@ -84,7 +84,31 @@
       "outcome": "negative",
       "publicErrorClass": "locked-or-corrupt",
       "quarantineTreatment": "terminal-no-release",
-      "sha3_512": "aae8904e243fa6a859bba5c5d00364393b4cb2f2a9565f8a75fe8c88c219a85ec5fcffbb3e7655647db7068c76fc58d3680a92d3175bba422daac96fb45357f8"
+      "sha3_512": "daa677ed4f3d5a84811a3e3da27b8ec3c3d696187b91dce775b08382eea606fff8f69b5164d77276641421836d7640e74435017c46e96f1586a0fd664d450c9c"
+    },
+    {
+      "allocationCeilingBytes": 17825792,
+      "cancellationInjectionPoint": null,
+      "expectedInnerCapsuleCallbackCount": 0,
+      "expectedPlaintextCallbackCount": 0,
+      "expectedProviderCallCount": 12,
+      "expectedWorkCount": 1,
+      "expectedWork": {
+        "preflightCalls": 1,
+        "seedExpandCalls": 1,
+        "sha3_256Calls": 1,
+        "pairwiseEncapsulationCalls": 1,
+        "pairwiseDecapsulationCalls": 1,
+        "carrierDecapsulationCalls": 1,
+        "kmac256Calls": 5,
+        "gcmDecryptCalls": 1
+      },
+      "file": "obsolete-closure-profile.qvcs",
+      "firstFailingStage": 9,
+      "outcome": "negative",
+      "publicErrorClass": "locked-or-corrupt",
+      "quarantineTreatment": "terminal-no-release",
+      "sha3_512": "84d19252023a2960633ad4871cc2cfd610812afe53090edbe851f88785d5e56970bfab44c21a8e51dfb0c1ca99380f798c6aaa1a5d31bc7e149526e1a55780b3"
     }
   ]
 }

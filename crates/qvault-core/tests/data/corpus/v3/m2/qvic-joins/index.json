@@ -7,13 +7,13 @@
     {
       "allocationCeilingBytes": 17825792,
       "expectedSecretProviderCallCount": 0,
-      "expectedWorkCount": 31,
+      "expectedWorkCount": 30,
       "file": "personal-three-leaf.qvic",
       "firstFailingStage": null,
       "outcome": "positive",
       "plaintextCallbackCount": 0,
       "publicErrorClass": null,
-      "sha3_512": "56f7dae927e4d9d4d32958dcab7d31334be2ac200aa7b25e0802ce0ca61f1f11663d34c3d6eec68bb782aea20cacdc42ddcac909fa309d7076392afe172bbe3e"
+      "sha3_512": "6f9d48b63fd7feb9ce27880fb72550ccd5786ca513ccc003f81a693296cf69edd59b787a14a6d00338b3087f294af52e61606a469b69b39c41b117a26fe656ec"
     },
     {
       "allocationCeilingBytes": 17825792,
@@ -24,18 +24,18 @@
       "outcome": "negative",
       "plaintextCallbackCount": 0,
       "publicErrorClass": "context-mismatch",
-      "sha3_512": "4ff1fecb092db27873e510ededf0e59d058035300fa157de297675c35bb0ada76a94f5598049f52aa32e960e6ae9a05a079bebbf8cc53e5b8d01857a6f6175ea"
+      "sha3_512": "19960123233bea466785e3c064a56516a72e11f483803e00b37626f7904b5990f46766c773263fd1a12d05c5d1dba3f0a014439f04c53b6da06a7346da0b552e"
     },
     {
       "allocationCeilingBytes": 17825792,
       "expectedSecretProviderCallCount": 0,
-      "expectedWorkCount": 29,
+      "expectedWorkCount": 28,
       "file": "share-commitment.qvic",
       "firstFailingStage": 9,
       "outcome": "negative",
       "plaintextCallbackCount": 0,
       "publicErrorClass": "fixity-failed",
-      "sha3_512": "5a2c16eeac2e1d7d179894e177fae58d8ee76efe05cf1997ea612cdab71fd4b50fea3c661b15f164f04142524cb99a2288b6de7b143da1258828f3e3a7bf4565"
+      "sha3_512": "19a3480d435c4019c0750fb0c2915bfa83c9f3bae00cb431239027f90a68241679d1ee8a7e3b15bcc579ac1c28893b8b895a63128b0f4b1939f1fcab0614f7c4"
     }
   ]
 }

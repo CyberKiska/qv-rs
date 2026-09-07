@@ -275,7 +275,7 @@ fn run_source_open(
     let info = capsule.info();
     assert!(info.stage9_eligible);
     assert!(info.ordered_joins_evaluated);
-    assert_eq!(info.ordered_join_count, 32);
+    assert_eq!(info.ordered_join_count, 31);
     assert!(info.authenticated_qvfr_spool_handoff);
     assert!(!info.plaintext_release_enabled);
     admitted_count.set(admitted_count.get() + 1);
@@ -435,7 +435,7 @@ fn source_native_qvct_verifies_opaque_qvic_before_return_and_detects_mutation() 
     let info = verified.info();
     assert!(info.stage9_eligible);
     assert!(info.ordered_joins_evaluated);
-    assert_eq!(info.ordered_join_count, 31);
+    assert_eq!(info.ordered_join_count, 30);
     assert_eq!(info.disclosure, "complete-inner-capsule-public");
     assert!(!info.disclosure_floor_evaluated);
     assert!(!info.recovery_count_eligible);
@@ -520,10 +520,13 @@ fn source_native_qvcs_consumes_the_shared_positive_and_tamper_corpus() {
             counters.carrier_decapsulation_calls,
             expected["carrierDecapsulationCalls"].as_u64().unwrap()
         );
-        let successful_handoff_kmac = u64::from(vector["outcome"] == "positive");
+        // The source reader reauthenticates before stage 9, including a hidden
+        // obsolete profile. The shared whole-buffer reader needs only one pass.
+        let second_pass =
+            u64::from(vector["outcome"] == "positive" || vector["firstFailingStage"] == 9);
         assert_eq!(
             counters.kmac256_calls,
-            expected["kmac256Calls"].as_u64().unwrap() + successful_handoff_kmac
+            expected["kmac256Calls"].as_u64().unwrap() + second_pass
         );
         assert_eq!(
             counters.pairwise_decapsulation_calls,
@@ -557,7 +560,7 @@ fn source_native_qvcs_consumes_the_shared_positive_and_tamper_corpus() {
             );
             assert_eq!(
                 counters.gcm_decrypt_calls,
-                expected["gcmDecryptCalls"].as_u64().unwrap_or(0)
+                expected["gcmDecryptCalls"].as_u64().unwrap_or(0) + second_pass
             );
             assert_eq!(admitted_count.get(), 0);
         }

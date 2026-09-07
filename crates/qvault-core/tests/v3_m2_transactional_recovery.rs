@@ -431,7 +431,8 @@ fn source_native_sealed_vector_reaches_the_same_transactional_stage12_boundary()
     assert_eq!(counters.reconstructed_qvpl_spool.encrypt_calls, 1);
     assert_eq!(counters.reconstructed_qvpl_spool.decrypt_calls, 2);
     assert_eq!(counters.stage12_spool.encrypt_calls, 1);
-    assert_eq!(counters.stage12_spool.decrypt_calls, 1);
+    // One validation pass after full payload authentication, one publication reparse.
+    assert_eq!(counters.stage12_spool.decrypt_calls, 2);
 }
 
 #[test]
@@ -681,7 +682,15 @@ fn transparent_source_recovery_consumes_the_shared_stage11_corpus() {
         );
         assert_eq!(
             counters.stage11.rs_charged_work_units,
+            // Rust reports the conservative RS charge B*4096*k*n + 2*k^3.
+            // The shared JS work tally omits that matrix allowance and adds
+            // Shamir work later; before Shamir these are distinct quantities.
             vector["expectedWorkCount"].as_u64().unwrap()
+                + if vector["firstFailingSuborder"] == 4 {
+                    16
+                } else {
+                    0
+                }
         );
         assert_eq!(
             counters.stage11.provider_work_count,
@@ -718,7 +727,12 @@ fn transparent_source_recovery_consumes_the_shared_stage11_corpus() {
 fn transparent_source_recovery_rejects_an_unanchored_intent_before_disclosure_or_secret_work() {
     let corpus: Value =
         serde_json::from_slice(&fs::read(transparent_root().join("index.json")).unwrap()).unwrap();
-    let vector = &corpus["vectors"][0];
+    let vector = corpus["vectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|vector| vector["id"] == "positive-all-extras")
+        .unwrap();
     let first_capsule = &vector["capsules"].as_array().unwrap()[0];
     let inner = fs::read(transparent_root().join(first_capsule["file"].as_str().unwrap())).unwrap();
     let mut source = MemoryByteSource(qvct(&inner));
@@ -769,7 +783,12 @@ fn transparent_source_recovery_rejects_an_unanchored_intent_before_disclosure_or
 fn transparent_stage12_write_failure_rolls_back_and_releases_nothing() {
     let corpus: Value =
         serde_json::from_slice(&fs::read(transparent_root().join("index.json")).unwrap()).unwrap();
-    let vector = &corpus["vectors"][0];
+    let vector = corpus["vectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|vector| vector["id"] == "positive-all-extras")
+        .unwrap();
     let mut source_values: Vec<_> = vector["capsules"]
         .as_array()
         .unwrap()

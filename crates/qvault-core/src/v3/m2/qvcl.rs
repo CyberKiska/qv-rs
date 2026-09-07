@@ -15,10 +15,7 @@ use crate::v3::archive_objects::{
 };
 use crate::v3::qenc::{read_envelope_frame, QencError, QencErrorCode};
 
-use super::{
-    fail, qvrp::read_representation_manifest, usize_length, Cursor, M2Error, M2ErrorCode, M2Result,
-    STATUS,
-};
+use super::{fail, usize_length, Cursor, M2Error, M2ErrorCode, M2Result, STATUS};
 
 pub const HEADER_BYTES: usize = 28;
 pub const WIRE_MAXIMUM_BYTES: u64 = 68_190_192;
@@ -312,13 +309,6 @@ fn parse_record(record: &QvclRecord<'_>) -> M2Result<Option<ParsedRecord>> {
                 parsed.value,
             )
         }
-        "representation-manifest" => {
-            let parsed = read_representation_manifest(record.bytes)?;
-            (
-                identity_key("representation-manifest", &parsed.digest),
-                parsed.manifest,
-            )
-        }
         _ => return Ok(None),
     };
     Ok(Some(ParsedRecord {
@@ -434,18 +424,6 @@ fn record_edges(record: &ParsedRecord) -> M2Result<Vec<(String, Value)>> {
                 );
             }
         }
-        "representation-manifest" => {
-            let entries = value["entries"]
-                .as_array()
-                .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
-            for (index, entry) in entries.iter().enumerate() {
-                push_edge(
-                    &mut edges,
-                    format!("/entries/{index}/digest"),
-                    &entry["digest"],
-                );
-            }
-        }
         "public-description" | "recovery-route" => {}
         _ => return fail(M2ErrorCode::ContextMismatch),
     }
@@ -503,16 +481,17 @@ pub fn verify_qvcl(
         "participant-set",
         "public-description",
         "recovery-route",
-        "representation-manifest",
     ]
     .into_iter()
     .collect();
-    let terminals: HashSet<_> = ["immutable-payload", "public-key", "representation-entry"]
-        .into_iter()
-        .collect();
-    let forbidden: HashSet<_> = ["archive-package-snapshot", "recovery-closure"]
-        .into_iter()
-        .collect();
+    let terminals: HashSet<_> = ["immutable-payload", "public-key"].into_iter().collect();
+    let forbidden: HashSet<_> = [
+        "archive-package-snapshot",
+        "recovery-closure",
+        "representation-entry",
+    ]
+    .into_iter()
+    .collect();
     let mut complete_edges = BTreeMap::<String, Vec<String>>::new();
     let mut extraction_trace = Vec::new();
     for record in &records {
@@ -522,6 +501,11 @@ pub fn verify_qvcl(
         for (path, target) in record_edges(record)? {
             check_cancelled(&mut cancelled)?;
             let target_key = reference_key(&target)?;
+            // This is the sole deferred private terminal. The state schema and
+            // identity were checked before any edge was followed.
+            let deferred_manifest = target["objectType"] == "representation-manifest"
+                && record.expected["objectType"] == "archive-state"
+                && path == "/representationManifestRef";
             extraction_trace.push(QvclEdgeTrace {
                 path,
                 source: source.clone(),
@@ -535,7 +519,7 @@ pub fn verify_qvcl(
             }
             if inventory.contains_key(&target_key) {
                 inventory_edges.push(target_key);
-            } else if terminals.contains(object_type) {
+            } else if deferred_manifest || terminals.contains(object_type) {
                 // Registered reader and path establish exact terminal location eligibility.
             } else if registered.contains(object_type) {
                 return fail(M2ErrorCode::FixityFailed);

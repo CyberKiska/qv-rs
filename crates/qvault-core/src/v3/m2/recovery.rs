@@ -41,6 +41,10 @@ const TRACKED_LIVE_SECRET_MAXIMUM_BYTES: u64 = 9 * 1024 * 1024;
 const SEALED_DISCLOSURE_PROFILE_ID: &str = "QV-DISCLOSURE-SEALED-METADATA-MINIMIZED-v1";
 const TRANSPARENT_DISCLOSURE_PROFILE_ID: &str = "QV-DISCLOSURE-TRANSPARENT-AUDIT-v1";
 
+#[cfg(test)]
+#[path = "fix01_tests.rs"]
+mod fix01_tests;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Stage11Counters {
     pub plaintext_callback_count: u64,
@@ -891,7 +895,6 @@ fn authenticate_qvpl_to_qvrp_spool<S: ExploratoryTransactionalStore>(
     )
     .map_err(|error| map_payload(error.code()))?;
     provider_work_count.value()?;
-    let mut validator = QvrpStreamValidator::new(plaintext_length)?;
     let mut stager = Some(begin_exploratory_encrypted_transactional_spool(
         SpoolCreateRequest {
             maximum_total_plaintext_bytes: QVRP_WIRE_MAXIMUM_BYTES,
@@ -959,7 +962,6 @@ fn authenticate_qvpl_to_qvrp_spool<S: ExploratoryTransactionalStore>(
                         .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
                 )
                 .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
-            validator.push(plaintext.as_slice(), cancel)?;
             stager
                 .as_mut()
                 .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
@@ -978,14 +980,36 @@ fn authenticate_qvpl_to_qvrp_spool<S: ExploratoryTransactionalStore>(
         if !payload_matches || !raw_matches {
             return fail(M2ErrorCode::FixityFailed);
         }
-        let validation = validator.finish()?;
-        enforce_advertised_recovery_aggregate(validation.aggregate_entry_bytes)?;
         finished_spool = Some(
             stager
                 .take()
                 .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
                 .finish(cancel)?,
         );
+        // No QVRP byte is interpreted until all payload records, EOF and both
+        // immutable-source identities have authenticated. Validate from the
+        // bounded encrypted rollback spool; stage 12 still reparses separately.
+        let representation_record_count = finished_spool
+            .as_ref()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+            .info()
+            .record_count;
+        let mut representation_reader = finished_spool
+            .as_mut()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+            .authenticated_reader(
+                expected_raw_qvpl_sha3_512,
+                SpoolPurpose::ValidatedQvrpBeforeStage12Release,
+                cancel,
+            )?;
+        let mut validator = QvrpStreamValidator::new(plaintext_length)?;
+        for _ in 0..representation_record_count {
+            let plaintext = representation_reader.read_next_record(cancel)?;
+            validator.push(plaintext.as_slice(), cancel)?;
+        }
+        representation_reader.finish(cancel)?;
+        let validation = validator.finish()?;
+        enforce_advertised_recovery_aggregate(validation.aggregate_entry_bytes)?;
         cancelled(cancel)?;
         Ok(AuthenticatedQvrpSpool {
             authenticated: authenticator.info(),
@@ -1787,25 +1811,13 @@ fn recover_opened_source_capsules_to_transactional_publication<
             spool,
             validation,
         } = authenticated;
+        qvrp_spool = Some(spool);
         if !timing_safe_equal(&authenticated.payload_identity, &expected_payload_identity)
             || validation.manifest_digest
                 != fixed_hex::<64>(&expected_context.representation_manifest_ref["digestValue"])?
         {
             return fail(M2ErrorCode::FixityFailed);
         }
-        capsules[0].control().with_reverified(
-            first_carrier,
-            |verified| {
-                let representation_bytes =
-                    raw_record(verified, &expected_context.representation_manifest_ref)?;
-                if !timing_safe_equal(representation_bytes, &validation.manifest_bytes) {
-                    return fail(M2ErrorCode::FixityFailed);
-                }
-                Ok(())
-            },
-            || (cancel.borrow_mut())(),
-        )?;
-        qvrp_spool = Some(spool);
         counters.reconstructed_qvpl_spool = qvpl_spool
             .as_ref()
             .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?

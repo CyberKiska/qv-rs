@@ -187,8 +187,8 @@ fn independent_rust_verifier_consumes_exact_qvcl_graph_corpus() {
                 verified.qvcl.records.len() as u64,
                 vector.expected_work_count
             );
-            assert_eq!(verified.breadth_first_trace.len(), 5);
-            assert_eq!(verified.topological_trace.len(), 5);
+            assert_eq!(verified.breadth_first_trace.len(), 4);
+            assert_eq!(verified.topological_trace.len(), 4);
             assert!(verified.inventory_identity_evaluated);
             assert!(verified.graph_closure_evaluated);
             assert!(!verified.plaintext_release_enabled);
@@ -210,7 +210,7 @@ fn independent_rust_verifier_consumes_exact_qvcl_graph_corpus() {
 fn independent_rust_qvcl_verifier_cancels_before_work() {
     let bytes = fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/data/corpus/v3/m2/qvcl-graph/five-root-dag.qvcl"),
+            .join("tests/data/corpus/v3/m2/qvcl-graph/four-root-dag.qvcl"),
     )
     .unwrap();
     assert_eq!(

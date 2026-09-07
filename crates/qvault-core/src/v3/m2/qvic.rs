@@ -543,13 +543,7 @@ fn verify_parsed_qvic<'a>(
     let roots = closure.qvcl.closure.object.value["requiredRoots"]
         .as_array()
         .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
-    let expected_roles = [
-        "cohort",
-        "envelope",
-        "recovery-route",
-        "representation-manifest",
-        "state",
-    ];
+    let expected_roles = ["cohort", "envelope", "recovery-route", "state"];
     checked!(
         "3.1",
         roots.len() == expected_roles.len()
@@ -601,12 +595,11 @@ fn verify_parsed_qvic<'a>(
         "7.2",
         state["cryptoSuiteId"] == envelope["manifest"]["cryptoSuiteId"]
     );
-    let representation_ref = root("representation-manifest")
-        .ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
     checked!(
         "8.1",
-        *representation_ref == state["representationManifestRef"]
-            && record(&closure, representation_ref).is_some()
+        // QVCL has authenticated the state and validated this exact typed path.
+        state["representationManifestRef"]["objectType"] == "representation-manifest"
+            && record(&closure, &state["representationManifestRef"]).is_none()
     );
     let archive_id = &state["archiveId"];
     checked!(
@@ -623,10 +616,6 @@ fn verify_parsed_qvic<'a>(
     checked!(
         "11.1",
         state["representationProfileId"] == "QV-PRIVATE-REPRESENTATION-v1"
-    );
-    checked!(
-        "11.2",
-        state["representationManifestRef"] == *representation_ref
     );
     let slots = envelope["manifest"]["slots"]
         .as_array()

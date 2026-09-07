@@ -15,19 +15,115 @@
     {
       "allocationCeilingBytes": 1048576,
       "cancellationInjectionPoint": null,
+      "quarantineTreatment": "terminal-no-release",
+      "capsules": [
+        {
+          "file": "manifest-payload-capsule-0.qvic",
+          "sha3_512": "982119954d64d367cd1fecdc902e24bcc9a60df91d6e0b350a2840ac1dd6b2d2072ac6f8a6f203df758f6b089f8c33c9f3f1acb80348670b658520218bb1cdea"
+        },
+        {
+          "file": "manifest-payload-capsule-1.qvic",
+          "sha3_512": "bc7c23b7c7af47034350d46d6cf9889fbc99b16ed76b1730009efefc420c7f4f0e064d5e4047c1cf3a2c057451b8c02d63954a94a96a135167451941b08288e6"
+        },
+        {
+          "file": "manifest-payload-capsule-2.qvic",
+          "sha3_512": "8baf1f7501c8e7104f26723703f98f5ec4f0de6a8e6ffcf7a7f9390793b10dec8a73b4dea4a301b7bfdfddda835debe57beb58a373a244c6cbf5b98d150e62a4"
+        }
+      ],
+      "expectedPlaintextCallbackCount": 0,
+      "expectedProviderWorkCount": 0,
+      "expectedWorkCount": 24576,
+      "expectedStateRef": {
+        "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
+        "digestValue": "c7f8f5515388d70b9e2e1762f15718c6df60261961fe50897adb9c17ae136c28706bcc239b5bf8036bd5a032aaed3fdb52a40fe32585982d634b921776115eb1",
+        "objectType": "archive-state"
+      },
+      "firstFailingStage": 11,
+      "firstFailingSuborder": 4,
+      "id": "manifest-payload-commitment-substitution",
+      "outcome": "negative",
+      "publicErrorClass": "fixity-failed"
+    },
+    {
+      "allocationCeilingBytes": 1048576,
+      "cancellationInjectionPoint": null,
+      "quarantineTreatment": "terminal-no-release",
+      "capsules": [
+        {
+          "file": "manifest-state-capsule-0.qvic",
+          "sha3_512": "f28c1728f5e37eb74465949a7db9b3a6faf3c691a8efe93854d6b0c3bfd4f55ebba8edc7355d31626fda4b52e6f47a520200a4c9decfbcd9f1d701ac6941503f"
+        },
+        {
+          "file": "manifest-state-capsule-1.qvic",
+          "sha3_512": "4896f96f486eed08e3d78dec93f4affae71bfca9cdccdf1b0b9aedba68fb9ee795013933499d8d109b5e0a8ae28e87af70007b4337a2a6f30af61af40d960df2"
+        },
+        {
+          "file": "manifest-state-capsule-2.qvic",
+          "sha3_512": "ee0323e350e737acaea5d3a2b94487451ea303bd685460718fac7fd3bd4a6da1218636149a924344566bbda5483c6db4ecb93d22b824ca461e190cc0cc0b8f70"
+        }
+      ],
+      "expectedPlaintextCallbackCount": 0,
+      "expectedProviderWorkCount": 0,
+      "expectedWorkCount": 24576,
+      "expectedStateRef": {
+        "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
+        "digestValue": "46f9d8ed9a986eb543f6d214c68b36677e2a3740b2da3c291c68a5bbe56c5191e705662a5579fe549d105a4997f0b30456e6c2e41b1395d5de6dcd82461f78e6",
+        "objectType": "archive-state"
+      },
+      "firstFailingStage": 11,
+      "firstFailingSuborder": 4,
+      "id": "manifest-state-commitment-substitution",
+      "outcome": "negative",
+      "publicErrorClass": "fixity-failed"
+    },
+    {
+      "allocationCeilingBytes": 1048576,
+      "cancellationInjectionPoint": null,
+      "quarantineTreatment": "terminal-no-release",
+      "capsules": [
+        {
+          "file": "manifest-both-capsule-0.qvic",
+          "sha3_512": "e1f9453d7c90f21d7a09063eeb87fb40bea52037397a959cec71e8a2b5c71a94c171ee52dcaf7458885458b02274635881c006590536301d683a33330dcdbf53"
+        },
+        {
+          "file": "manifest-both-capsule-1.qvic",
+          "sha3_512": "76bd12d097851649c27f99772a4b32be4d235fb1a61691385a4ec2df0a43d5736be56042db02e288f33d3b2242256364f2dd5b2aeda693b05b0081a5147e3359"
+        },
+        {
+          "file": "manifest-both-capsule-2.qvic",
+          "sha3_512": "d2c245319439035eb7166898601230aee52825e603761e363c3063bea5257ce47a4aeea4db5029dedd202f9a14b86997010d8bca118f92284a3030bb9d089705"
+        }
+      ],
+      "expectedPlaintextCallbackCount": 0,
+      "expectedProviderWorkCount": 8,
+      "expectedWorkCount": 24592,
+      "expectedStateRef": {
+        "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
+        "digestValue": "4d9eb40b329d568b27374ea9b5cc1df1bcebbf633336e6ae9c7d9adb0f3cfc25cf7fa2c46679e2837142c4a9f8025ae332d79da08ea837f85f1fcc942bb6b7cb",
+        "objectType": "archive-state"
+      },
+      "firstFailingStage": 11,
+      "firstFailingSuborder": 9,
+      "id": "manifest-both-commitment-substitution",
+      "outcome": "negative",
+      "publicErrorClass": "fixity-failed"
+    },
+    {
+      "allocationCeilingBytes": 1048576,
+      "cancellationInjectionPoint": null,
       "quarantineTreatment": "not-applicable",
       "capsules": [
         {
           "file": "positive-capsule-0.qvic",
-          "sha3_512": "55e5e94047d6786eefa566f8a47264975ae4c0b867e299f9af973d0f496611dd17abff027d35da0233d5d318cd208788a6beb3f23f8d58b5f17c86b51a8baf8c"
+          "sha3_512": "69e4bdf1aaeceb666a6e39f858a13b4e034c961c28a919c99f29f8b3e3d048a5b702898d75bddc3cc4239fdd4eb9b28c7e279630739350d756070f0a2239cd80"
         },
         {
           "file": "positive-capsule-1.qvic",
-          "sha3_512": "d53848b97d26cbe3d426dbeca16da6caeacd553dfc031cf0a318a85ec8af4ba4be823baac90d4c821b191cd79906768ca116a1f34b8322e5b63dd887b8bff893"
+          "sha3_512": "6eee19298ab8d45aaab8e9bbd3829a0265a0bd80fe75144eb147cb1edb878c31c283facdc286bb3a0dc1ec094bd0d12daf3e79bce9612a2c9155ffcd5b7dd863"
         },
         {
           "file": "positive-capsule-2.qvic",
-          "sha3_512": "e7d726850e78fe560cf764b8602572678663f6d7e170e9bdcadc80e8450c64a7963410cb7079259a508c5d4e3dd1e0a3c27f5f281c525575d900834cf5b342e9"
+          "sha3_512": "324a8815155b0dd94f7fbc93275ed1ebe4df4ba4fd069bab94199173dfdcc8db8d23b95c360f29ea00eea79ac26a74579d0c188998ca49ecaa993341ee65bfb9"
         }
       ],
       "expectedPlaintextCallbackCount": 1,
@@ -50,11 +146,11 @@
       "capsules": [
         {
           "file": "positive-capsule-0.qvic",
-          "sha3_512": "55e5e94047d6786eefa566f8a47264975ae4c0b867e299f9af973d0f496611dd17abff027d35da0233d5d318cd208788a6beb3f23f8d58b5f17c86b51a8baf8c"
+          "sha3_512": "69e4bdf1aaeceb666a6e39f858a13b4e034c961c28a919c99f29f8b3e3d048a5b702898d75bddc3cc4239fdd4eb9b28c7e279630739350d756070f0a2239cd80"
         },
         {
           "file": "positive-capsule-1.qvic",
-          "sha3_512": "d53848b97d26cbe3d426dbeca16da6caeacd553dfc031cf0a318a85ec8af4ba4be823baac90d4c821b191cd79906768ca116a1f34b8322e5b63dd887b8bff893"
+          "sha3_512": "6eee19298ab8d45aaab8e9bbd3829a0265a0bd80fe75144eb147cb1edb878c31c283facdc286bb3a0dc1ec094bd0d12daf3e79bce9612a2c9155ffcd5b7dd863"
         }
       ],
       "expectedPlaintextCallbackCount": 1,
@@ -77,7 +173,7 @@
       "capsules": [
         {
           "file": "positive-capsule-0.qvic",
-          "sha3_512": "55e5e94047d6786eefa566f8a47264975ae4c0b867e299f9af973d0f496611dd17abff027d35da0233d5d318cd208788a6beb3f23f8d58b5f17c86b51a8baf8c"
+          "sha3_512": "69e4bdf1aaeceb666a6e39f858a13b4e034c961c28a919c99f29f8b3e3d048a5b702898d75bddc3cc4239fdd4eb9b28c7e279630739350d756070f0a2239cd80"
         }
       ],
       "expectedPlaintextCallbackCount": 0,
@@ -101,15 +197,15 @@
       "capsules": [
         {
           "file": "slot-tag-tamper-capsule-0.qvic",
-          "sha3_512": "3f6f54f200d4a072fea1f5b695bfe4c3eb59b99c6f5b57531172ed363ab3784fd24c714fd24427f01c5a0685e359566b367f10f8b26c91587de1ebf7f139c2f8"
+          "sha3_512": "e4ef93a8af85f60a25377ba6056364083cbde38d3112b93d0faa35cef6a2f701baf2ac692ac3c97edf15ae5186dd00ad872a15e8bdfc8fbe0b63fb299678d92d"
         },
         {
           "file": "slot-tag-tamper-capsule-1.qvic",
-          "sha3_512": "15906ef0a97cd4bddb76142709eb1cdcde8ab1268ec703b617b3534c98ac77f726ffe8d3df0032c40bf3f1872b53ca322286109b0235d8722250e10443d1065b"
+          "sha3_512": "053950861033df71f0ea1d4e460cb799fe91e50b511a2637b205c635c914f569e1d19aa01949a92145f56241e9a8f8fe02c49cf49e520ef56b6f78ff95251d0b"
         },
         {
           "file": "slot-tag-tamper-capsule-2.qvic",
-          "sha3_512": "0315da648073eacfb797a519a6e6e6af635b09549f77bff3490bfe29cea69c66a6fc4216dddb8debfa646920e058983e08f02f4d0de9c3c0ec238541d578ad2b"
+          "sha3_512": "0eadb630aa3ebc1cf3b9d15c629e5319ca9c1e1dad9ab88f8ce61acb244ce9b03e253329a09c374f4fb3009252e79ee609548c7e8aaf07570beaa301960bf0b7"
         }
       ],
       "expectedPlaintextCallbackCount": 0,
@@ -133,15 +229,15 @@
       "capsules": [
         {
           "file": "payload-tag-tamper-capsule-0.qvic",
-          "sha3_512": "95987b02839e7be32ccb18f313405f4e51ae64adff777ac7dabf5e62a22c7c3fdb8672cdd36c45f30dab603d334f6af2dab6a933af8853002f741ef3b9d32da9"
+          "sha3_512": "bb68d090397d5d205055f878fe8097eeacb21da94c8ce744a8905747968198a2d14397eb738adc0751080835e0f9cab5c20445dead1b98f1eefe2f803c49d4e5"
         },
         {
           "file": "payload-tag-tamper-capsule-1.qvic",
-          "sha3_512": "d2b059c13722619e56a3572fd445fa7e104f8acb8aaddcfe6b93318fe0e5e08d536b4d4fba26ae8beb9c2628f73182b50a2178b625e94c20cf5d47646df5d328"
+          "sha3_512": "19c381bdb8f6e0cb0b803d1c6784b16f9e6a4cd9c60fea26af97d3fd8dff2c03aa12283a394d3333bd6283f3b385213e82b2779ada2c966bc046833e1840f2de"
         },
         {
           "file": "payload-tag-tamper-capsule-2.qvic",
-          "sha3_512": "9a70136d9185077de9a5eecaad1ce68012bbad6db1b4668a48972ab07c586900889f21540ce1832b6d0608d7c10e99a10d3d03a472e236462460b402a2e15127"
+          "sha3_512": "d3d4fc6942560f7eb50a38f987dd1c3cd303e85035600bf407bbd74ed98aa8e05074b41c7e57b87977b4853c18fc9e44b34b530340c19d681a8879bc9643fb0f"
         }
       ],
       "expectedPlaintextCallbackCount": 0,
@@ -165,15 +261,15 @@
       "capsules": [
         {
           "file": "qvrp-entry-tamper-capsule-0.qvic",
-          "sha3_512": "a40970944578cb5c9c1a4f2c4a64bb6f3de038591b5605fed5f035733f799510eda43673fd4da082dbb18c90d741b9868d38a7320ad09f4cad5128a736fadd24"
+          "sha3_512": "c1f2eae1f58334cf36611cf08f96feefa3393cbca76841c65afb2a8fdb8ee79bc65570090a253b4e839a3893060d63f08fd2ac26d943f8b953242c598f54ac6b"
         },
         {
           "file": "qvrp-entry-tamper-capsule-1.qvic",
-          "sha3_512": "2697ce5a4a19e60dcae9dbe9a96dce9c72fb87d68a1baf9792c2ad3668c93d707181cc2ffd038c5a22608da454316d819c1c242ccf511e7392c67edfbb66eb5a"
+          "sha3_512": "33bf6111f4e2e86066c1c56bd6d75045fc17d9ff70ad1bf95cf96477eaf162bbaf71ba32accc1cac18e81eee4135ab9a1257ffabc92abce1c77f42fa8e7e8e0a"
         },
         {
           "file": "qvrp-entry-tamper-capsule-2.qvic",
-          "sha3_512": "f0f8ec344a20fc8c124f29985e58459cda4757fe68d87c2290b9f33147af6f18b6b18faf4a83ec0f38015023ac234d0db8930aad9f408ff9395c891fea274817"
+          "sha3_512": "b2b835deef098c51256e7cf3a10b2b77208b95933207d656c8478d419ea2775ec305607300ef8a0a25a8127a7573aef2507a9b78df2234c905a6844367846253"
         }
       ],
       "expectedPlaintextCallbackCount": 0,

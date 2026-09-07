@@ -13,7 +13,7 @@ use super::common::{
 
 pub const SCHEMA: &str = "quantum-vault-recovery-closure/v3";
 pub const VERSION: u64 = 3;
-pub const PROFILE_ID: &str = "QV-PERSONAL-OFFLINE-RECOVERY-CLOSURE-v1";
+pub const PROFILE_ID: &str = "QV-PERSONAL-OFFLINE-RECOVERY-CLOSURE-v2";
 pub const MAXIMUM_DEPENDENCIES: usize = 4_096;
 
 const REQUIRED_FIELDS: &[&str] = &[
@@ -29,7 +29,6 @@ const REQUIRED_ROOTS: &[(&str, &str)] = &[
     ("cohort", "custody-cohort"),
     ("envelope", "envelope"),
     ("recovery-route", "recovery-route"),
-    ("representation-manifest", "representation-manifest"),
     ("state", "archive-state"),
 ];
 
@@ -69,7 +68,10 @@ fn validate_dependencies(closure: &serde_json::Value) -> ArchiveObjectResult<Has
     for dependency in dependencies {
         let reference = any_typed_reference(dependency, false)?
             .ok_or_else(|| ArchiveObjectError::new(ArchiveObjectErrorCode::FormatInvalid))?;
-        if reference.object_type == "recovery-closure" {
+        if matches!(
+            reference.object_type.as_str(),
+            "recovery-closure" | "representation-manifest" | "representation-entry"
+        ) {
             return fail(ArchiveObjectErrorCode::RelationshipInvalid);
         }
         let key = reference_key(&reference);
@@ -169,7 +171,7 @@ mod tests {
 
     use super::*;
 
-    const SOURCE: &[u8] = br#"{"archiveId":"1111111111111111111111111111111111111111111111111111111111111111","closureProfileId":"QV-PERSONAL-OFFLINE-RECOVERY-CLOSURE-v1","dependencies":[{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5","objectType":"archive-state"},{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1","objectType":"custody-cohort"},{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2","objectType":"envelope"},{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3","objectType":"recovery-route"},{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4","objectType":"representation-manifest"}],"requiredRoots":[{"reference":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1","objectType":"custody-cohort"},"role":"cohort"},{"reference":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2","objectType":"envelope"},"role":"envelope"},{"reference":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3","objectType":"recovery-route"},"role":"recovery-route"},{"reference":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4","objectType":"representation-manifest"},"role":"representation-manifest"},{"reference":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5","objectType":"archive-state"},"role":"state"}],"schema":"quantum-vault-recovery-closure/v3","version":3}"#;
+    const SOURCE: &[u8] = br#"{"archiveId":"1111111111111111111111111111111111111111111111111111111111111111","closureProfileId":"QV-PERSONAL-OFFLINE-RECOVERY-CLOSURE-v2","dependencies":[{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5","objectType":"archive-state"},{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1","objectType":"custody-cohort"},{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2","objectType":"envelope"},{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3","objectType":"recovery-route"}],"requiredRoots":[{"reference":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1","objectType":"custody-cohort"},"role":"cohort"},{"reference":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2","objectType":"envelope"},"role":"envelope"},{"reference":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3","objectType":"recovery-route"},"role":"recovery-route"},{"reference":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5","objectType":"archive-state"},"role":"state"}],"schema":"quantum-vault-recovery-closure/v3","version":3}"#;
 
     fn source_value() -> Value {
         serde_json::from_slice(SOURCE).expect("source JSON")
@@ -184,10 +186,10 @@ mod tests {
         let result = read_recovery_closure(SOURCE).expect("valid closure");
         assert_eq!(
             hex::encode(result.object.identity_digest),
-            "d7a72f6875f003ebcabc5834ebd5f8bc8190f6c32bea95277eb8b8c8a4b11522555ea86f5c90e56f1d9d1c55e48ea7e6a46d99b974092acebc6b24fe0069b430"
+            "7e5aa3671d9b48d2b9f790b119158dc18a9103cd4b8486df5cf8864f797eedbe40830f54b818bf6d1b1e450815308cba7a22a6c738672b9746f2a6c33917b7c6"
         );
-        assert_eq!(result.dependency_count, 5);
-        assert_eq!(result.required_root_count, 5);
+        assert_eq!(result.dependency_count, 4);
+        assert_eq!(result.required_root_count, 4);
         assert!(result.structural_closure_descriptor_validated);
         assert!(!result.carrier_encoding_accepted);
         assert!(!result.local_resolvability_evaluated);
