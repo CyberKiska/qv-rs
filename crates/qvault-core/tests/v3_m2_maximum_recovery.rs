@@ -22,6 +22,7 @@ use zeroize::Zeroizing;
 
 const CHUNK: usize = 1_048_576;
 const EXPECTED_AGGREGATE_ENTRY_BYTES: u64 = 8_388_608;
+const EXPECTED_LOGICAL_NAME: &str = "restored/output.txt";
 const PUBLIC_MATERIAL_CLASSIFICATION: &str = "public-deterministic-nonsecret-vector";
 
 #[derive(Deserialize)]
@@ -33,6 +34,7 @@ struct Corpus {
     test_material_classification: String,
     qvrp_byte_length: u64,
     expected_entry_length: u64,
+    #[serde(rename = "expectedEntrySha3_512")]
     expected_entry_sha3_512: String,
     expected_state_ref: Reference,
     candidate: Candidate,
@@ -62,6 +64,7 @@ struct Candidate {
 struct Capsule {
     file: String,
     byte_length: u64,
+    #[serde(rename = "sha3_512")]
     sha3_512: String,
 }
 
@@ -224,9 +227,15 @@ impl ExploratoryQvrpStagedPublication for FilePublication {
         transaction: &mut PublicationTx,
         context: QvrpEntryPublicationContext<'_>,
     ) -> Result<EntryTx, SpoolOperationError> {
-        let name = safe_basename(context.logical_name).map_err(|_| SpoolOperationError)?;
-        let partial = transaction.dir.join(format!(".{name}.partial"));
-        let final_path = transaction.dir.join(name);
+        // This public fixture has exactly one fixed nested entry. Keep the
+        // test publisher restricted to that geometry inside its fresh root.
+        if context.logical_name != EXPECTED_LOGICAL_NAME {
+            return Err(SpoolOperationError);
+        }
+        let directory = transaction.dir.join("restored");
+        fs::create_dir(&directory).map_err(|_| SpoolOperationError)?;
+        let partial = directory.join(".output.txt.partial");
+        let final_path = transaction.dir.join(EXPECTED_LOGICAL_NAME);
         let file = private_create_new(&partial).map_err(|_| SpoolOperationError)?;
         Ok(EntryTx {
             file: Some(file),
@@ -632,18 +641,25 @@ fn physically_recovers_and_transactionally_publishes_the_advertised_8_mib_maximu
         &mut counters,
         || false,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| format!("{error}; recovery counters: {counters:?}"))?;
 
     for ((path, capsule), length) in paths.iter().zip(&corpus.capsules).zip(&source_lengths) {
         if digest_file(path, *length, &metrics)? != decode64(&capsule.sha3_512)? {
             return Err("capsule changed during recovery".to_owned());
         }
     }
-    let entries = fs::read_dir(&visible_publication)
+    let directories = fs::read_dir(&visible_publication)
         .map_err(|error| error.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
-    if entries.len() != 1 {
+    if directories.len() != 1 || directories[0].file_name() != "restored" {
+        return Err("expected exactly the fixture publication directory".to_owned());
+    }
+    let entries = fs::read_dir(visible_publication.join("restored"))
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    if entries.len() != 1 || entries[0].file_name() != "output.txt" {
         return Err("expected exactly one published entry".to_owned());
     }
     let entry_path = entries[0].path();
@@ -745,7 +761,7 @@ fn physically_recovers_and_transactionally_publishes_the_advertised_8_mib_maximu
         },
     });
     println!(
-        "QV_M2_RUST_MAXIMUM_RECEIPT {}",
+        "\nQV_M2_RUST_MAXIMUM_RECEIPT {}",
         serde_json::to_string(&receipt).map_err(|error| error.to_string())?
     );
     Ok(())

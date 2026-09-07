@@ -1358,7 +1358,7 @@ fn reconstruct_source_qvpl_spool<S: ExploratoryTransactionalStore, C: SourceReco
                             }
                         }
                     }
-                    block_output.zeroize();
+                    block_output.as_mut_slice().zeroize();
                 }
             }
             for (extra_offset, coefficients) in extra_coefficients.iter().enumerate() {
