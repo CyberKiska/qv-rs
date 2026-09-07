@@ -1,33 +1,45 @@
-use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
 
 use serde_json::Value;
-use zeroize::Zeroizing;
+use sha3::{Digest, Sha3_512};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::bytes::timing_safe_equal;
+use crate::v3::archive_objects::TypedReference;
+use crate::v3::digest::{encode_hash_frame, HashField, HashFieldValue, PAYLOAD_ID};
 use crate::v3::qenc::{
-    read_payload_frame, recover_authenticated_dek_observed, with_authenticated_payload_observed,
-    AuthenticatedPayloadInfo, ExpectedQencIdentities, PayloadHeader, QencErrorCode,
-    RecoveryErrorCode, SlotCandidate,
+    begin_payload_record_authentication, recover_authenticated_dek_observed,
+    validate_payload_header, AuthenticatedDek, AuthenticatedPayloadInfo, ExpectedQencIdentities,
+    PayloadHeader, QencErrorCode, RecoveryErrorCode, SlotCandidate, PAYLOAD_FRAME_PROFILE_ID,
 };
 
+use super::qvcs::{
+    complete_authorized_qvcs_source_open, normalize_qvcs_candidates_after_preflight,
+    prepare_authorized_qvcs_source_open, read_qvcs_source_structure_internal,
+};
+use super::qvct::{open_qvct_source_to_authenticated_qvfr_spool, SourceBackedQvctCapsule};
+use super::qvrp::{
+    enforce_advertised_recovery_aggregate, enforce_advertised_recovery_total, QvrpStreamValidator,
+};
+use super::recovery_preflight::{run_recovery_preflight, RecoveryPreflightProfile};
+use super::spool::{
+    begin_exploratory_encrypted_transactional_spool, AuthenticatedSpoolReader,
+    EncryptedTransactionalSpool, RECORD_MAXIMUM_BYTES,
+};
 use super::{
-    fail, read_qvrp, verify_qvic, M2Error, M2ErrorCode, M2Result, QvfrResult, QvshResult,
-    VerifiedQvicResult,
+    fail, ExploratoryImmutableByteSource, ExploratoryQvrpStagedPublication,
+    ExploratoryTransactionalStore, M2Error, M2ErrorCode, M2Result, PublicationInfo, QvcsCandidate,
+    QvcsOpenCounters, QvrpPublicationAuthorization, QvshResult, SourceBackedQvcsCapsule,
+    SpoolCounters, SpoolCreateRequest, SpoolOperationResult, SpoolPurpose, VerifiedQvicResult,
+    QVRP_WIRE_MAXIMUM_BYTES,
 };
 
+#[cfg(test)]
 const QVPL_LOCAL_MAXIMUM_BYTES: usize = 1024 * 1024;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Stage11Info {
-    pub basis_fragment_indices: Vec<u8>,
-    pub basis_share_coordinates: Vec<u8>,
-    pub extra_fragments: usize,
-    pub extra_shares: usize,
-    pub provider_work_count: u64,
-    pub rs_charged_work_units: u64,
-    pub stage11_complete: bool,
-}
+const SOURCE_RECOVERY_QVPL_MAXIMUM_BYTES: u64 = 17 * 1024 * 1024;
+const TRACKED_LIVE_SECRET_MAXIMUM_BYTES: u64 = 9 * 1024 * 1024;
+const SEALED_DISCLOSURE_PROFILE_ID: &str = "QV-DISCLOSURE-SEALED-METADATA-MINIMIZED-v1";
+const TRANSPARENT_DISCLOSURE_PROFILE_ID: &str = "QV-DISCLOSURE-TRANSPARENT-AUDIT-v1";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Stage11Counters {
@@ -38,22 +50,205 @@ pub struct Stage11Counters {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Stage11Limits {
-    pub expected_state_digest: [u8; 64],
     pub maximum_rs_work_units: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Deployment-local recovery authority. It cannot be constructed from carrier bytes.
+pub struct RecoveryIntent {
+    expected_state_digest: Zeroizing<[u8; 64]>,
+}
+
+impl RecoveryIntent {
+    pub fn from_deployment_local_archive_state_reference(
+        reference: &TypedReference,
+    ) -> M2Result<Self> {
+        if reference.digest_algorithm != crate::v3::digest::DIGEST_ALGORITHM_ID
+            || reference.object_type != "archive-state"
+            || reference.digest_value.len() != 128
+            || !reference
+                .digest_value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return fail(M2ErrorCode::Unanchored);
+        }
+        let digest = hex::decode(&reference.digest_value)
+            .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?
+            .try_into()
+            .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
+        Ok(Self {
+            expected_state_digest: Zeroizing::new(digest),
+        })
+    }
+
+    fn matches(&self, state_reference: &Value) -> M2Result<bool> {
+        if state_reference["digestAlgorithm"] != crate::v3::digest::DIGEST_ALGORITHM_ID
+            || state_reference["objectType"] != "archive-state"
+        {
+            return fail(M2ErrorCode::Unanchored);
+        }
+        let actual = fixed_hex::<64>(&state_reference["digestValue"])
+            .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
+        Ok(timing_safe_equal(
+            self.expected_state_digest.as_ref(),
+            &actual,
+        ))
+    }
+}
+
+impl std::fmt::Debug for RecoveryIntent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RecoveryIntent { expected_archive_state: [REDACTED] }")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Stage10Counters {
+    pub anchor_evaluation_count: u64,
+    pub anchored_capsule_count: u64,
+    pub disclosure_evaluation_count: u64,
+    pub disclosure_rejected_count: u64,
+    pub eligible_capsule_count: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RecoveryPublicationCounters {
+    pub provider_preflight: super::recovery_preflight::RecoveryPreflightCounters,
+    pub qvcs_open: QvcsOpenCounters,
+    pub reconstructed_qvpl_spool: SpoolCounters,
+    pub source_qvfr_spool: SpoolCounters,
+    pub stage10: Stage10Counters,
+    pub stage11: Stage11Counters,
+    pub stage12_spool: SpoolCounters,
+}
+
+#[derive(Debug, Eq, PartialEq)]
 struct RecoveryContext {
     archive_id: [u8; 32],
+    closure_ref: Value,
+    cohort_ref: Value,
     envelope_ref: Value,
     fragment_count: u8,
+    fragment_profile_id: String,
     fragment_recovery_count: u8,
+    minimum_disclosure_profile_id: String,
+    package_snapshot_ref: Value,
     payload_ref: Value,
+    qvfr_block_count: u64,
+    qvfr_original_length: u64,
+    qvfr_total_length: u64,
     recovery_route_ref: Value,
     representation_manifest_ref: Value,
     share_count: u8,
+    share_epoch: u64,
+    share_profile_id: String,
     share_threshold: u8,
     state_ref: Value,
+}
+
+fn zeroize_json_value(value: &mut Value) {
+    match value {
+        Value::String(text) => text.zeroize(),
+        Value::Array(values) => values.iter_mut().for_each(zeroize_json_value),
+        Value::Object(values) => values.values_mut().for_each(zeroize_json_value),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+    *value = Value::Null;
+}
+
+impl Drop for RecoveryContext {
+    fn drop(&mut self) {
+        self.archive_id.zeroize();
+        zeroize_json_value(&mut self.closure_ref);
+        zeroize_json_value(&mut self.cohort_ref);
+        zeroize_json_value(&mut self.envelope_ref);
+        self.fragment_profile_id.zeroize();
+        self.minimum_disclosure_profile_id.zeroize();
+        zeroize_json_value(&mut self.package_snapshot_ref);
+        zeroize_json_value(&mut self.payload_ref);
+        zeroize_json_value(&mut self.recovery_route_ref);
+        zeroize_json_value(&mut self.representation_manifest_ref);
+        self.share_profile_id.zeroize();
+        zeroize_json_value(&mut self.state_ref);
+    }
+}
+
+#[derive(Default)]
+struct CheckedProviderCounter {
+    overflowed: Cell<bool>,
+    value: Cell<u64>,
+}
+
+impl CheckedProviderCounter {
+    fn observe(&self) {
+        if let Some(value) = self.value.get().checked_add(1) {
+            self.value.set(value);
+        } else {
+            self.overflowed.set(true);
+        }
+    }
+
+    fn value(&self) -> M2Result<u64> {
+        if self.overflowed.get() {
+            fail(M2ErrorCode::ResourceLimit)
+        } else {
+            Ok(self.value.get())
+        }
+    }
+
+    fn reported_value(&self) -> u64 {
+        if self.overflowed.get() {
+            u64::MAX
+        } else {
+            self.value.get()
+        }
+    }
+}
+
+fn increment(value: &mut u64) -> M2Result<()> {
+    *value = value
+        .checked_add(1)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    Ok(())
+}
+
+fn disclosure_strength(profile_id: &str) -> M2Result<u8> {
+    match profile_id {
+        TRANSPARENT_DISCLOSURE_PROFILE_ID => Ok(0),
+        SEALED_DISCLOSURE_PROFILE_ID => Ok(1),
+        _ => fail(M2ErrorCode::ContextMismatch),
+    }
+}
+
+fn admit_stage10(
+    contexts: &[RecoveryContext],
+    observed_disclosure_profile_id: &str,
+    recovery_intent: &RecoveryIntent,
+    counters: &mut Stage10Counters,
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<()> {
+    if contexts.is_empty() {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    for context in contexts {
+        cancelled(cancel)?;
+        increment(&mut counters.anchor_evaluation_count)?;
+        if !recovery_intent.matches(&context.state_ref)? {
+            return fail(M2ErrorCode::Unanchored);
+        }
+        increment(&mut counters.anchored_capsule_count)?;
+    }
+    let observed_strength = disclosure_strength(observed_disclosure_profile_id)?;
+    for context in contexts {
+        cancelled(cancel)?;
+        increment(&mut counters.disclosure_evaluation_count)?;
+        if observed_strength < disclosure_strength(&context.minimum_disclosure_profile_id)? {
+            increment(&mut counters.disclosure_rejected_count)?;
+            return fail(M2ErrorCode::PolicyIneligible);
+        }
+        increment(&mut counters.eligible_capsule_count)?;
+    }
+    Ok(())
 }
 
 fn cancelled(cancel: &mut impl FnMut() -> bool) -> M2Result<()> {
@@ -118,13 +313,39 @@ fn context(verified: &VerifiedQvicResult<'_>) -> M2Result<RecoveryContext> {
     };
     Ok(RecoveryContext {
         archive_id,
+        closure_ref: verified.capsule.descriptor["closureRef"].clone(),
+        cohort_ref: verified.capsule.descriptor["cohortRef"].clone(),
         envelope_ref: root(verified, "envelope")?.clone(),
         fragment_count: count("fragmentCount")?,
+        fragment_profile_id: cohort["fragmentProfileId"]
+            .as_str()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?
+            .to_owned(),
         fragment_recovery_count: count("fragmentRecoveryCount")?,
+        minimum_disclosure_profile_id: state["minimumDisclosureProfileId"]
+            .as_str()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?
+            .to_owned(),
+        package_snapshot_ref: verified.capsule.descriptor["packageSnapshotRef"].clone(),
         payload_ref: state["payloadRef"].clone(),
+        qvfr_block_count: verified.capsule.fragment.block_count,
+        qvfr_original_length: verified.capsule.fragment.original_length,
+        qvfr_total_length: (super::qvfr::HEADER_BYTES as u64)
+            .checked_add(
+                u64::try_from(verified.capsule.fragment.body.len())
+                    .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+            )
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?,
         recovery_route_ref: root(verified, "recovery-route")?.clone(),
         representation_manifest_ref: state["representationManifestRef"].clone(),
         share_count: count("shareCount")?,
+        share_epoch: cohort["shareEpoch"]
+            .as_u64()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?,
+        share_profile_id: cohort["shareProfileId"]
+            .as_str()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?
+            .to_owned(),
         share_threshold: count("shareThreshold")?,
         state_ref,
     })
@@ -221,8 +442,9 @@ fn generator_matrix(recovery_count: usize, fragment_count: usize) -> M2Result<Ve
     Ok(output)
 }
 
+#[cfg(test)]
 fn reconstruct_qvpl(
-    fragments: &[QvfrResult<'_>],
+    fragments: &[super::QvfrResult<'_>],
     maximum_work_units: u64,
     cancel: &mut impl FnMut() -> bool,
 ) -> M2Result<(Zeroizing<Vec<u8>>, u64, Vec<u8>)> {
@@ -232,6 +454,24 @@ fn reconstruct_qvpl(
     let recovery_count = usize::from(first.recovery_count);
     if recovery_count == 0 || fragments.len() < recovery_count {
         return fail(M2ErrorCode::InsufficientFragmentCoverage);
+    }
+    let expected_body_length = usize::try_from(
+        first
+            .block_count
+            .checked_mul(u64::from(super::qvfr::SYMBOL_BYTES))
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?,
+    )
+    .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    if first.body.len() != expected_body_length
+        || fragments.iter().any(|fragment| {
+            fragment.recovery_count != first.recovery_count
+                || fragment.fragment_count != first.fragment_count
+                || fragment.original_length != first.original_length
+                || fragment.block_count != first.block_count
+                || fragment.body.len() != expected_body_length
+        })
+    {
+        return fail(M2ErrorCode::ContextMismatch);
     }
     if first.original_length > QVPL_LOCAL_MAXIMUM_BYTES as u64 {
         return fail(M2ErrorCode::ResourceLimit);
@@ -401,165 +641,1477 @@ fn map_payload(error: RecoveryErrorCode) -> M2Error {
     })
 }
 
-pub fn reconstruct_qvic_archive<T>(
-    capsule_bytes: &[&[u8]],
-    limits: Stage11Limits,
-    authorize_secret_work: impl FnOnce() -> bool,
-    authorize_plaintext_release: impl FnOnce(&PayloadHeader) -> bool,
-    consume: impl FnOnce(&[u8], AuthenticatedPayloadInfo, Stage11Info) -> T,
-    counters: &mut Stage11Counters,
-    mut cancel: impl FnMut() -> bool,
-) -> M2Result<T> {
-    *counters = Stage11Counters::default();
-    let provider_work_count = Cell::new(0_u64);
-    let plaintext_callback_count = Cell::new(0_u64);
-    cancelled(&mut cancel)?;
-    if capsule_bytes.is_empty() {
-        return fail(M2ErrorCode::FormatInvalid);
-    }
-    if capsule_bytes.len() > 255 {
+fn payload_identity_hasher(total_length: u64) -> M2Result<Sha3_512> {
+    let mut prefix = encode_hash_frame(
+        PAYLOAD_ID,
+        &[
+            HashField {
+                id: 1,
+                value: HashFieldValue::AsciiId(PAYLOAD_FRAME_PROFILE_ID),
+            },
+            HashField {
+                id: 2,
+                value: HashFieldValue::Octets(&[]),
+            },
+        ],
+    )
+    .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let length_offset = prefix
+        .len()
+        .checked_sub(8)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    prefix[length_offset..].copy_from_slice(&total_length.to_be_bytes());
+    let mut hasher = Sha3_512::new();
+    hasher.update(&prefix);
+    prefix.zeroize();
+    Ok(hasher)
+}
+
+fn read_hashed<S: ExploratoryTransactionalStore>(
+    reader: &mut AuthenticatedSpoolReader<'_, S>,
+    output: &mut [u8],
+    identity_hasher: &mut Sha3_512,
+    raw_hasher: &mut Sha3_512,
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<()> {
+    reader.read_exact(output, cancel)?;
+    identity_hasher.update(&*output);
+    raw_hasher.update(&*output);
+    Ok(())
+}
+
+struct VerifiedQvplControl {
+    header: PayloadHeader,
+    raw_sha3_512: Zeroizing<[u8; 64]>,
+}
+
+fn parse_qvpl_prefix(prefix: &[u8; 24], total_length: u64) -> M2Result<(usize, u32, u64)> {
+    let header_length = usize::try_from(u32::from_be_bytes(
+        prefix[8..12].try_into().expect("exact prefix"),
+    ))
+    .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    let record_count = u32::from_be_bytes(prefix[12..16].try_into().expect("exact prefix"));
+    let plaintext_length = u64::from_be_bytes(prefix[16..24].try_into().expect("exact prefix"));
+    if header_length > 1_048_576
+        || record_count > 16_384
+        || plaintext_length > 16 * 1024 * 1024 * 1024_u64
+    {
         return fail(M2ErrorCode::ResourceLimit);
     }
-    let mut ordered = BTreeMap::<u64, (&[u8], VerifiedQvicResult<'_>)>::new();
-    for bytes in capsule_bytes {
-        cancelled(&mut cancel)?;
-        let verified = verify_qvic(bytes, &mut cancel)?;
-        let index = verified.capsule.descriptor["capsuleIndex"]
-            .as_u64()
-            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
-        if let Some((existing, _)) = ordered.get(&index) {
-            if !timing_safe_equal(existing, bytes) {
-                return fail(M2ErrorCode::ContextMismatch);
+    if &prefix[..4] != b"QVPL"
+        || u16::from_be_bytes(prefix[4..6].try_into().expect("exact prefix")) != 1
+        || u16::from_be_bytes(prefix[6..8].try_into().expect("exact prefix")) != 0
+        || record_count == 0
+    {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let expected_count = if plaintext_length == 0 {
+        1
+    } else {
+        plaintext_length.div_ceil(RECORD_MAXIMUM_BYTES as u64)
+    };
+    let declared_total = 24_u64
+        .checked_add(
+            u64::try_from(header_length).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+        )
+        .and_then(|value| value.checked_add(plaintext_length))
+        .and_then(|value| value.checked_add(u64::from(record_count).checked_mul(24)?))
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    if u64::from(record_count) != expected_count || declared_total != total_length {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    Ok((header_length, record_count, plaintext_length))
+}
+
+fn expected_payload_record_length(
+    plaintext_length: u64,
+    record_count: u32,
+    record_index: u32,
+) -> M2Result<usize> {
+    if record_index >= record_count {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let length = if record_index + 1 < record_count {
+        RECORD_MAXIMUM_BYTES as u64
+    } else {
+        plaintext_length
+            .checked_sub(u64::from(record_count - 1) * RECORD_MAXIMUM_BYTES as u64)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?
+    };
+    usize::try_from(length).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))
+}
+
+fn verify_qvpl_spool_control<S: ExploratoryTransactionalStore>(
+    spool: &mut EncryptedTransactionalSpool<S>,
+    expected_payload_identity: &[u8; 64],
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<VerifiedQvplControl> {
+    let total_length = spool.info().total_plaintext_length;
+    let mut reader = spool.authenticated_reader(
+        expected_payload_identity,
+        SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication,
+        cancel,
+    )?;
+    let mut hasher = payload_identity_hasher(total_length)?;
+    let mut raw_hasher = Sha3_512::new();
+    let mut prefix = Zeroizing::new([0_u8; 24]);
+    read_hashed(
+        &mut reader,
+        prefix.as_mut(),
+        &mut hasher,
+        &mut raw_hasher,
+        cancel,
+    )?;
+    let (header_length, record_count, plaintext_length) = parse_qvpl_prefix(&prefix, total_length)?;
+    let mut header_bytes = Zeroizing::new(vec![0_u8; header_length]);
+    read_hashed(
+        &mut reader,
+        header_bytes.as_mut_slice(),
+        &mut hasher,
+        &mut raw_hasher,
+        cancel,
+    )?;
+    let header =
+        validate_payload_header(header_bytes.as_slice()).map_err(|error| map_qenc(error.code()))?;
+    if header.chunk_count != record_count || header.plaintext_length != plaintext_length {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let mut scratch = Zeroizing::new(vec![0_u8; 65_536]);
+    for record_index in 0..record_count {
+        cancelled(cancel)?;
+        let mut record_prefix = Zeroizing::new([0_u8; 8]);
+        read_hashed(
+            &mut reader,
+            record_prefix.as_mut(),
+            &mut hasher,
+            &mut raw_hasher,
+            cancel,
+        )?;
+        let encoded_index =
+            u32::from_be_bytes(record_prefix[..4].try_into().expect("exact record prefix"));
+        let ciphertext_length = usize::try_from(u32::from_be_bytes(
+            record_prefix[4..].try_into().expect("exact record prefix"),
+        ))
+        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        let expected_length =
+            expected_payload_record_length(plaintext_length, record_count, record_index)?;
+        if encoded_index != record_index || ciphertext_length != expected_length {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        let mut remaining = ciphertext_length;
+        while remaining != 0 {
+            let count = remaining.min(scratch.len());
+            read_hashed(
+                &mut reader,
+                &mut scratch[..count],
+                &mut hasher,
+                &mut raw_hasher,
+                cancel,
+            )?;
+            scratch[..count].zeroize();
+            remaining -= count;
+        }
+        let mut tag = Zeroizing::new([0_u8; 16]);
+        read_hashed(
+            &mut reader,
+            tag.as_mut(),
+            &mut hasher,
+            &mut raw_hasher,
+            cancel,
+        )?;
+    }
+    reader.finish(cancel)?;
+    let mut identity: [u8; 64] = hasher.finalize().into();
+    let matches = timing_safe_equal(&identity, expected_payload_identity);
+    identity.zeroize();
+    if !matches {
+        return fail(M2ErrorCode::FixityFailed);
+    }
+    Ok(VerifiedQvplControl {
+        header,
+        raw_sha3_512: Zeroizing::new(raw_hasher.finalize().into()),
+    })
+}
+
+struct AuthenticatedQvrpSpool<S: ExploratoryTransactionalStore> {
+    authenticated: AuthenticatedPayloadInfo,
+    header: PayloadHeader,
+    spool: EncryptedTransactionalSpool<S>,
+    validation: Zeroizing<super::QvrpValidationResult>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn authenticate_qvpl_to_qvrp_spool<S: ExploratoryTransactionalStore>(
+    qvpl_spool: &mut EncryptedTransactionalSpool<S>,
+    expected_payload_identity: &[u8; 64],
+    expected_raw_qvpl_sha3_512: &[u8; 64],
+    authenticated_dek: &AuthenticatedDek,
+    create_store: impl FnOnce() -> SpoolOperationResult<S>,
+    random_bytes: impl FnOnce(&mut [u8]) -> SpoolOperationResult<()>,
+    provider_work_count: &CheckedProviderCounter,
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<AuthenticatedQvrpSpool<S>> {
+    let total_length = qvpl_spool.info().total_plaintext_length;
+    let mut reader = qvpl_spool.authenticated_reader(
+        expected_payload_identity,
+        SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication,
+        cancel,
+    )?;
+    let mut identity_hasher = payload_identity_hasher(total_length)?;
+    let mut raw_hasher = Sha3_512::new();
+    let mut prefix = Zeroizing::new([0_u8; 24]);
+    read_hashed(
+        &mut reader,
+        prefix.as_mut(),
+        &mut identity_hasher,
+        &mut raw_hasher,
+        cancel,
+    )?;
+    let (header_length, record_count, plaintext_length) = parse_qvpl_prefix(&prefix, total_length)?;
+    enforce_advertised_recovery_total(plaintext_length)?;
+    let mut header_bytes = Zeroizing::new(vec![0_u8; header_length]);
+    read_hashed(
+        &mut reader,
+        header_bytes.as_mut_slice(),
+        &mut identity_hasher,
+        &mut raw_hasher,
+        cancel,
+    )?;
+    let header =
+        validate_payload_header(header_bytes.as_slice()).map_err(|error| map_qenc(error.code()))?;
+    if header.chunk_count != record_count || header.plaintext_length != plaintext_length {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let header_for_authenticator = header.clone();
+    let authenticator = begin_payload_record_authentication(
+        authenticated_dek,
+        &header_for_authenticator,
+        expected_payload_identity,
+        || provider_work_count.observe(),
+    )
+    .map_err(|error| map_payload(error.code()))?;
+    provider_work_count.value()?;
+    let mut validator = QvrpStreamValidator::new(plaintext_length)?;
+    let mut stager = Some(begin_exploratory_encrypted_transactional_spool(
+        SpoolCreateRequest {
+            maximum_total_plaintext_bytes: QVRP_WIRE_MAXIMUM_BYTES,
+            source_binding_sha3_512: expected_raw_qvpl_sha3_512,
+            spool_purpose: SpoolPurpose::ValidatedQvrpBeforeStage12Release,
+            total_plaintext_length: plaintext_length,
+        },
+        create_store,
+        random_bytes,
+        cancel,
+    )?);
+    let mut finished_spool: Option<EncryptedTransactionalSpool<S>> = None;
+    let result = (|| {
+        let mut aggregate_plaintext = 0_u64;
+        for record_index in 0..record_count {
+            cancelled(cancel)?;
+            let mut record_prefix = Zeroizing::new([0_u8; 8]);
+            read_hashed(
+                &mut reader,
+                record_prefix.as_mut(),
+                &mut identity_hasher,
+                &mut raw_hasher,
+                cancel,
+            )?;
+            let encoded_index =
+                u32::from_be_bytes(record_prefix[..4].try_into().expect("exact record prefix"));
+            let ciphertext_length = usize::try_from(u32::from_be_bytes(
+                record_prefix[4..].try_into().expect("exact record prefix"),
+            ))
+            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+            let expected_length =
+                expected_payload_record_length(plaintext_length, record_count, record_index)?;
+            if encoded_index != record_index || ciphertext_length != expected_length {
+                return fail(M2ErrorCode::FormatInvalid);
             }
-        } else {
-            ordered.insert(index, (bytes, verified));
+            let mut plaintext = Zeroizing::new(vec![0_u8; ciphertext_length]);
+            read_hashed(
+                &mut reader,
+                plaintext.as_mut_slice(),
+                &mut identity_hasher,
+                &mut raw_hasher,
+                cancel,
+            )?;
+            let mut tag = Zeroizing::new([0_u8; 16]);
+            read_hashed(
+                &mut reader,
+                tag.as_mut(),
+                &mut identity_hasher,
+                &mut raw_hasher,
+                cancel,
+            )?;
+            authenticator
+                .authenticate_record(
+                    record_index,
+                    &mut plaintext,
+                    &tag,
+                    || provider_work_count.observe(),
+                    &mut *cancel,
+                )
+                .map_err(|error| map_payload(error.code()))?;
+            provider_work_count.value()?;
+            aggregate_plaintext = aggregate_plaintext
+                .checked_add(
+                    u64::try_from(plaintext.len())
+                        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+                )
+                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+            validator.push(plaintext.as_slice(), cancel)?;
+            stager
+                .as_mut()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+                .push(plaintext.as_slice(), cancel)?;
+        }
+        if aggregate_plaintext != plaintext_length {
+            return fail(M2ErrorCode::PayloadAuthenticationFailed);
+        }
+        reader.finish(cancel)?;
+        let mut payload_identity: [u8; 64] = identity_hasher.finalize().into();
+        let payload_matches = timing_safe_equal(&payload_identity, expected_payload_identity);
+        payload_identity.zeroize();
+        let mut raw_identity: [u8; 64] = raw_hasher.finalize().into();
+        let raw_matches = timing_safe_equal(&raw_identity, expected_raw_qvpl_sha3_512);
+        raw_identity.zeroize();
+        if !payload_matches || !raw_matches {
+            return fail(M2ErrorCode::FixityFailed);
+        }
+        let validation = validator.finish()?;
+        enforce_advertised_recovery_aggregate(validation.aggregate_entry_bytes)?;
+        finished_spool = Some(
+            stager
+                .take()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+                .finish(cancel)?,
+        );
+        cancelled(cancel)?;
+        Ok(AuthenticatedQvrpSpool {
+            authenticated: authenticator.info(),
+            header,
+            spool: finished_spool
+                .take()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+            validation: Zeroizing::new(validation),
+        })
+    })();
+    if result.is_err() {
+        let mut cleanup_failed = false;
+        if let Some(stager) = stager.as_mut() {
+            cleanup_failed |= stager.rollback().is_err();
+        }
+        if let Some(spool) = finished_spool.as_mut() {
+            cleanup_failed |= spool.rollback().is_err();
+        }
+        if cleanup_failed {
+            return fail(M2ErrorCode::StagingFailed);
         }
     }
-    let verified: Vec<_> = ordered.into_values().map(|(_, value)| value).collect();
-    let first = verified
+    result
+}
+
+struct SourceReconstructionInfo {
+    basis_fragment_indices: Vec<u8>,
+    charged_work_units: u64,
+}
+
+fn expected_qvfr_header(control: &super::qvic::StreamedQvfrMetadata) -> [u8; 36] {
+    let mut header = [0_u8; 36];
+    header[..4].copy_from_slice(b"QVFR");
+    header[4..6].copy_from_slice(&1_u16.to_be_bytes());
+    header[8..10].copy_from_slice(&1_u16.to_be_bytes());
+    header[10] = control.fragment_index;
+    header[11] = control.recovery_count;
+    header[12] = control.fragment_count;
+    header[13] = 8;
+    header[16..20].copy_from_slice(&super::qvfr::SYMBOL_BYTES.to_be_bytes());
+    header[20..28].copy_from_slice(&control.original_length.to_be_bytes());
+    header[28..36].copy_from_slice(&control.block_count.to_be_bytes());
+    header
+}
+
+fn local_record_length(total_length: u64, record_index: u32) -> M2Result<usize> {
+    let offset = u64::from(record_index)
+        .checked_mul(RECORD_MAXIMUM_BYTES as u64)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    let remaining = total_length
+        .checked_sub(offset)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?;
+    usize::try_from(remaining.min(RECORD_MAXIMUM_BYTES as u64))
+        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))
+}
+
+fn checked_source_scratch_preflight(
+    basis_count: usize,
+    has_extras: bool,
+    maximum_input_record_bytes: usize,
+    maximum_output_record_bytes: usize,
+) -> M2Result<u64> {
+    let basis_bytes = u64::try_from(basis_count)
+        .ok()
+        .and_then(|count| count.checked_mul(maximum_input_record_bytes as u64))
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    let block_output_bytes = u64::try_from(basis_count)
+        .ok()
+        .and_then(|count| count.checked_mul(u64::from(super::qvfr::SYMBOL_BYTES)))
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    if maximum_input_record_bytes > RECORD_MAXIMUM_BYTES
+        || maximum_output_record_bytes > RECORD_MAXIMUM_BYTES
+        || block_output_bytes > RECORD_MAXIMUM_BYTES as u64
+    {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    // The output record and the stager's still-unencrypted partial record are
+    // separately charged. A partial output record can also coexist with one
+    // authenticated extra record across a source-record boundary.
+    let total = basis_bytes
+        .checked_add(maximum_output_record_bytes as u64)
+        .and_then(|value| {
+            value.checked_add(if has_extras {
+                maximum_input_record_bytes as u64
+            } else {
+                0
+            })
+        })
+        .and_then(|value| value.checked_add(block_output_bytes))
+        .and_then(|value| value.checked_add(RECORD_MAXIMUM_BYTES as u64))
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    if total > TRACKED_LIVE_SECRET_MAXIMUM_BYTES {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    Ok(total)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reconstruct_source_qvpl_spool<S: ExploratoryTransactionalStore, C: SourceRecoveryCapsule<S>>(
+    capsules: &mut [C],
+    expected_payload_identity: &[u8; 64],
+    maximum_work_units: u64,
+    create_store: impl FnOnce() -> SpoolOperationResult<S>,
+    random_bytes: impl FnOnce(&mut [u8]) -> SpoolOperationResult<()>,
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<(EncryptedTransactionalSpool<S>, SourceReconstructionInfo)> {
+    let first = capsules
         .first()
         .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
-    let expected_context = context(first)?;
-    let actual_state_digest = fixed_hex::<64>(&expected_context.state_ref["digestValue"])?;
-    if !timing_safe_equal(&limits.expected_state_digest, &actual_state_digest) {
-        return fail(M2ErrorCode::ContextMismatch);
+    let first_fragment = first.control().fragment;
+    let recovery_count = usize::from(first_fragment.recovery_count);
+    if recovery_count == 0 || capsules.len() < recovery_count {
+        return fail(M2ErrorCode::InsufficientFragmentCoverage);
     }
-    for candidate in &verified[1..] {
-        cancelled(&mut cancel)?;
-        if context(candidate)? != expected_context {
+    if first_fragment.original_length == 0
+        || first_fragment.original_length > SOURCE_RECOVERY_QVPL_MAXIMUM_BYTES
+    {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let source_record_count = first.spool().info().record_count;
+    let maximum_input_record_bytes = local_record_length(first_fragment.total_length, 0)?;
+    let maximum_output_record_bytes = local_record_length(first_fragment.original_length, 0)?;
+    checked_source_scratch_preflight(
+        recovery_count,
+        capsules.len() > recovery_count,
+        maximum_input_record_bytes,
+        maximum_output_record_bytes,
+    )?;
+    for capsule in capsules.iter() {
+        let info = capsule.spool().info();
+        if capsule.control().fragment.recovery_count != first_fragment.recovery_count
+            || capsule.control().fragment.fragment_count != first_fragment.fragment_count
+            || capsule.control().fragment.original_length != first_fragment.original_length
+            || capsule.control().fragment.block_count != first_fragment.block_count
+            || capsule.control().fragment.total_length != first_fragment.total_length
+            || info.total_plaintext_length != first_fragment.total_length
+            || info.record_count != source_record_count
+        {
             return fail(M2ErrorCode::ContextMismatch);
         }
     }
-    if verified.len() < usize::from(expected_context.fragment_recovery_count) {
-        return fail(M2ErrorCode::InsufficientFragmentCoverage);
+    let charged_work_units = first_fragment
+        .block_count
+        .checked_mul(u64::from(super::qvfr::SYMBOL_BYTES))
+        .and_then(|value| value.checked_mul(u64::from(first_fragment.recovery_count)))
+        .and_then(|value| value.checked_mul(capsules.len() as u64))
+        .and_then(|value| value.checked_add(2 * u64::from(first_fragment.recovery_count).pow(3)))
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    if charged_work_units > maximum_work_units {
+        return fail(M2ErrorCode::ResourceLimit);
     }
-    if verified.len() < usize::from(expected_context.share_threshold) {
-        return fail(M2ErrorCode::InsufficientShareCoverage);
-    }
-    if expected_context.fragment_count != first.capsule.fragment.fragment_count
-        || expected_context.share_count < expected_context.share_threshold
+    let generator = generator_matrix(recovery_count, usize::from(first_fragment.fragment_count))?;
+    let selected: Vec<Vec<u8>> = (0..recovery_count)
+        .map(|symbol| {
+            capsules[..recovery_count]
+                .iter()
+                .map(|capsule| {
+                    generator[symbol][usize::from(capsule.control().fragment.fragment_index)]
+                })
+                .collect()
+        })
+        .collect();
+    let decoding = invert_matrix(&selected, 0x1d)?;
+    let extra_coefficients: Vec<Vec<u8>> = capsules[recovery_count..]
+        .iter()
+        .map(|extra| {
+            (0..recovery_count)
+                .map(|basis_index| {
+                    let mut coefficient = 0_u8;
+                    for symbol in 0..recovery_count {
+                        coefficient ^= gf_mul(
+                            decoding[basis_index][symbol],
+                            generator[symbol][usize::from(extra.control().fragment.fragment_index)],
+                            0x1d,
+                        );
+                    }
+                    coefficient
+                })
+                .collect()
+        })
+        .collect();
+    let source_bindings: Vec<[u8; 64]> = capsules
+        .iter()
+        .map(|capsule| *capsule.source_binding())
+        .collect();
+    let expected_headers: Vec<[u8; 36]> = capsules
+        .iter()
+        .map(|capsule| expected_qvfr_header(&capsule.control().fragment))
+        .collect();
+    let mut stager = Some(begin_exploratory_encrypted_transactional_spool(
+        SpoolCreateRequest {
+            maximum_total_plaintext_bytes: SOURCE_RECOVERY_QVPL_MAXIMUM_BYTES,
+            source_binding_sha3_512: expected_payload_identity,
+            spool_purpose: SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication,
+            total_plaintext_length: first_fragment.original_length,
+        },
+        create_store,
+        random_bytes,
+        cancel,
+    )?);
+    let result = (|| {
+        let mut readers = Vec::with_capacity(capsules.len());
+        for (capsule, source_binding) in capsules.iter_mut().zip(&source_bindings) {
+            let spool_purpose = capsule.spool_purpose();
+            readers.push(capsule.spool_mut().authenticated_reader(
+                source_binding,
+                spool_purpose,
+                cancel,
+            )?);
+        }
+        let mut output_offset = 0_u64;
+        let mut output_record_index = 0_u32;
+        let mut output_record = Some(Zeroizing::new(vec![
+            0_u8;
+            local_record_length(
+                first_fragment.original_length,
+                output_record_index,
+            )?
+        ]));
+        let mut output_record_offset = 0_usize;
+        let mut block_output = Zeroizing::new(vec![
+            0_u8;
+            recovery_count
+                .checked_mul(super::qvfr::SYMBOL_BYTES as usize)
+                .ok_or_else(|| M2Error::new(
+                    M2ErrorCode::ResourceLimit
+                ))?
+        ]);
+        let mut tail_mismatch = 0_u8;
+        let mut extra_mismatch = 0_u8;
+        for source_record_index in 0..source_record_count {
+            cancelled(cancel)?;
+            let input_offset = u64::from(source_record_index)
+                .checked_mul(RECORD_MAXIMUM_BYTES as u64)
+                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+            let input_length =
+                local_record_length(first_fragment.total_length, source_record_index)?;
+            let mut basis_records = Vec::with_capacity(recovery_count);
+            for (position, reader) in readers[..recovery_count].iter_mut().enumerate() {
+                let bytes = reader.read_next_record(cancel)?;
+                if bytes.len() != input_length {
+                    return fail(M2ErrorCode::StagingFailed);
+                }
+                if source_record_index == 0
+                    && !timing_safe_equal(
+                        bytes
+                            .get(..super::qvfr::HEADER_BYTES)
+                            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+                        &expected_headers[position],
+                    )
+                {
+                    return fail(M2ErrorCode::StagingFailed);
+                }
+                basis_records.push(bytes);
+            }
+            let body_start = input_offset.max(super::qvfr::HEADER_BYTES as u64);
+            let body_end = input_offset
+                .checked_add(input_length as u64)
+                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+            let local_body_start = usize::try_from(
+                body_start
+                    .checked_sub(input_offset)
+                    .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?,
+            )
+            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+            let body_length = usize::try_from(
+                body_end
+                    .checked_sub(body_start)
+                    .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?,
+            )
+            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+            let body_offset_start = body_start
+                .checked_sub(super::qvfr::HEADER_BYTES as u64)
+                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+            for index in 0..body_length {
+                cancelled(cancel)?;
+                let body_offset = body_offset_start
+                    .checked_add(index as u64)
+                    .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                let within_block =
+                    usize::try_from(body_offset % u64::from(super::qvfr::SYMBOL_BYTES))
+                        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                for symbol in 0..recovery_count {
+                    let mut value = 0_u8;
+                    for (basis_index, basis) in basis_records.iter().enumerate() {
+                        value ^= gf_mul(
+                            basis[local_body_start + index],
+                            decoding[basis_index][symbol],
+                            0x1d,
+                        );
+                    }
+                    block_output[symbol * super::qvfr::SYMBOL_BYTES as usize + within_block] =
+                        value;
+                }
+                if within_block + 1 == super::qvfr::SYMBOL_BYTES as usize {
+                    let block_index = body_offset / u64::from(super::qvfr::SYMBOL_BYTES);
+                    let block_start = block_index
+                        .checked_mul(block_output.len() as u64)
+                        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                    let remaining = first_fragment
+                        .original_length
+                        .checked_sub(block_start)
+                        .ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
+                    let valid_length = usize::try_from(remaining.min(block_output.len() as u64))
+                        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                    for byte in &block_output[valid_length..] {
+                        tail_mismatch |= *byte;
+                    }
+                    let mut copied = 0_usize;
+                    while copied < valid_length {
+                        let record = output_record
+                            .as_mut()
+                            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?;
+                        let count = (valid_length - copied).min(
+                            record
+                                .len()
+                                .checked_sub(output_record_offset)
+                                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+                        );
+                        record[output_record_offset..output_record_offset + count]
+                            .copy_from_slice(&block_output[copied..copied + count]);
+                        copied += count;
+                        output_record_offset += count;
+                        output_offset = output_offset
+                            .checked_add(count as u64)
+                            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                        if output_record_offset == record.len() {
+                            stager
+                                .as_mut()
+                                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+                                .push(record.as_slice(), cancel)?;
+                            record.zeroize();
+                            output_record = None;
+                            output_record_offset = 0;
+                            if output_offset < first_fragment.original_length {
+                                output_record_index = output_record_index
+                                    .checked_add(1)
+                                    .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                                output_record = Some(Zeroizing::new(vec![
+                                    0_u8;
+                                    local_record_length(
+                                        first_fragment.original_length,
+                                        output_record_index,
+                                    )?
+                                ]));
+                            }
+                        }
+                    }
+                    block_output.zeroize();
+                }
+            }
+            for (extra_offset, coefficients) in extra_coefficients.iter().enumerate() {
+                let reader_index = recovery_count + extra_offset;
+                let extra_record = readers[reader_index].read_next_record(cancel)?;
+                if extra_record.len() != input_length {
+                    return fail(M2ErrorCode::StagingFailed);
+                }
+                if source_record_index == 0
+                    && !timing_safe_equal(
+                        extra_record
+                            .get(..super::qvfr::HEADER_BYTES)
+                            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+                        &expected_headers[reader_index],
+                    )
+                {
+                    return fail(M2ErrorCode::StagingFailed);
+                }
+                for index in 0..body_length {
+                    cancelled(cancel)?;
+                    let mut expected = 0_u8;
+                    for (basis_index, basis) in basis_records.iter().enumerate() {
+                        expected ^= gf_mul(
+                            basis[local_body_start + index],
+                            coefficients[basis_index],
+                            0x1d,
+                        );
+                    }
+                    extra_mismatch |= expected ^ extra_record[local_body_start + index];
+                }
+            }
+        }
+        if output_offset != first_fragment.original_length
+            || output_record.is_some()
+            || output_record_offset != 0
+        {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        for reader in readers {
+            reader.finish(cancel)?;
+        }
+        if tail_mismatch != 0 || extra_mismatch != 0 {
+            return fail(M2ErrorCode::FixityFailed);
+        }
+        let spool = stager
+            .take()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+            .finish(cancel)?;
+        Ok((
+            spool,
+            SourceReconstructionInfo {
+                basis_fragment_indices: capsules[..recovery_count]
+                    .iter()
+                    .map(|capsule| capsule.control().fragment.fragment_index)
+                    .collect(),
+                charged_work_units,
+            },
+        ))
+    })();
+    if result.is_err()
+        && stager
+            .as_mut()
+            .is_some_and(|stager| stager.rollback().is_err())
     {
-        return fail(M2ErrorCode::ContextMismatch);
+        return fail(M2ErrorCode::StagingFailed);
     }
-    if !authorize_secret_work() {
-        return fail(M2ErrorCode::PolicyIneligible);
+    result
+}
+
+fn accumulate_qvcs_counters(
+    total: &mut QvcsOpenCounters,
+    current: QvcsOpenCounters,
+) -> M2Result<()> {
+    macro_rules! add {
+        ($field:ident) => {
+            total.$field = total
+                .$field
+                .checked_add(current.$field)
+                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        };
     }
-    let fragments: Vec<_> = verified.iter().map(|item| item.capsule.fragment).collect();
-    let (qvpl, rs_charged_work_units, basis_fragment_indices) =
-        reconstruct_qvpl(&fragments, limits.maximum_rs_work_units, &mut cancel)?;
-    counters.rs_charged_work_units = rs_charged_work_units;
-    let payload =
-        read_payload_frame(qvpl.as_slice(), &mut cancel).map_err(|error| map_qenc(error.code()))?;
-    let expected_payload_digest = fixed_hex::<64>(&expected_context.payload_ref["digestValue"])?;
-    if !timing_safe_equal(&payload.identity.digest, &expected_payload_digest)
-        || !timing_safe_equal(&payload.header.archive_id, &expected_context.archive_id)
-        || payload.header.value["representationRootRef"]
-            != expected_context.representation_manifest_ref
-    {
-        return fail(M2ErrorCode::FixityFailed);
+    add!(carrier_decapsulation_calls);
+    add!(gcm_decrypt_calls);
+    add!(kmac256_calls);
+    add!(pairwise_decapsulation_calls);
+    add!(pairwise_encapsulation_calls);
+    add!(preflight_calls);
+    add!(seed_expand_calls);
+    add!(sha3_256_calls);
+    Ok(())
+}
+
+fn coarsen_sealed_result<T>(result: M2Result<T>, sealed_origin: bool) -> M2Result<T> {
+    result.map_err(|error| {
+        if !sealed_origin
+            || matches!(
+                error.code(),
+                M2ErrorCode::Cancelled
+                    | M2ErrorCode::PolicyIneligible
+                    | M2ErrorCode::ResourceLimit
+                    | M2ErrorCode::Unanchored
+            )
+        {
+            error
+        } else {
+            M2Error::new(M2ErrorCode::LockedOrCorrupt)
+        }
+    })
+}
+
+fn add_spool_counters(total: &mut SpoolCounters, current: SpoolCounters) -> M2Result<()> {
+    total.decrypt_calls = total
+        .decrypt_calls
+        .checked_add(current.decrypt_calls)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    total.encrypt_calls = total
+        .encrypt_calls
+        .checked_add(current.encrypt_calls)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    total.maximum_plaintext_record_bytes = total
+        .maximum_plaintext_record_bytes
+        .max(current.maximum_plaintext_record_bytes);
+    Ok(())
+}
+
+trait SourceRecoveryCapsule<S: ExploratoryTransactionalStore>: Sized {
+    fn carrier(&self) -> super::QvicCarrier;
+    fn control(&self) -> &super::qvic::AdmittedQvicControl;
+    fn equivalent(&self, other: &Self) -> bool;
+    fn rollback_spool(&mut self) -> M2Result<()>;
+    fn source_binding(&self) -> &[u8; 64];
+    fn spool(&self) -> &EncryptedTransactionalSpool<S>;
+    fn spool_mut(&mut self) -> &mut EncryptedTransactionalSpool<S>;
+    fn spool_purpose(&self) -> SpoolPurpose;
+}
+
+impl<S: ExploratoryTransactionalStore> SourceRecoveryCapsule<S> for SourceBackedQvcsCapsule<S> {
+    fn carrier(&self) -> super::QvicCarrier {
+        super::QvicCarrier::Sealed(self.binding)
     }
-    let shares: Vec<_> = verified.iter().map(|item| item.capsule.share).collect();
-    let (secret, basis_share_coordinates) =
-        reconstruct_secret(&shares, expected_context.share_threshold, &mut cancel)?;
-    let envelope_bytes = raw_record(first, &expected_context.envelope_ref)?;
-    let representation_bytes = raw_record(first, &expected_context.representation_manifest_ref)?;
-    let envelope = verified_record(first, &expected_context.envelope_ref)?;
+
+    fn control(&self) -> &super::qvic::AdmittedQvicControl {
+        &self.control
+    }
+
+    fn equivalent(&self, other: &Self) -> bool {
+        self.binding == other.binding && self.control.byte_equivalent(&other.control)
+    }
+
+    fn rollback_spool(&mut self) -> M2Result<()> {
+        self.spool.rollback()
+    }
+
+    fn source_binding(&self) -> &[u8; 64] {
+        &self.source_binding_sha3_512
+    }
+
+    fn spool(&self) -> &EncryptedTransactionalSpool<S> {
+        &self.spool
+    }
+
+    fn spool_mut(&mut self) -> &mut EncryptedTransactionalSpool<S> {
+        &mut self.spool
+    }
+
+    fn spool_purpose(&self) -> SpoolPurpose {
+        SpoolPurpose::AuthenticatedQvfrFromQvcsPass2
+    }
+}
+
+impl<S: ExploratoryTransactionalStore> SourceRecoveryCapsule<S> for SourceBackedQvctCapsule<S> {
+    fn carrier(&self) -> super::QvicCarrier {
+        super::QvicCarrier::Transparent
+    }
+
+    fn control(&self) -> &super::qvic::AdmittedQvicControl {
+        &self.control
+    }
+
+    fn equivalent(&self, other: &Self) -> bool {
+        timing_safe_equal(self.source_binding(), other.source_binding())
+            && self.control.byte_equivalent(&other.control)
+    }
+
+    fn rollback_spool(&mut self) -> M2Result<()> {
+        self.spool.rollback()
+    }
+
+    fn source_binding(&self) -> &[u8; 64] {
+        &self.source_binding_sha3_512
+    }
+
+    fn spool(&self) -> &EncryptedTransactionalSpool<S> {
+        &self.spool
+    }
+
+    fn spool_mut(&mut self) -> &mut EncryptedTransactionalSpool<S> {
+        &mut self.spool
+    }
+
+    fn spool_purpose(&self) -> SpoolPurpose {
+        SpoolPurpose::AuthenticatedQvfrFromQvctSource
+    }
+}
+
+fn rollback_source_capsules<S: ExploratoryTransactionalStore, C: SourceRecoveryCapsule<S>>(
+    capsules: &mut [C],
+) -> M2Result<()> {
+    let mut failed = false;
+    for capsule in capsules {
+        failed |= capsule.rollback_spool().is_err();
+    }
+    if failed {
+        fail(M2ErrorCode::StagingFailed)
+    } else {
+        Ok(())
+    }
+}
+
+fn streamed_context<S: ExploratoryTransactionalStore, C: SourceRecoveryCapsule<S>>(
+    capsule: &C,
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<RecoveryContext> {
+    let total_length = capsule.control().fragment.total_length;
+    capsule.control().with_reverified(
+        capsule.carrier(),
+        |verified| {
+            let mut value = context(verified)?;
+            value.qvfr_total_length = total_length;
+            Ok(value)
+        },
+        cancel,
+    )
+}
+
+fn normalize_source_capsules<S: ExploratoryTransactionalStore, C: SourceRecoveryCapsule<S>>(
+    capsules: &mut Vec<C>,
+) -> M2Result<()> {
+    capsules.sort_by_key(|capsule| capsule.control().fragment.fragment_index);
+    let mut index = 1_usize;
+    while index < capsules.len() {
+        if capsules[index - 1].control().fragment.fragment_index
+            != capsules[index].control().fragment.fragment_index
+        {
+            index += 1;
+            continue;
+        }
+        if !capsules[index - 1].equivalent(&capsules[index]) {
+            return fail(M2ErrorCode::ContextMismatch);
+        }
+        let mut duplicate = capsules.remove(index);
+        duplicate.rollback_spool()?;
+    }
+    Ok(())
+}
+
+fn threshold_slot_id<'a>(
+    verified: &'a VerifiedQvicResult<'_>,
+    recovery_route_ref: &Value,
+) -> M2Result<&'a str> {
+    let envelope_ref = root(verified, "envelope")?;
+    let envelope = verified_record(verified, envelope_ref)?;
     let matching: Vec<_> = envelope["manifest"]["slots"]
         .as_array()
         .ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?
         .iter()
         .filter(|slot| {
             slot["slotKind"] == "threshold-recovery"
-                && slot["recoveryRouteRef"] == expected_context.recovery_route_ref
+                && slot["recoveryRouteRef"] == *recovery_route_ref
         })
         .collect();
     if matching.len() != 1 {
         return fail(M2ErrorCode::ContextMismatch);
     }
-    let slot_id = matching[0]["slotId"]
+    matching[0]["slotId"]
         .as_str()
-        .ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))?;
-    let envelope_digest = fixed_hex::<64>(&expected_context.envelope_ref["digestValue"])?;
-    let candidates = [SlotCandidate {
-        slot_id,
-        slot_secret: &secret,
-    }];
-    let authenticated_result = recover_authenticated_dek_observed(
-        envelope_bytes,
-        ExpectedQencIdentities {
-            envelope: envelope_digest,
-            payload: expected_payload_digest,
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recover_opened_source_capsules_to_transactional_publication<
+    S: ExploratoryTransactionalStore,
+    P: ExploratoryQvrpStagedPublication,
+    C: SourceRecoveryCapsule<S>,
+>(
+    mut capsules: Vec<C>,
+    observed_disclosure_profile_id: &str,
+    recovery_intent: &RecoveryIntent,
+    limits: Stage11Limits,
+    authorize_recovery_secret_work: impl FnOnce() -> bool,
+    authorize_plaintext_release: impl FnOnce(&PayloadHeader) -> bool,
+    create_store: &mut impl FnMut(SpoolPurpose, usize) -> SpoolOperationResult<S>,
+    random_bytes: &mut impl FnMut(SpoolPurpose, usize, &mut [u8]) -> SpoolOperationResult<()>,
+    publication: &mut P,
+    authorize_publication: impl FnOnce(QvrpPublicationAuthorization) -> bool,
+    counters: &mut RecoveryPublicationCounters,
+    cancel: &RefCell<impl FnMut() -> bool>,
+) -> M2Result<PublicationInfo> {
+    let provider_work_count = CheckedProviderCounter::default();
+    let mut qvpl_spool: Option<EncryptedTransactionalSpool<S>> = None;
+    let mut qvrp_spool: Option<EncryptedTransactionalSpool<S>> = None;
+    let mut publication_authorization = Some(authorize_publication);
+    let result = (|| {
+        let mut stage10_contexts = Vec::with_capacity(capsules.len());
+        for capsule in &capsules {
+            stage10_contexts.push(streamed_context(capsule, &mut || (cancel.borrow_mut())())?);
+        }
+        admit_stage10(
+            &stage10_contexts,
+            observed_disclosure_profile_id,
+            recovery_intent,
+            &mut counters.stage10,
+            &mut || (cancel.borrow_mut())(),
+        )?;
+        drop(stage10_contexts);
+
+        normalize_source_capsules(&mut capsules)?;
+        let expected_context = streamed_context(
+            capsules
+                .first()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?,
+            &mut || (cancel.borrow_mut())(),
+        )?;
+        for capsule in &capsules[1..] {
+            cancelled(&mut || (cancel.borrow_mut())())?;
+            if streamed_context(capsule, &mut || (cancel.borrow_mut())())? != expected_context {
+                return fail(M2ErrorCode::ContextMismatch);
+            }
+        }
+        if expected_context.fragment_count != capsules[0].control().fragment.fragment_count
+            || expected_context.share_count < expected_context.share_threshold
+        {
+            return fail(M2ErrorCode::ContextMismatch);
+        }
+        if capsules.len() < usize::from(expected_context.fragment_recovery_count) {
+            return fail(M2ErrorCode::InsufficientFragmentCoverage);
+        }
+        if capsules.len() < usize::from(expected_context.share_threshold) {
+            return fail(M2ErrorCode::InsufficientShareCoverage);
+        }
+        if !authorize_recovery_secret_work() {
+            return fail(M2ErrorCode::PolicyIneligible);
+        }
+        let expected_payload_identity =
+            fixed_hex::<64>(&expected_context.payload_ref["digestValue"])?;
+        let (spool, reconstruction) = reconstruct_source_qvpl_spool(
+            &mut capsules,
+            &expected_payload_identity,
+            limits.maximum_rs_work_units,
+            || {
+                create_store(
+                    SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication,
+                    0,
+                )
+            },
+            |bytes| {
+                random_bytes(
+                    SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication,
+                    0,
+                    bytes,
+                )
+            },
+            &mut || (cancel.borrow_mut())(),
+        )?;
+        qvpl_spool = Some(spool);
+        counters.stage11.rs_charged_work_units = reconstruction.charged_work_units;
+        for capsule in &capsules {
+            add_spool_counters(&mut counters.source_qvfr_spool, capsule.spool().counters())?;
+        }
+        if let Err(error) = rollback_source_capsules(&mut capsules) {
+            if qvpl_spool
+                .as_mut()
+                .is_some_and(|spool| spool.rollback().is_err())
+            {
+                qvpl_spool = None;
+                return fail(M2ErrorCode::StagingFailed);
+            }
+            qvpl_spool = None;
+            return Err(error);
+        }
+        let mut qvpl_control = verify_qvpl_spool_control(
+            qvpl_spool
+                .as_mut()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+            &expected_payload_identity,
+            &mut || (cancel.borrow_mut())(),
+        )?;
+        if !timing_safe_equal(
+            &qvpl_control.header.archive_id,
+            &expected_context.archive_id,
+        ) || qvpl_control.header.value["representationRootRef"]
+            != expected_context.representation_manifest_ref
+        {
+            return fail(M2ErrorCode::FixityFailed);
+        }
+        let raw_qvpl_sha3_512 = *qvpl_control.raw_sha3_512;
+        qvpl_control.header.canonical_bytes.zeroize();
+        drop(qvpl_control);
+
+        let shares: Vec<_> = capsules
+            .iter()
+            .map(|capsule| super::read_qvsh(capsule.control().share_bytes.as_slice()))
+            .collect::<M2Result<Vec<_>>>()?;
+        let (secret, basis_share_coordinates) =
+            reconstruct_secret(&shares, expected_context.share_threshold, &mut || {
+                (cancel.borrow_mut())()
+            })?;
+        let first_carrier = capsules[0].carrier();
+        let authenticated_dek = capsules[0].control().with_reverified(
+            first_carrier,
+            |verified| {
+                let envelope_ref = root(verified, "envelope")?;
+                let envelope_bytes = raw_record(verified, envelope_ref)?;
+                let slot_id = threshold_slot_id(verified, &expected_context.recovery_route_ref)?;
+                let envelope_digest = fixed_hex::<64>(&envelope_ref["digestValue"])?;
+                recover_authenticated_dek_observed(
+                    envelope_bytes,
+                    ExpectedQencIdentities {
+                        envelope: envelope_digest,
+                        payload: expected_payload_identity,
+                    },
+                    &[SlotCandidate {
+                        slot_id,
+                        slot_secret: &secret,
+                    }],
+                    || true,
+                    || provider_work_count.observe(),
+                    || (cancel.borrow_mut())(),
+                )
+                .map_err(|error| map_slot(error.code()))
+            },
+            || (cancel.borrow_mut())(),
+        )?;
+        provider_work_count.value()?;
+        let authenticated = authenticate_qvpl_to_qvrp_spool(
+            qvpl_spool
+                .as_mut()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+            &expected_payload_identity,
+            &raw_qvpl_sha3_512,
+            &authenticated_dek,
+            || create_store(SpoolPurpose::ValidatedQvrpBeforeStage12Release, 0),
+            |bytes| random_bytes(SpoolPurpose::ValidatedQvrpBeforeStage12Release, 0, bytes),
+            &provider_work_count,
+            &mut || (cancel.borrow_mut())(),
+        )?;
+        let AuthenticatedQvrpSpool {
+            authenticated,
+            header,
+            spool,
+            validation,
+        } = authenticated;
+        if !timing_safe_equal(&authenticated.payload_identity, &expected_payload_identity)
+            || validation.manifest_digest
+                != fixed_hex::<64>(&expected_context.representation_manifest_ref["digestValue"])?
+        {
+            return fail(M2ErrorCode::FixityFailed);
+        }
+        capsules[0].control().with_reverified(
+            first_carrier,
+            |verified| {
+                let representation_bytes =
+                    raw_record(verified, &expected_context.representation_manifest_ref)?;
+                if !timing_safe_equal(representation_bytes, &validation.manifest_bytes) {
+                    return fail(M2ErrorCode::FixityFailed);
+                }
+                Ok(())
+            },
+            || (cancel.borrow_mut())(),
+        )?;
+        qvrp_spool = Some(spool);
+        counters.reconstructed_qvpl_spool = qvpl_spool
+            .as_ref()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+            .counters();
+        if qvpl_spool
+            .as_mut()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+            .rollback()
+            .is_err()
+        {
+            qvpl_spool = None;
+            if qvrp_spool
+                .as_mut()
+                .is_some_and(|spool| spool.rollback().is_err())
+            {
+                qvrp_spool = None;
+            }
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        qvpl_spool = None;
+        cancelled(&mut || (cancel.borrow_mut())())?;
+        if !authorize_plaintext_release(&header) {
+            return fail(M2ErrorCode::PolicyIneligible);
+        }
+        cancelled(&mut || (cancel.borrow_mut())())?;
+        let publication_result = qvrp_spool
+            .as_mut()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+            .publish_validated_qvrp(
+                &raw_qvpl_sha3_512,
+                &validation.manifest_bytes,
+                &validation.manifest_digest,
+                publication,
+                publication_authorization
+                    .take()
+                    .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+                &mut || (cancel.borrow_mut())(),
+            );
+        counters.stage12_spool = qvrp_spool
+            .as_ref()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+            .counters();
+        let publication_info = publication_result?;
+        qvrp_spool = None;
+        counters.stage11.provider_work_count = provider_work_count.value()?;
+        counters.stage11.plaintext_callback_count = 0;
+        let _ = reconstruction.basis_fragment_indices;
+        let _ = basis_share_coordinates;
+        Ok(publication_info)
+    })();
+    counters.stage11.provider_work_count = provider_work_count.reported_value();
+    if result.is_err() {
+        let mut cleanup_failed = rollback_source_capsules(&mut capsules).is_err();
+        if let Some(spool) = qvpl_spool.as_mut() {
+            cleanup_failed |= spool.rollback().is_err();
+        }
+        if let Some(spool) = qvrp_spool.as_mut() {
+            cleanup_failed |= spool.rollback().is_err();
+        }
+        if cleanup_failed {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn recover_qvct_sources_to_transactional_publication<
+    S: ExploratoryTransactionalStore,
+    P: ExploratoryQvrpStagedPublication,
+>(
+    sources: &mut [&mut dyn ExploratoryImmutableByteSource],
+    maximum_authenticated_qvfr_bytes: u64,
+    recovery_intent: &RecoveryIntent,
+    limits: Stage11Limits,
+    authorize_recovery_secret_work: impl FnOnce() -> bool,
+    authorize_plaintext_release: impl FnOnce(&PayloadHeader) -> bool,
+    mut create_store: impl FnMut(SpoolPurpose, usize) -> SpoolOperationResult<S>,
+    mut random_bytes: impl FnMut(SpoolPurpose, usize, &mut [u8]) -> SpoolOperationResult<()>,
+    publication: &mut P,
+    authorize_publication: impl FnOnce(QvrpPublicationAuthorization) -> bool,
+    counters: &mut RecoveryPublicationCounters,
+    cancel: impl FnMut() -> bool,
+) -> M2Result<PublicationInfo> {
+    *counters = RecoveryPublicationCounters::default();
+    if sources.is_empty() {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    if sources.len() > 255 {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    if maximum_authenticated_qvfr_bytes == 0
+        || maximum_authenticated_qvfr_bytes > super::qvfr::WIRE_MAXIMUM_BYTES
+        || maximum_authenticated_qvfr_bytes > usize::MAX as u64
+    {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let cancel = RefCell::new(cancel);
+    for source in sources.iter_mut() {
+        cancelled(&mut || (cancel.borrow_mut())())?;
+        if source.total_byte_length() > super::qvct::LOCAL_MAXIMUM_BYTES as u64 {
+            return fail(M2ErrorCode::ResourceLimit);
+        }
+        super::qvct::read_qvct_source(*source, &mut || (cancel.borrow_mut())())?;
+    }
+    let preflight = run_recovery_preflight(
+        RecoveryPreflightProfile::Qvct,
+        |length| -> SpoolOperationResult<Vec<u8>> {
+            let mut bytes = vec![0_u8; length];
+            random_bytes(
+                SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication,
+                usize::MAX,
+                &mut bytes,
+            )?;
+            Ok(bytes)
         },
-        &candidates,
-        || true,
-        || provider_work_count.set(provider_work_count.get() + 1),
-        &mut cancel,
-    );
-    counters.provider_work_count = provider_work_count.get();
-    let authenticated = authenticated_result.map_err(|error| map_slot(error.code()))?;
-    let extra_fragments = verified.len() - usize::from(expected_context.fragment_recovery_count);
-    let extra_shares = verified.len() - usize::from(expected_context.share_threshold);
-    let info = Stage11Info {
-        basis_fragment_indices,
-        basis_share_coordinates,
-        extra_fragments,
-        extra_shares,
-        provider_work_count: 8,
-        rs_charged_work_units,
-        stage11_complete: true,
-    };
-    let result = with_authenticated_payload_observed(
-        &authenticated,
-        qvpl.as_slice(),
-        |plaintext, _| {
-            read_qvrp(plaintext).is_ok_and(|qvrp| {
-                timing_safe_equal(qvrp.manifest_bytes, representation_bytes)
-                    && timing_safe_equal(
-                        &qvrp.manifest_digest,
-                        &fixed_hex::<64>(
-                            &expected_context.representation_manifest_ref["digestValue"],
-                        )
-                        .unwrap_or([0_u8; 64]),
-                    )
-            })
-        },
+        || (cancel.borrow_mut())(),
+    )?;
+    counters.provider_preflight = preflight.counters;
+    let _ = preflight.trace.len();
+    drop(preflight);
+
+    let mut capsules = Vec::with_capacity(sources.len());
+    let open_result = (|| {
+        for (index, source) in sources.iter_mut().enumerate() {
+            capsules.push(open_qvct_source_to_authenticated_qvfr_spool(
+                *source,
+                maximum_authenticated_qvfr_bytes,
+                || create_store(SpoolPurpose::AuthenticatedQvfrFromQvctSource, index),
+                |bytes| random_bytes(SpoolPurpose::AuthenticatedQvfrFromQvctSource, index, bytes),
+                || (cancel.borrow_mut())(),
+            )?);
+        }
+        Ok(())
+    })();
+    if open_result.is_err() && rollback_source_capsules(&mut capsules).is_err() {
+        return fail(M2ErrorCode::StagingFailed);
+    }
+    open_result?;
+    recover_opened_source_capsules_to_transactional_publication(
+        capsules,
+        TRANSPARENT_DISCLOSURE_PROFILE_ID,
+        recovery_intent,
+        limits,
+        authorize_recovery_secret_work,
         authorize_plaintext_release,
-        |plaintext, authenticated_info| {
-            plaintext_callback_count.set(plaintext_callback_count.get() + 1);
-            consume(plaintext, authenticated_info, info)
-        },
-        || provider_work_count.set(provider_work_count.get() + 1),
-        &mut cancel,
+        &mut create_store,
+        &mut random_bytes,
+        publication,
+        authorize_publication,
+        counters,
+        &cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn recover_qvcs_sources_to_transactional_publication<
+    S: ExploratoryTransactionalStore,
+    P: ExploratoryQvrpStagedPublication,
+>(
+    sources: &mut [&mut dyn ExploratoryImmutableByteSource],
+    qvcs_candidates: &[QvcsCandidate<'_>],
+    maximum_authenticated_qvfr_bytes: u64,
+    recovery_intent: &RecoveryIntent,
+    limits: Stage11Limits,
+    mut authorize_carrier_secret_work: impl FnMut(usize) -> bool,
+    authorize_recovery_secret_work: impl FnOnce() -> bool,
+    authorize_plaintext_release: impl FnOnce(&PayloadHeader) -> bool,
+    mut create_store: impl FnMut(SpoolPurpose, usize) -> SpoolOperationResult<S>,
+    mut random_bytes: impl FnMut(SpoolPurpose, usize, &mut [u8]) -> SpoolOperationResult<()>,
+    publication: &mut P,
+    authorize_publication: impl FnOnce(QvrpPublicationAuthorization) -> bool,
+    counters: &mut RecoveryPublicationCounters,
+    cancel: impl FnMut() -> bool,
+) -> M2Result<PublicationInfo> {
+    *counters = RecoveryPublicationCounters::default();
+    if sources.is_empty() {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    if sources.len() > 255 {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let cancel = RefCell::new(cancel);
+    let mut capsules: Vec<SourceBackedQvcsCapsule<S>> = Vec::with_capacity(sources.len());
+    let preparation_result = (|| -> M2Result<()> {
+        let mut structures = Vec::with_capacity(sources.len());
+        for source in sources.iter_mut() {
+            cancelled(&mut || (cancel.borrow_mut())())?;
+            if source.total_byte_length() > super::qvcs::LOCAL_MAXIMUM_BYTES as u64 {
+                return fail(M2ErrorCode::ResourceLimit);
+            }
+            structures.push(read_qvcs_source_structure_internal(*source, &mut || {
+                (cancel.borrow_mut())()
+            })?);
+        }
+        for (index, structure) in structures.iter().enumerate() {
+            cancelled(&mut || (cancel.borrow_mut())())?;
+            let _ = structure.result()?;
+            if !authorize_carrier_secret_work(index) {
+                return fail(M2ErrorCode::PolicyIneligible);
+            }
+        }
+        if maximum_authenticated_qvfr_bytes == 0
+            || maximum_authenticated_qvfr_bytes > super::qvfr::WIRE_MAXIMUM_BYTES
+            || maximum_authenticated_qvfr_bytes > usize::MAX as u64
+        {
+            return fail(M2ErrorCode::ResourceLimit);
+        }
+        let preflight = run_recovery_preflight(
+            RecoveryPreflightProfile::Qvcs,
+            |length| -> SpoolOperationResult<Vec<u8>> {
+                let mut bytes = vec![0_u8; length];
+                random_bytes(
+                    SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication,
+                    usize::MAX,
+                    &mut bytes,
+                )?;
+                Ok(bytes)
+            },
+            || (cancel.borrow_mut())(),
+        )?;
+        let dummy = preflight
+            .dummy_continuation
+            .as_ref()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ProviderFailure))?;
+        let mut normalization_counters = QvcsOpenCounters::default();
+        let normalized = normalize_qvcs_candidates_after_preflight(
+            qvcs_candidates,
+            dummy.public_key(),
+            dummy.private_key(),
+            dummy.ciphertext(),
+            dummy.shared_secret(),
+            &mut normalization_counters,
+        );
+        counters.provider_preflight = preflight.counters;
+        let _ = preflight.trace.len();
+        accumulate_qvcs_counters(&mut counters.qvcs_open, normalization_counters)?;
+        drop(preflight);
+        let normalized = normalized?;
+
+        let mut prepared = Vec::with_capacity(structures.len());
+        for structure in &structures {
+            let mut current = QvcsOpenCounters::default();
+            let prepared_result = prepare_authorized_qvcs_source_open(
+                structure,
+                &normalized,
+                &mut current,
+                &mut || (cancel.borrow_mut())(),
+            );
+            accumulate_qvcs_counters(&mut counters.qvcs_open, current)?;
+            prepared.push(prepared_result?);
+        }
+        for (index, ((source, structure), prepared)) in sources
+            .iter_mut()
+            .zip(&structures)
+            .zip(prepared)
+            .enumerate()
+        {
+            let mut current = QvcsOpenCounters::default();
+            let capsule = complete_authorized_qvcs_source_open(
+                *source,
+                structure,
+                prepared,
+                maximum_authenticated_qvfr_bytes,
+                || create_store(SpoolPurpose::AuthenticatedQvfrFromQvcsPass2, index),
+                |bytes| random_bytes(SpoolPurpose::AuthenticatedQvfrFromQvcsPass2, index, bytes),
+                &mut current,
+                &mut || (cancel.borrow_mut())(),
+            );
+            accumulate_qvcs_counters(&mut counters.qvcs_open, current)?;
+            capsules.push(capsule?);
+        }
+        Ok(())
+    })();
+
+    if let Err(error) = preparation_result {
+        let result: M2Result<PublicationInfo> = if rollback_source_capsules(&mut capsules).is_err()
+        {
+            fail(M2ErrorCode::StagingFailed)
+        } else {
+            Err(error)
+        };
+        return coarsen_sealed_result(result, true);
+    }
+
+    let result = recover_opened_source_capsules_to_transactional_publication(
+        capsules,
+        SEALED_DISCLOSURE_PROFILE_ID,
+        recovery_intent,
+        limits,
+        authorize_recovery_secret_work,
+        authorize_plaintext_release,
+        &mut create_store,
+        &mut random_bytes,
+        publication,
+        authorize_publication,
+        counters,
+        &cancel,
     );
-    counters.provider_work_count = provider_work_count.get();
-    counters.plaintext_callback_count = plaintext_callback_count.get();
-    result.map_err(|error| map_payload(error.code()))
+    coarsen_sealed_result(result, true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::v3::m2::STATUS;
+    use crate::v3::m2::{QvfrResult, STATUS};
 
     #[test]
     fn reconstructs_three_of_five_rs_and_shamir_without_subset_search() {

@@ -1,5 +1,7 @@
 use serde_json::Value;
+use zeroize::Zeroizing;
 
+use crate::bytes::timing_safe_equal;
 use crate::v3::format::{decode_canonical_json, JsonDecoderLimits};
 use crate::v3::merkle::{verify_proof, MerkleErrorCode, MerkleRootDescriptor};
 
@@ -87,6 +89,46 @@ pub enum QvicCarrier {
     Sealed(QvspParticipantBinding),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct StreamedQvfrMetadata {
+    pub(crate) block_count: u64,
+    pub(crate) fragment_count: u8,
+    pub(crate) fragment_digest: [u8; 64],
+    pub(crate) fragment_index: u8,
+    pub(crate) original_length: u64,
+    pub(crate) recovery_count: u8,
+    pub(crate) total_length: u64,
+}
+
+/// An admitted source-native capsule control. The type is deliberately
+/// non-`Clone`; decrypted descriptor, closure, and share framing remain in
+/// zeroizing owned storage and are never exposed by the public M2 facade.
+pub(crate) struct AdmittedQvicControl {
+    pub(crate) closure_bytes: Zeroizing<Vec<u8>>,
+    pub(crate) descriptor_bytes: Zeroizing<Vec<u8>>,
+    pub(crate) fragment: StreamedQvfrMetadata,
+    pub(crate) ordered_join_count: usize,
+    pub(crate) share_bytes: Zeroizing<[u8; 41]>,
+}
+
+impl zeroize::Zeroize for AdmittedQvicControl {
+    fn zeroize(&mut self) {
+        self.closure_bytes.zeroize();
+        self.descriptor_bytes.zeroize();
+        self.fragment = StreamedQvfrMetadata {
+            block_count: 0,
+            fragment_count: 0,
+            fragment_digest: [0_u8; 64],
+            fragment_index: 0,
+            original_length: 0,
+            recovery_count: 0,
+            total_length: 0,
+        };
+        self.ordered_join_count = 0;
+        self.share_bytes.zeroize();
+    }
+}
+
 fn lower_hex(value: &str, bytes: usize) -> bool {
     value.len() == bytes * 2
         && value
@@ -143,41 +185,12 @@ fn validate_leaf(value: &Value, capsule_index: u64) -> M2Result<()> {
     Ok(())
 }
 
-pub fn read_qvic(bytes: &[u8]) -> M2Result<QvicResult<'_>> {
-    let mut reader = Cursor::new(bytes, LOCAL_MAXIMUM_BYTES)?;
-    let magic = reader.bytes(4)?;
-    let generation = reader.u16()?;
-    let flags = reader.u16()?;
-    let descriptor_length = reader.u32()? as usize;
-    let share_length = reader.u16()?;
-    let reserved = reader.u16()?;
-    let closure_length = reader.u64()?;
-    let fragment_length = reader.u64()?;
-    let total = (HEADER_BYTES as u64)
-        .checked_add(descriptor_length as u64)
-        .and_then(|value| value.checked_add(u64::from(share_length)))
-        .and_then(|value| value.checked_add(closure_length))
-        .and_then(|value| value.checked_add(fragment_length))
-        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
-    if descriptor_length > 1_048_544
-        || HEADER_BYTES + descriptor_length > 1_048_576
-        || closure_length > 68_190_192
-        || fragment_length > 8_590_659_620
-        || total > WIRE_MAXIMUM_BYTES
-    {
-        return fail(M2ErrorCode::ResourceLimit);
-    }
-    if magic != b"QVIC"
-        || generation != 3
-        || flags != 0
-        || descriptor_length == 0
-        || share_length != 41
-        || reserved != 0
-        || total != bytes.len() as u64
-    {
-        return fail(M2ErrorCode::FormatInvalid);
-    }
-    let descriptor_bytes = reader.bytes(descriptor_length)?;
+struct ParsedQvicDescriptor {
+    merkle_proof: Vec<u8>,
+    value: Value,
+}
+
+fn parse_qvic_descriptor(descriptor_bytes: &[u8]) -> M2Result<ParsedQvicDescriptor> {
     let decoded = decode_canonical_json(
         descriptor_bytes,
         JsonDecoderLimits {
@@ -233,11 +246,54 @@ pub fn read_qvic(bytes: &[u8]) -> M2Result<QvicResult<'_>> {
     {
         return fail(M2ErrorCode::FormatInvalid);
     }
-    let proof = hex::decode(proof_hex).map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
-    let sibling_count = proof[0] as usize;
-    if sibling_count > 8 || proof.len() != 1 + (64 * sibling_count) {
+    let merkle_proof =
+        hex::decode(proof_hex).map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let sibling_count = merkle_proof[0] as usize;
+    if sibling_count > 8 || merkle_proof.len() != 1 + (64 * sibling_count) {
         return fail(M2ErrorCode::FormatInvalid);
     }
+    Ok(ParsedQvicDescriptor {
+        merkle_proof,
+        value: decoded.value,
+    })
+}
+
+pub fn read_qvic(bytes: &[u8]) -> M2Result<QvicResult<'_>> {
+    let mut reader = Cursor::new(bytes, LOCAL_MAXIMUM_BYTES)?;
+    let magic = reader.bytes(4)?;
+    let generation = reader.u16()?;
+    let flags = reader.u16()?;
+    let descriptor_length = reader.u32()? as usize;
+    let share_length = reader.u16()?;
+    let reserved = reader.u16()?;
+    let closure_length = reader.u64()?;
+    let fragment_length = reader.u64()?;
+    let total = (HEADER_BYTES as u64)
+        .checked_add(descriptor_length as u64)
+        .and_then(|value| value.checked_add(u64::from(share_length)))
+        .and_then(|value| value.checked_add(closure_length))
+        .and_then(|value| value.checked_add(fragment_length))
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    if descriptor_length > 1_048_544
+        || HEADER_BYTES + descriptor_length > 1_048_576
+        || closure_length > 68_190_192
+        || fragment_length > 8_590_659_620
+        || total > WIRE_MAXIMUM_BYTES
+    {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    if magic != b"QVIC"
+        || generation != 3
+        || flags != 0
+        || descriptor_length == 0
+        || share_length != 41
+        || reserved != 0
+        || total != bytes.len() as u64
+    {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let descriptor_bytes = reader.bytes(descriptor_length)?;
+    let descriptor = parse_qvic_descriptor(descriptor_bytes)?;
     let share_bytes = reader.bytes(41)?;
     let closure_bytes = reader.bytes(usize_length(closure_length, 68_190_192)?)?;
     let fragment_bytes = reader.bytes(usize_length(fragment_length, 8_590_659_620)?)?;
@@ -248,9 +304,9 @@ pub fn read_qvic(bytes: &[u8]) -> M2Result<QvicResult<'_>> {
     Ok(QvicResult {
         closure,
         conforming_bytes_enabled: false,
-        descriptor: decoded.value,
+        descriptor: descriptor.value,
         fragment,
-        merkle_proof: proof,
+        merkle_proof: descriptor.merkle_proof,
         operationally_enabled: false,
         ordered_joins_evaluated: false,
         production_eligible: false,
@@ -265,6 +321,136 @@ fn identity_matches(reference: &Value, object_type: &str, digest: &[u8; 64]) -> 
     reference["digestAlgorithm"] == "QV-DIGEST-SHA3-512-v1"
         && reference["objectType"] == object_type
         && reference["digestValue"].as_str() == Some(hex::encode(digest).as_str())
+}
+
+pub(crate) fn verify_streamed_qvic_control(
+    descriptor_bytes: Zeroizing<Vec<u8>>,
+    closure_bytes: Zeroizing<Vec<u8>>,
+    share_bytes: Zeroizing<[u8; 41]>,
+    fragment: StreamedQvfrMetadata,
+    carrier: QvicCarrier,
+    mut cancelled: impl FnMut() -> bool,
+) -> M2Result<AdmittedQvicControl> {
+    if cancelled() {
+        return fail(M2ErrorCode::Cancelled);
+    }
+    let body_length = fragment
+        .block_count
+        .checked_mul(u64::from(super::qvfr::SYMBOL_BYTES))
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    let expected_total = (super::qvfr::HEADER_BYTES as u64)
+        .checked_add(body_length)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    if expected_total != fragment.total_length {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let descriptor = parse_qvic_descriptor(descriptor_bytes.as_slice())?;
+    let capsule = QvicResult {
+        closure: read_qvcl(closure_bytes.as_slice())?,
+        conforming_bytes_enabled: false,
+        descriptor: descriptor.value,
+        fragment: QvfrResult {
+            block_count: fragment.block_count,
+            body: &[],
+            conforming_bytes_enabled: false,
+            fragment_count: fragment.fragment_count,
+            fragment_digest: fragment.fragment_digest,
+            fragment_index: fragment.fragment_index,
+            operationally_enabled: false,
+            original_length: fragment.original_length,
+            production_eligible: false,
+            recovery_count: fragment.recovery_count,
+            release_eligible: false,
+            status: STATUS,
+        },
+        merkle_proof: descriptor.merkle_proof,
+        operationally_enabled: false,
+        ordered_joins_evaluated: false,
+        production_eligible: false,
+        release_eligible: false,
+        share: read_qvsh(share_bytes.as_slice())?,
+        standalone_framing_validated: true,
+        status: STATUS,
+    };
+    let ordered_join_count = {
+        let verified = verify_parsed_qvic(
+            capsule,
+            closure_bytes.as_slice(),
+            fragment.total_length,
+            carrier,
+            &mut cancelled,
+        )?;
+        if !verified.stage9_eligible || !verified.ordered_joins_evaluated {
+            return fail(M2ErrorCode::ContextMismatch);
+        }
+        verified.ordered_join_trace.len()
+    };
+    Ok(AdmittedQvicControl {
+        closure_bytes,
+        descriptor_bytes,
+        fragment,
+        ordered_join_count,
+        share_bytes,
+    })
+}
+
+impl AdmittedQvicControl {
+    pub(crate) fn byte_equivalent(&self, other: &Self) -> bool {
+        self.fragment == other.fragment
+            && timing_safe_equal(
+                self.closure_bytes.as_slice(),
+                other.closure_bytes.as_slice(),
+            )
+            && timing_safe_equal(
+                self.descriptor_bytes.as_slice(),
+                other.descriptor_bytes.as_slice(),
+            )
+            && timing_safe_equal(self.share_bytes.as_slice(), other.share_bytes.as_slice())
+    }
+
+    pub(crate) fn with_reverified<T>(
+        &self,
+        carrier: QvicCarrier,
+        consume: impl FnOnce(&VerifiedQvicResult<'_>) -> M2Result<T>,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> M2Result<T> {
+        let descriptor = parse_qvic_descriptor(self.descriptor_bytes.as_slice())?;
+        let capsule = QvicResult {
+            closure: read_qvcl(self.closure_bytes.as_slice())?,
+            conforming_bytes_enabled: false,
+            descriptor: descriptor.value,
+            fragment: QvfrResult {
+                block_count: self.fragment.block_count,
+                body: &[],
+                conforming_bytes_enabled: false,
+                fragment_count: self.fragment.fragment_count,
+                fragment_digest: self.fragment.fragment_digest,
+                fragment_index: self.fragment.fragment_index,
+                operationally_enabled: false,
+                original_length: self.fragment.original_length,
+                production_eligible: false,
+                recovery_count: self.fragment.recovery_count,
+                release_eligible: false,
+                status: STATUS,
+            },
+            merkle_proof: descriptor.merkle_proof,
+            operationally_enabled: false,
+            ordered_joins_evaluated: false,
+            production_eligible: false,
+            release_eligible: false,
+            share: read_qvsh(self.share_bytes.as_slice())?,
+            standalone_framing_validated: true,
+            status: STATUS,
+        };
+        let verified = verify_parsed_qvic(
+            capsule,
+            self.closure_bytes.as_slice(),
+            self.fragment.total_length,
+            carrier,
+            &mut cancelled,
+        )?;
+        consume(&verified)
+    }
 }
 
 fn record<'a>(closure: &'a VerifiedQvclResult<'_>, reference: &Value) -> Option<&'a Value> {
@@ -296,7 +482,29 @@ pub fn verify_qvic_for_carrier(
     let closure_start = HEADER_BYTES + descriptor_length as usize + 41;
     let closure_end = closure_start
         + usize::try_from(closure_length).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
-    let closure = verify_qvcl(&bytes[closure_start..closure_end], &mut cancelled)?;
+    let fragment_total_length = (super::qvfr::HEADER_BYTES as u64)
+        .checked_add(
+            u64::try_from(capsule.fragment.body.len())
+                .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+        )
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    verify_parsed_qvic(
+        capsule,
+        &bytes[closure_start..closure_end],
+        fragment_total_length,
+        carrier,
+        cancelled,
+    )
+}
+
+fn verify_parsed_qvic<'a>(
+    capsule: QvicResult<'a>,
+    closure_bytes: &'a [u8],
+    fragment_total_length: u64,
+    carrier: QvicCarrier,
+    mut cancelled: impl FnMut() -> bool,
+) -> M2Result<VerifiedQvicResult<'a>> {
+    let closure = verify_qvcl(closure_bytes, &mut cancelled)?;
     let mut trace = Vec::new();
     macro_rules! checked {
         ($label:literal, $condition:expr, $code:expr) => {{
@@ -470,7 +678,7 @@ pub fn verify_qvic_for_carrier(
         "13.6",
         cohort["indexProfileId"] == "QV-CONTIGUOUS-CAPSULE-INDEX-v1"
             && leaf["shareLength"].as_u64() == Some(41)
-            && leaf["fragmentLength"].as_u64() == Some((36 + capsule.fragment.body.len()) as u64)
+            && leaf["fragmentLength"].as_u64() == Some(fragment_total_length)
     );
     let personal = cohort["participantSetRef"].is_null() && cohort["ceremonyResultRef"].is_null();
     if personal {

@@ -1,0 +1,116 @@
+{
+  "format": "quantum-vault-v3-m2-provider-preflight-kat/v1",
+  "status": "exploratory-disabled-public-test-data",
+  "claimLimits": [
+    "all values are public and non-secret",
+    "the randomness probe establishes shape only, not entropy quality",
+    "matching these vectors is not provider qualification or permission to emit conforming-v3 bytes"
+  ],
+  "sharedSources": {
+    "thresholdAndPayload": "docs/schema/corpus/v3/crypto-suite/composition.kat.json",
+    "mlKem": "docs/schema/corpus/v3/key-objects/ml-kem-1024.kat.json",
+    "sealedContexts": "docs/schema/corpus/v3/m2/sealed-carrier-contexts.kat.json"
+  },
+  "callCounts": {
+    "qvct": {
+      "random-bytes": 1,
+      "kmac256-l256": 5,
+      "kmac256-l64": 1,
+      "aes-256-kw-unwrap-32": 1,
+      "aes-256-gcm-encrypt": 1,
+      "aes-256-gcm-decrypt": 2
+    },
+    "qvcs": {
+      "random-bytes": 1,
+      "ml-kem-1024-seed-expand": 1,
+      "ml-kem-1024-encapsulate": 1,
+      "ml-kem-1024-decapsulate": 1,
+      "kmac256-l256": 9,
+      "kmac256-l64": 2,
+      "aes-256-kw-unwrap-32": 1,
+      "aes-256-gcm-encrypt": 1,
+      "aes-256-gcm-decrypt": 3
+    }
+  },
+  "orderedTraces": {
+    "qvct": [
+      "slot:kmac256-l256",
+      "slot:aes-256-kw-unwrap-32",
+      "slot:kmac256-l256",
+      "slot:kmac256-l256",
+      "payload:kmac256-l256",
+      "payload:kmac256-l256",
+      "payload:kmac256-l64",
+      "payload:aes-256-gcm-decrypt",
+      "transactional-spool:aes-256-gcm-encrypt",
+      "transactional-spool:aes-256-gcm-decrypt",
+      "transactional-spool:random-bytes"
+    ],
+    "qvcs": [
+      "slot:kmac256-l256",
+      "slot:aes-256-kw-unwrap-32",
+      "slot:kmac256-l256",
+      "slot:kmac256-l256",
+      "payload:kmac256-l256",
+      "payload:kmac256-l256",
+      "payload:kmac256-l64",
+      "payload:aes-256-gcm-decrypt",
+      "transactional-spool:aes-256-gcm-encrypt",
+      "transactional-spool:aes-256-gcm-decrypt",
+      "transactional-spool:random-bytes",
+      "carrier:ml-kem-1024-seed-expand",
+      "carrier:ml-kem-1024-encapsulate",
+      "carrier:ml-kem-1024-decapsulate",
+      "carrier:kmac256-l256",
+      "carrier:kmac256-l256",
+      "carrier:kmac256-l256",
+      "carrier:kmac256-l64",
+      "carrier:kmac256-l256",
+      "carrier:aes-256-gcm-decrypt"
+    ]
+  },
+  "randomProbe": {
+    "requestBytes": 40,
+    "comparison": "shape-only-immediate-discard"
+  },
+  "localSpool": {
+    "source": "docs/schema/corpus/v3/m2/local-spool-contexts.kat.json",
+    "inputPath": "publicInputs",
+    "aadPath": "aes256Gcm.aadHex",
+    "ciphertextPath": "aes256Gcm.ciphertextHex",
+    "tagPath": "aes256Gcm.tagHex",
+    "plaintextPath": "aes256Gcm.decryptedPlaintextHex"
+  },
+  "mlKemDummyContinuation": {
+    "source": "docs/schema/corpus/v3/key-objects/ml-kem-1024.kat.json",
+    "ciphertextBase64": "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",
+    "ciphertextSha3_512": "0b9ddac8f64ab278f35b9ee6e86235cfd5dee3a259b525c02aa93c121194f2e1a31a6d7126272541dfda9fc61a7ad7ca9bfed3013a04b0d69971a9992463713b",
+    "sharedSecretHex": "c5960fa68784df41af3d9defaf85b76c6363d85595a3c8603a7e1be0ef697ffc"
+  },
+  "sealedCarrier": {
+    "sharedSecretHex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "keyContextId": "sealedCarrierKeyContext",
+    "recordKeyContextId": "sealedCarrierRecordKeyContext",
+    "recordAadContextId": "sealedCarrierRecordAad",
+    "domains": {
+      "keyCheck": "QV-v3 sealed carrier key check",
+      "recordRoot": "QV-v3 sealed carrier record root",
+      "ivKey": "QV-v3 sealed carrier IV key",
+      "noncePrefix": "QV-v3 sealed carrier nonce prefix",
+      "recordKey": "QV-v3 sealed carrier record key"
+    },
+    "keyContextSha3_512": "5921de2f2eaa55b94d0118536e5b0eeba8799ee241af2372ac2697a55d2d23532378e144d226f034c3993213c9b4885cd5e9edcc0419e9c889d7271c0e4bb31f",
+    "recordKeyContextSha3_512": "7cc25cef4dbe95042c937d53a6987a5ddcf3b55e05ddf210fcf009364365a00c52ffa164f256a7f26931b9bd33030f8e8500d9235bbbfdc61fec02c147cfb9ea",
+    "recordAadSha3_512": "4c1bdf48482a3297f50e8d2cb599dcdbff8d836ead86fcac8fa55c89bf7d38ca8dbe2ef611e1399e3fa18f91535f8612b8c453f09e8fb7ea20c17cd1098dd0a4",
+    "keyCheckHex": "b129a037741334f8109e5e44a4c602c655a2ad0d41ab27b62d9c38a7681e05b3",
+    "recordRootHex": "99a0091543b8627c8aeaeae06878db927e8eed5352d3dc96476c73dd799a3a8e",
+    "ivKeyHex": "bb9a975cb7df98105cd520bc942a6a4f3f1dcad8c95f0768179c35c674fbec76",
+    "noncePrefixHex": "2c39990c5d035e01",
+    "recordKeyHex": "8f60643247abe123a43e422017b750d4f17a5ab6ce96b61e2deaf9f86335775c",
+    "nonceHex": "2c39990c5d035e0100000000",
+    "ciphertextPattern": "65536 zero octets",
+    "plaintextBytes": 65536,
+    "tagHex": "73d05280ce2c35d9390dce6b7706fc86",
+    "plaintextSha3_512": "46508c63a6991fab8efce00613cf768ce469276759d37141c28fb4a5d9b5b24e82ab33832ec5abe151871cf39a1c615fd992fb949d2d5fac21e918229029b364"
+  }
+}

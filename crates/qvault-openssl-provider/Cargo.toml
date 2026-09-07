@@ -1,0 +1,15 @@
+[package]
+name = "qvault-openssl-provider"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+openssl.workspace = true
+openssl-sys.workspace = true
+zeroize.workspace = true
+
+[build-dependencies]
+# Deliberate exact source-version anchor for openssl-sys's compatible build
+# dependency. build.rs exposes the selected package version to runtime tests.
+openssl-src.workspace = true

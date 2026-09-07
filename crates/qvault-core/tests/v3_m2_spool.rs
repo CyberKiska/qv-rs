@@ -28,6 +28,7 @@ fn hex_bytes(value: &Value, name: &str) -> Vec<u8> {
 fn purpose(value: &str) -> SpoolPurpose {
     match value {
         "authenticated-qvfr-from-qvcs-pass2" => SpoolPurpose::AuthenticatedQvfrFromQvcsPass2,
+        "authenticated-qvfr-from-qvct-source" => SpoolPurpose::AuthenticatedQvfrFromQvctSource,
         "reconstructed-qvpl-before-payload-authentication" => {
             SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication
         }

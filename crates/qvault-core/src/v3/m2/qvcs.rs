@@ -3,18 +3,29 @@ use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use fips203::ml_kem_1024;
 use fips203::traits::{KeyGen, SerDes};
 use serde_json::json;
+use sha3::{Digest, Sha3_512};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::bytes::timing_safe_equal;
-use crate::hash::{sha3_256, sha3_512};
+use crate::hash::sha3_256;
 use crate::kdf::kmac256;
 use crate::manifest::jcs::canonicalize_json_to_bytes;
 use crate::mlkem::{decapsulate, encapsulate};
-use crate::v3::digest::{digest_hash_frame, HashField, HashFieldValue, PUBLIC_KEY_REFERENCE};
+use crate::v3::digest::{
+    digest_hash_frame, encode_hash_frame, HashField, HashFieldValue, PAYLOAD_FRAGMENT_ID,
+    PUBLIC_KEY_REFERENCE,
+};
 
+use super::qvic::{verify_streamed_qvic_control, AdmittedQvicControl, StreamedQvfrMetadata};
+use super::spool::{
+    begin_exploratory_encrypted_transactional_spool, ExploratoryEncryptedSpoolStager,
+};
 use super::{
-    fail, verify_qvic_for_carrier, Cursor, M2Error, M2ErrorCode, M2Result, QvicCarrier,
-    QvspParticipantBinding, STATUS,
+    byte_source::{check_cancelled, read_exact_at},
+    fail, Cursor, EncryptedTransactionalSpool, ExploratoryImmutableByteSource,
+    ExploratoryTransactionalStore, M2Error, M2ErrorCode, M2Result, QvicCarrier,
+    QvspParticipantBinding, SpoolCounters, SpoolCreateRequest, SpoolOperationResult, SpoolPurpose,
+    STATUS,
 };
 
 pub const HEADER_BYTES: usize = 1_668;
@@ -41,7 +52,6 @@ const PADDING_CAPACITIES: &[u64] = &[
 const PRIVATE_DER_PREFIX_HEX: &str = "3054020100300b060960864801650304040304428040";
 const SEALED_SUITE_ID: &str = "QV-CAPSULE-ML-KEM-1024-KMAC256-AES-256-GCM-RECORDS-v1";
 const SEALED_CONTEXT_ID: &str = "QV-SEALED-CAPSULE-CONTEXT-v1";
-const TWO_PASS_THRESHOLD_BYTES: u64 = 8 * 1024 * 1024;
 type Aes256GcmNonce = Nonce<<Aes256Gcm as AeadCore>::NonceSize>;
 
 #[derive(Clone, Copy, Debug)]
@@ -68,8 +78,10 @@ pub struct QvcsOpenCounters {
 #[derive(Clone)]
 struct NormalizedCandidate {
     claimed_digest: [u8; 64],
-    private_key: Zeroizing<Vec<u8>>,
+    private_key: Zeroizing<[u8; 3_168]>,
 }
+
+pub(crate) struct NormalizedQvcsCandidates(Vec<NormalizedCandidate>);
 
 #[derive(Default)]
 struct CarrierTrialSelection {
@@ -190,21 +202,18 @@ fn public_key_digest(public_key: &[u8]) -> M2Result<[u8; 64]> {
     .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))
 }
 
-fn expand_seed(seed: &[u8]) -> M2Result<(Vec<u8>, Zeroizing<Vec<u8>>)> {
-    let seed: [u8; 64] = seed
-        .try_into()
-        .map_err(|_| M2Error::new(M2ErrorCode::PolicyIneligible))?;
-    let mut d = [0_u8; 32];
-    let mut z = [0_u8; 32];
+fn expand_seed(seed: &[u8]) -> M2Result<(Vec<u8>, Zeroizing<[u8; 3_168]>)> {
+    let seed: Zeroizing<[u8; 64]> = Zeroizing::new(
+        seed.try_into()
+            .map_err(|_| M2Error::new(M2ErrorCode::PolicyIneligible))?,
+    );
+    let mut d = Zeroizing::new([0_u8; 32]);
+    let mut z = Zeroizing::new([0_u8; 32]);
     d.copy_from_slice(&seed[..32]);
     z.copy_from_slice(&seed[32..]);
-    let (public, private) = ml_kem_1024::KG::keygen_from_seed(d, z);
-    d.zeroize();
-    z.zeroize();
-    Ok((
-        public.into_bytes().to_vec(),
-        Zeroizing::new(private.into_bytes().to_vec()),
-    ))
+    let (public, private) = ml_kem_1024::KG::keygen_from_seed(*d, *z);
+    let private_bytes = Zeroizing::new(private.into_bytes());
+    Ok((public.into_bytes().to_vec(), private_bytes))
 }
 
 fn kmac(
@@ -216,12 +225,15 @@ fn kmac(
 ) -> M2Result<Zeroizing<Vec<u8>>> {
     counters.kmac256_calls += 1;
     kmac256(key, input, bytes, customization)
-        .map(Zeroizing::new)
         .map_err(|_| M2Error::new(M2ErrorCode::LockedOrCorrupt))
 }
 
-fn normalize_candidates(
+fn normalize_candidates_with_dummy(
     candidates: &[QvcsCandidate<'_>],
+    preflight_public: &[u8],
+    preflight_private: &[u8],
+    preflight_ciphertext: &[u8],
+    preflight_secret: &[u8; 32],
     counters: &mut QvcsOpenCounters,
 ) -> M2Result<Vec<NormalizedCandidate>> {
     if candidates.is_empty() {
@@ -251,26 +263,20 @@ fn normalize_candidates(
     {
         return fail(M2ErrorCode::PolicyIneligible);
     }
-    counters.preflight_calls += 1;
-    let (preflight_public, preflight_private) = crate::mlkem::generate_key_pair()
-        .map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?;
-    let preflight_private = Zeroizing::new(preflight_private);
-    let (preflight_ciphertext, preflight_secret) =
-        encapsulate(&preflight_public).map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?;
-    let preflight_secret = Zeroizing::new(preflight_secret);
-    let preflight_recovered = Zeroizing::new(
-        decapsulate(&preflight_ciphertext, &preflight_private)
+    let preflight_public = preflight_public.to_vec();
+    let preflight_private: Zeroizing<[u8; 3_168]> = Zeroizing::new(
+        preflight_private
+            .try_into()
             .map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?,
     );
-    if !timing_safe_equal(preflight_secret.as_slice(), preflight_recovered.as_slice()) {
-        return fail(M2ErrorCode::ProviderFailure);
-    }
+    let preflight_ciphertext = preflight_ciphertext.to_vec();
+    let preflight_secret = Zeroizing::new(*preflight_secret);
     let mut failed = false;
     let mut normalized = Vec::with_capacity(candidates.len());
     for candidate in ordered {
         counters.seed_expand_calls += 1;
         let seed = &candidate.private_key_der[private_der_prefix.len()..];
-        let (mut public, mut private) = match expand_seed(seed) {
+        let (mut public, private) = match expand_seed(seed) {
             Ok(value) => value,
             Err(_) => {
                 failed = true;
@@ -291,19 +297,20 @@ fn normalize_candidates(
         });
         let secret = Zeroizing::new(secret);
         counters.pairwise_decapsulation_calls += 1;
-        let recovered = Zeroizing::new(decapsulate(&ciphertext, &private).unwrap_or_else(|_| {
-            failed = true;
-            [0_u8; 32]
-        }));
+        let recovered = Zeroizing::new(
+            decapsulate(&ciphertext, private.as_slice()).unwrap_or_else(|_| {
+                failed = true;
+                [0_u8; 32]
+            }),
+        );
         if !timing_safe_equal(secret.as_slice(), recovered.as_slice()) {
             failed = true;
         }
         normalized.push(NormalizedCandidate {
             claimed_digest: candidate.claimed_public_key_digest,
-            private_key: Zeroizing::new(private.to_vec()),
+            private_key: private,
         });
         public.zeroize();
-        private.zeroize();
     }
     if failed {
         return fail(M2ErrorCode::PolicyIneligible);
@@ -311,7 +318,62 @@ fn normalize_candidates(
     Ok(normalized)
 }
 
-fn key_context(structure: &QvcsResult<'_>, digest: &[u8; 64]) -> M2Result<Vec<u8>> {
+fn normalize_candidates(
+    candidates: &[QvcsCandidate<'_>],
+    counters: &mut QvcsOpenCounters,
+) -> M2Result<Vec<NormalizedCandidate>> {
+    counters.preflight_calls += 1;
+    let (preflight_public, preflight_private) = crate::mlkem::generate_key_pair()
+        .map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?;
+    let preflight_private: Zeroizing<[u8; 3_168]> = Zeroizing::new(
+        preflight_private
+            .try_into()
+            .map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?,
+    );
+    let (preflight_ciphertext, preflight_secret) =
+        encapsulate(&preflight_public).map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?;
+    let preflight_secret = Zeroizing::new(preflight_secret);
+    let preflight_recovered = Zeroizing::new(
+        decapsulate(&preflight_ciphertext, preflight_private.as_slice())
+            .map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?,
+    );
+    if !timing_safe_equal(preflight_secret.as_slice(), preflight_recovered.as_slice()) {
+        return fail(M2ErrorCode::ProviderFailure);
+    }
+    normalize_candidates_with_dummy(
+        candidates,
+        &preflight_public,
+        preflight_private.as_slice(),
+        &preflight_ciphertext,
+        &preflight_secret,
+        counters,
+    )
+}
+
+pub(crate) fn normalize_qvcs_candidates_after_preflight(
+    candidates: &[QvcsCandidate<'_>],
+    preflight_public: &[u8],
+    preflight_private: &[u8],
+    preflight_ciphertext: &[u8],
+    preflight_secret: &[u8; 32],
+    counters: &mut QvcsOpenCounters,
+) -> M2Result<NormalizedQvcsCandidates> {
+    counters.preflight_calls = counters
+        .preflight_calls
+        .checked_add(1)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    normalize_candidates_with_dummy(
+        candidates,
+        preflight_public,
+        preflight_private,
+        preflight_ciphertext,
+        preflight_secret,
+        counters,
+    )
+    .map(NormalizedQvcsCandidates)
+}
+
+pub(crate) fn key_context_parts(outer_core: &[u8], digest: &[u8; 64]) -> M2Result<Vec<u8>> {
     let reference = reference_bytes(digest)?;
     context_frame(
         "sealed-carrier-key-context/v1",
@@ -319,88 +381,29 @@ fn key_context(structure: &QvcsResult<'_>, digest: &[u8; 64]) -> M2Result<Vec<u8
             ContextField::Uint64(3),
             ContextField::Ascii(SEALED_SUITE_ID),
             ContextField::Ascii(SEALED_CONTEXT_ID),
-            ContextField::Octets(structure.outer_core),
+            ContextField::Octets(outer_core),
             ContextField::Canonical(&reference),
         ],
     )
 }
 
-fn record_context(
-    structure: &QvcsResult<'_>,
-    record: &QvcsRecord<'_>,
+pub(crate) fn record_context_parts(
+    header: &[u8],
+    index: u32,
+    ciphertext_length: usize,
+    record_count: usize,
     purpose: &str,
 ) -> M2Result<Vec<u8>> {
     context_frame(
         purpose,
         &[
-            ContextField::Octets(structure.header),
-            ContextField::Uint64(record.index.into()),
-            ContextField::Uint64(record.ciphertext.len() as u64),
-            ContextField::Uint64(record.ciphertext.len() as u64),
-            ContextField::Uint64(structure.records.len() as u64),
+            ContextField::Octets(header),
+            ContextField::Uint64(index.into()),
+            ContextField::Uint64(ciphertext_length as u64),
+            ContextField::Uint64(ciphertext_length as u64),
+            ContextField::Uint64(record_count as u64),
         ],
     )
-}
-
-fn decrypt_records(
-    structure: &QvcsResult<'_>,
-    record_root: &[u8],
-    nonce_prefix: &[u8],
-    retain: bool,
-    counters: &mut QvcsOpenCounters,
-    cancel: &mut impl FnMut() -> bool,
-) -> M2Result<Zeroizing<Vec<u8>>> {
-    let capacity = if retain {
-        usize::try_from(structure.padded_plaintext_length)
-            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?
-    } else {
-        0
-    };
-    let mut output = Zeroizing::new(Vec::with_capacity(capacity));
-    for record in &structure.records {
-        if cancel() {
-            return fail(M2ErrorCode::Cancelled);
-        }
-        let key_input = record_context(structure, record, "sealed-carrier-record-key-context/v1")?;
-        let record_key = kmac(
-            record_root,
-            &key_input,
-            32,
-            "QV-v3 sealed carrier record key",
-            counters,
-        )?;
-        let aad = record_context(structure, record, "sealed-carrier-record-aad/v1")?;
-        let mut nonce = [0_u8; 12];
-        nonce[..8].copy_from_slice(nonce_prefix);
-        nonce[8..].copy_from_slice(&record.index.to_be_bytes());
-        let mut sealed = Zeroizing::new(Vec::with_capacity(record.ciphertext.len() + 16));
-        sealed.extend_from_slice(record.ciphertext);
-        sealed.extend_from_slice(record.tag);
-        counters.gcm_decrypt_calls += 1;
-        let cipher = Aes256Gcm::new_from_slice(record_key.as_slice())
-            .map_err(|_| M2Error::new(M2ErrorCode::LockedOrCorrupt))?;
-        let gcm_nonce = Aes256GcmNonce::try_from(nonce.as_slice())
-            .map_err(|_| M2Error::new(M2ErrorCode::LockedOrCorrupt))?;
-        let plaintext = Zeroizing::new(
-            cipher
-                .decrypt(
-                    &gcm_nonce,
-                    Payload {
-                        msg: sealed.as_slice(),
-                        aad: &aad,
-                    },
-                )
-                .map_err(|_| M2Error::new(M2ErrorCode::LockedOrCorrupt))?,
-        );
-        if plaintext.len() != record.ciphertext.len() {
-            return fail(M2ErrorCode::LockedOrCorrupt);
-        }
-        if retain {
-            output.extend_from_slice(&plaintext);
-        }
-        nonce.zeroize();
-    }
-    Ok(output)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -429,6 +432,1211 @@ pub struct QvcsResult<'a> {
     pub release_eligible: bool,
     pub standalone_framing_validated: bool,
     pub status: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct QvcsSourceResult {
+    pub conforming_bytes_enabled: bool,
+    pub operationally_enabled: bool,
+    pub padded_plaintext_length: u64,
+    pub padded_size_class_id: u16,
+    pub production_eligible: bool,
+    pub record_count: u32,
+    pub release_eligible: bool,
+    pub source_native: bool,
+    pub standalone_framing_validated: bool,
+    pub status: &'static str,
+}
+
+#[derive(Clone, Copy)]
+struct QvcsSourceRecord {
+    body_offset: u64,
+    ciphertext_length: usize,
+    header_offset: u64,
+    index: u32,
+    tag_offset: u64,
+}
+
+pub(crate) struct QvcsSourceStructure {
+    header: Zeroizing<Vec<u8>>,
+    padded_plaintext_length: u64,
+    padded_size_class_id: u16,
+    records: Vec<QvcsSourceRecord>,
+    total_byte_length: u64,
+}
+
+impl QvcsSourceStructure {
+    pub(crate) fn result(&self) -> M2Result<QvcsSourceResult> {
+        Ok(QvcsSourceResult {
+            conforming_bytes_enabled: false,
+            operationally_enabled: false,
+            padded_plaintext_length: self.padded_plaintext_length,
+            padded_size_class_id: self.padded_size_class_id,
+            production_eligible: false,
+            record_count: u32::try_from(self.records.len())
+                .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+            release_eligible: false,
+            source_native: true,
+            standalone_framing_validated: true,
+            status: STATUS,
+        })
+    }
+}
+
+pub(crate) fn read_qvcs_source_structure_internal<S: ExploratoryImmutableByteSource + ?Sized>(
+    source: &mut S,
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<QvcsSourceStructure> {
+    check_cancelled(cancel)?;
+    let total_byte_length = source.total_byte_length();
+    if total_byte_length < HEADER_BYTES as u64 {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    if total_byte_length > WIRE_MAXIMUM_BYTES {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let mut header = Zeroizing::new(vec![0_u8; HEADER_BYTES]);
+    read_exact_at(source, 0, header.as_mut_slice(), cancel)?;
+    let generation = u16::from_be_bytes(header[4..6].try_into().expect("exact header"));
+    let flags = u16::from_be_bytes(header[6..8].try_into().expect("exact header"));
+    let suite = u16::from_be_bytes(header[8..10].try_into().expect("exact header"));
+    let padded_size_class_id = u16::from_be_bytes(header[10..12].try_into().expect("exact header"));
+    let record_count =
+        u32::from_be_bytes(header[12..16].try_into().expect("exact header")) as usize;
+    let record_plaintext_maximum =
+        u32::from_be_bytes(header[16..20].try_into().expect("exact header")) as usize;
+    let padded_plaintext_length =
+        u64::from_be_bytes(header[20..28].try_into().expect("exact header"));
+    let record_area_length = u64::from_be_bytes(header[28..36].try_into().expect("exact header"));
+    let total = (HEADER_BYTES as u64)
+        .checked_add(record_area_length)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    if record_count > RECORD_MAXIMUM_COUNT
+        || padded_plaintext_length > 12_884_901_888
+        || record_area_length > 12_885_196_800
+        || total > WIRE_MAXIMUM_BYTES
+    {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    if &header[..4] != b"QVCS" || flags != 0 {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    if generation != 3 {
+        return fail(M2ErrorCode::UnsupportedGeneration);
+    }
+    if suite != 1 {
+        return fail(M2ErrorCode::UnsupportedSuite);
+    }
+    let capacity = padded_size_class_id
+        .checked_sub(1)
+        .and_then(|index| PADDING_CAPACITIES.get(index as usize))
+        .copied()
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    if record_count == 0
+        || record_plaintext_maximum != RECORD_MAXIMUM_BYTES
+        || padded_plaintext_length != capacity
+    {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let expected_count = padded_plaintext_length
+        .checked_add(RECORD_MAXIMUM_BYTES as u64 - 1)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?
+        / RECORD_MAXIMUM_BYTES as u64;
+    let expected_area = padded_plaintext_length
+        .checked_add(
+            (record_count as u64)
+                .checked_mul(24)
+                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?,
+        )
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    if record_count as u64 != expected_count
+        || record_area_length != expected_area
+        || total != total_byte_length
+    {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let mut records = Vec::with_capacity(record_count);
+    let mut offset = HEADER_BYTES as u64;
+    for index in 0..record_count {
+        let mut record_header = Zeroizing::new([0_u8; 8]);
+        read_exact_at(source, offset, record_header.as_mut(), cancel)?;
+        let record_index =
+            u32::from_be_bytes(record_header[..4].try_into().expect("exact record header"));
+        let ciphertext_length =
+            u32::from_be_bytes(record_header[4..].try_into().expect("exact record header"))
+                as usize;
+        let expected_length = if index + 1 < record_count {
+            RECORD_MAXIMUM_BYTES
+        } else {
+            usize::try_from(
+                padded_plaintext_length
+                    .checked_sub((index as u64) * RECORD_MAXIMUM_BYTES as u64)
+                    .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?,
+            )
+            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?
+        };
+        let body_offset = offset
+            .checked_add(8)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        let tag_offset = body_offset
+            .checked_add(ciphertext_length as u64)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        let end = tag_offset
+            .checked_add(16)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        if record_index != index as u32
+            || ciphertext_length == 0
+            || ciphertext_length > RECORD_MAXIMUM_BYTES
+            || ciphertext_length != expected_length
+            || end > total_byte_length
+        {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        records.push(QvcsSourceRecord {
+            body_offset,
+            ciphertext_length,
+            header_offset: offset,
+            index: record_index,
+            tag_offset,
+        });
+        offset = end;
+    }
+    if offset != total_byte_length {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    if source.total_byte_length() != total_byte_length {
+        return fail(M2ErrorCode::StagingFailed);
+    }
+    Ok(QvcsSourceStructure {
+        header,
+        padded_plaintext_length,
+        padded_size_class_id,
+        records,
+        total_byte_length,
+    })
+}
+
+pub fn read_qvcs_structure_source<S: ExploratoryImmutableByteSource + ?Sized>(
+    source: &mut S,
+    mut cancel: impl FnMut() -> bool,
+) -> M2Result<QvcsSourceResult> {
+    read_qvcs_source_structure_internal(source, &mut cancel)?.result()
+}
+
+struct StreamedQvicControl {
+    closure: Zeroizing<Vec<u8>>,
+    descriptor: Zeroizing<Vec<u8>>,
+    fragment: StreamedQvfrControl,
+    share: Zeroizing<[u8; 41]>,
+}
+
+struct StreamedQvfrControl {
+    block_count: u64,
+    fragment_count: u8,
+    fragment_digest: Zeroizing<[u8; 64]>,
+    fragment_index: u8,
+    original_length: u64,
+    recovery_count: u8,
+    total_length: usize,
+}
+
+struct StreamedQvfrDigest {
+    hasher: Sha3_512,
+    remaining: u64,
+}
+
+impl StreamedQvfrDigest {
+    fn new(header: &[u8; 36], total_length: usize) -> M2Result<(Self, StreamedQvfrControl)> {
+        let version = u16::from_be_bytes(header[4..6].try_into().expect("exact QVFR header"));
+        let flags = u16::from_be_bytes(header[6..8].try_into().expect("exact QVFR header"));
+        let suite = u16::from_be_bytes(header[8..10].try_into().expect("exact QVFR header"));
+        let fragment_index = header[10];
+        let recovery_count = header[11];
+        let fragment_count = header[12];
+        let symbol_bits = header[13];
+        let reserved = u16::from_be_bytes(header[14..16].try_into().expect("exact QVFR header"));
+        let symbol_bytes =
+            u32::from_be_bytes(header[16..20].try_into().expect("exact QVFR header"));
+        let original_length =
+            u64::from_be_bytes(header[20..28].try_into().expect("exact QVFR header"));
+        let block_count = u64::from_be_bytes(header[28..36].try_into().expect("exact QVFR header"));
+        if original_length > 17_181_311_000 || block_count > 2_097_329 {
+            return fail(M2ErrorCode::ResourceLimit);
+        }
+        let body_length = block_count
+            .checked_mul(u64::from(super::qvfr::SYMBOL_BYTES))
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        let expected_total = 36_u64
+            .checked_add(body_length)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        if &header[..4] != b"QVFR"
+            || version != 1
+            || flags != 0
+            || suite != 1
+            || symbol_bits != 8
+            || reserved != 0
+            || symbol_bytes != super::qvfr::SYMBOL_BYTES
+            || original_length == 0
+            || recovery_count < 2
+            || recovery_count >= fragment_count
+            || fragment_count < 3
+            || fragment_index >= fragment_count
+            || expected_total != total_length as u64
+        {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        let source_block = u64::from(recovery_count) * u64::from(super::qvfr::SYMBOL_BYTES);
+        let expected_blocks = original_length
+            .checked_add(source_block - 1)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?
+            / source_block;
+        if block_count != expected_blocks {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        let mut prefix = encode_hash_frame(
+            PAYLOAD_FRAGMENT_ID,
+            &[
+                HashField {
+                    id: 1,
+                    value: HashFieldValue::AsciiId(super::qvfr::PROFILE_ID),
+                },
+                HashField {
+                    id: 2,
+                    value: HashFieldValue::Uint64(u64::from(fragment_index)),
+                },
+                HashField {
+                    id: 3,
+                    value: HashFieldValue::Uint64(total_length as u64),
+                },
+                HashField {
+                    id: 4,
+                    value: HashFieldValue::Octets(&[]),
+                },
+            ],
+        )
+        .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        let length_offset = prefix
+            .len()
+            .checked_sub(8)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        prefix[length_offset..].copy_from_slice(&(total_length as u64).to_be_bytes());
+        let mut hasher = Sha3_512::new();
+        hasher.update(&prefix);
+        Ok((
+            Self {
+                hasher,
+                remaining: total_length as u64,
+            },
+            StreamedQvfrControl {
+                block_count,
+                fragment_count,
+                fragment_digest: Zeroizing::new([0_u8; 64]),
+                fragment_index,
+                original_length,
+                recovery_count,
+                total_length,
+            },
+        ))
+    }
+
+    fn update(&mut self, bytes: &[u8]) -> M2Result<()> {
+        let length =
+            u64::try_from(bytes.len()).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        if bytes.is_empty() || length > self.remaining {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        self.hasher.update(bytes);
+        self.remaining -= length;
+        Ok(())
+    }
+
+    fn finish(self) -> M2Result<[u8; 64]> {
+        if self.remaining != 0 {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        Ok(self.hasher.finalize().into())
+    }
+}
+
+struct QvicStreamCollector {
+    closure: Option<Zeroizing<Vec<u8>>>,
+    descriptor: Option<Zeroizing<Vec<u8>>>,
+    fragment_control: Option<StreamedQvfrControl>,
+    fragment_digest: Option<StreamedQvfrDigest>,
+    fragment_header: Zeroizing<[u8; 36]>,
+    fragment_length: usize,
+    header: Zeroizing<[u8; 32]>,
+    inner_capsule_length: usize,
+    maximum_fragment_bytes: usize,
+    offset: usize,
+    share: Zeroizing<[u8; 41]>,
+}
+
+impl QvicStreamCollector {
+    fn new(inner_capsule_length: usize, maximum_fragment_bytes: usize) -> M2Result<Self> {
+        if inner_capsule_length < 32 || inner_capsule_length as u64 > 8_659_898_429 {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        if maximum_fragment_bytes == 0
+            || u64::try_from(maximum_fragment_bytes)
+                .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?
+                > 8_590_659_620
+        {
+            return fail(M2ErrorCode::ResourceLimit);
+        }
+        Ok(Self {
+            closure: None,
+            descriptor: None,
+            fragment_control: None,
+            fragment_digest: None,
+            fragment_header: Zeroizing::new([0_u8; 36]),
+            fragment_length: 0,
+            header: Zeroizing::new([0_u8; 32]),
+            inner_capsule_length,
+            maximum_fragment_bytes,
+            offset: 0,
+            share: Zeroizing::new([0_u8; 41]),
+        })
+    }
+
+    fn parse_header(&mut self) -> M2Result<()> {
+        let descriptor_length =
+            u32::from_be_bytes(self.header[8..12].try_into().expect("exact header")) as usize;
+        let share_length =
+            u16::from_be_bytes(self.header[12..14].try_into().expect("exact header")) as usize;
+        let closure_length =
+            u64::from_be_bytes(self.header[16..24].try_into().expect("exact header"));
+        let fragment_length =
+            u64::from_be_bytes(self.header[24..32].try_into().expect("exact header"));
+        let total = 32_u64
+            .checked_add(descriptor_length as u64)
+            .and_then(|value| value.checked_add(share_length as u64))
+            .and_then(|value| value.checked_add(closure_length))
+            .and_then(|value| value.checked_add(fragment_length))
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        if descriptor_length > 1_048_544
+            || 32 + descriptor_length > 1_048_576
+            || closure_length > 68_190_192
+            || fragment_length > 8_590_659_620
+            || total > 8_659_898_429
+            || fragment_length > self.maximum_fragment_bytes as u64
+        {
+            return fail(M2ErrorCode::ResourceLimit);
+        }
+        if &self.header[..4] != b"QVIC"
+            || u16::from_be_bytes(self.header[4..6].try_into().expect("exact header")) != 3
+            || u16::from_be_bytes(self.header[6..8].try_into().expect("exact header")) != 0
+            || descriptor_length == 0
+            || share_length != 41
+            || u16::from_be_bytes(self.header[14..16].try_into().expect("exact header")) != 0
+            || total != self.inner_capsule_length as u64
+        {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        let closure_length = usize::try_from(closure_length)
+            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        if closure_length > super::qvcl::LOCAL_MAXIMUM_BYTES {
+            return fail(M2ErrorCode::ResourceLimit);
+        }
+        self.fragment_length = usize::try_from(fragment_length)
+            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        self.descriptor = Some(Zeroizing::new(vec![0_u8; descriptor_length]));
+        self.closure = Some(Zeroizing::new(vec![0_u8; closure_length]));
+        Ok(())
+    }
+
+    fn push<C: FnMut() -> bool, F: FnMut(usize, &[u8], &mut C) -> M2Result<()>>(
+        &mut self,
+        bytes: &[u8],
+        route_fragment: &mut F,
+        cancel: &mut C,
+    ) -> M2Result<()> {
+        if bytes.is_empty() || bytes.len() > RECORD_MAXIMUM_BYTES {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        let remaining = self
+            .inner_capsule_length
+            .checked_sub(self.offset)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        if bytes.len() > remaining {
+            return fail(M2ErrorCode::ResourceLimit);
+        }
+        let mut cursor = 0_usize;
+        while cursor < bytes.len() {
+            if self.offset < self.header.len() {
+                let count = (bytes.len() - cursor).min(self.header.len() - self.offset);
+                self.header[self.offset..self.offset + count]
+                    .copy_from_slice(&bytes[cursor..cursor + count]);
+                self.offset += count;
+                cursor += count;
+                if self.offset == self.header.len() {
+                    self.parse_header()?;
+                }
+                continue;
+            }
+            let descriptor = self
+                .descriptor
+                .as_mut()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+            let descriptor_start = self.header.len();
+            let share_start = descriptor_start + descriptor.len();
+            let closure_start = share_start + self.share.len();
+            let closure = self
+                .closure
+                .as_mut()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+            let fragment_start = closure_start + closure.len();
+            let count = if self.offset < share_start {
+                let count = (bytes.len() - cursor).min(share_start - self.offset);
+                descriptor[self.offset - descriptor_start..self.offset - descriptor_start + count]
+                    .copy_from_slice(&bytes[cursor..cursor + count]);
+                count
+            } else if self.offset < closure_start {
+                let count = (bytes.len() - cursor).min(closure_start - self.offset);
+                self.share[self.offset - share_start..self.offset - share_start + count]
+                    .copy_from_slice(&bytes[cursor..cursor + count]);
+                count
+            } else if self.offset < fragment_start {
+                let count = (bytes.len() - cursor).min(fragment_start - self.offset);
+                closure[self.offset - closure_start..self.offset - closure_start + count]
+                    .copy_from_slice(&bytes[cursor..cursor + count]);
+                count
+            } else {
+                let count = bytes.len() - cursor;
+                let fragment_offset = self.offset - fragment_start;
+                let chunk = &bytes[cursor..cursor + count];
+                route_fragment(self.fragment_length, chunk, cancel)?;
+                if fragment_offset < self.fragment_header.len() {
+                    let header_count = count.min(self.fragment_header.len() - fragment_offset);
+                    self.fragment_header[fragment_offset..fragment_offset + header_count]
+                        .copy_from_slice(&chunk[..header_count]);
+                    if fragment_offset + header_count == self.fragment_header.len() {
+                        let (mut digest, control) =
+                            StreamedQvfrDigest::new(&self.fragment_header, self.fragment_length)?;
+                        digest.update(self.fragment_header.as_slice())?;
+                        if header_count < count {
+                            digest.update(&chunk[header_count..])?;
+                        }
+                        self.fragment_digest = Some(digest);
+                        self.fragment_control = Some(control);
+                    }
+                } else {
+                    self.fragment_digest
+                        .as_mut()
+                        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?
+                        .update(chunk)?;
+                }
+                count
+            };
+            self.offset += count;
+            cursor += count;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> M2Result<StreamedQvicControl> {
+        if self.offset != self.inner_capsule_length || self.fragment_length < 36 {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        let fragment_digest = self
+            .fragment_digest
+            .take()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?
+            .finish()?;
+        let mut fragment = self
+            .fragment_control
+            .take()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        fragment.fragment_digest = Zeroizing::new(fragment_digest);
+        Ok(StreamedQvicControl {
+            closure: self
+                .closure
+                .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?,
+            descriptor: self
+                .descriptor
+                .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?,
+            fragment,
+            share: self.share,
+        })
+    }
+}
+
+pub(crate) fn admit_transparent_qvic_source_with_fragment_route<
+    S: ExploratoryImmutableByteSource + ?Sized,
+    C: FnMut() -> bool,
+    F: FnMut(usize, &[u8], &mut C) -> M2Result<()>,
+>(
+    source: &mut S,
+    maximum_fragment_bytes: usize,
+    route_fragment: &mut F,
+    cancel: &mut C,
+) -> M2Result<AdmittedQvicControl> {
+    let inner_length = usize::try_from(source.total_byte_length())
+        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    if inner_length == 0 || inner_length > super::qvic::LOCAL_MAXIMUM_BYTES {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let mut collector = QvicStreamCollector::new(inner_length, maximum_fragment_bytes)?;
+    let mut offset = 0_u64;
+    let mut buffer = Zeroizing::new(vec![0_u8; RECORD_MAXIMUM_BYTES.min(inner_length)]);
+    while offset < inner_length as u64 {
+        check_cancelled(cancel)?;
+        let remaining = usize::try_from(inner_length as u64 - offset)
+            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        let length = remaining.min(buffer.len());
+        read_exact_at(source, offset, &mut buffer[..length], cancel)?;
+        collector.push(&buffer[..length], route_fragment, cancel)?;
+        buffer[..length].zeroize();
+        offset = offset
+            .checked_add(length as u64)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    }
+    let StreamedQvicControl {
+        closure,
+        descriptor,
+        fragment,
+        share,
+    } = collector.finish()?;
+    verify_streamed_qvic_control(
+        descriptor,
+        closure,
+        share,
+        StreamedQvfrMetadata {
+            block_count: fragment.block_count,
+            fragment_count: fragment.fragment_count,
+            fragment_digest: *fragment.fragment_digest,
+            fragment_index: fragment.fragment_index,
+            original_length: fragment.original_length,
+            recovery_count: fragment.recovery_count,
+            total_length: u64::try_from(fragment.total_length)
+                .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+        },
+        QvicCarrier::Transparent,
+        cancel,
+    )
+}
+
+pub(crate) fn verify_transparent_qvic_source<S: ExploratoryImmutableByteSource + ?Sized>(
+    source: &mut S,
+    maximum_fragment_bytes: usize,
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<AdmittedQvicControl> {
+    let mut discard_fragment = |_: usize, _: &[u8], _: &mut _| -> M2Result<()> { Ok(()) };
+    admit_transparent_qvic_source_with_fragment_route(
+        source,
+        maximum_fragment_bytes,
+        &mut discard_fragment,
+        cancel,
+    )
+}
+
+struct QvspPassResult {
+    binding: QvspParticipantBinding,
+    control: StreamedQvicControl,
+    recipient_public_key_digest: Zeroizing<[u8; 64]>,
+}
+
+struct QvspStreamRouter {
+    collector: Option<QvicStreamCollector>,
+    inner_length: usize,
+    maximum_fragment_bytes: usize,
+    offset: u64,
+    padded_plaintext_length: u64,
+    padding_mismatch: u8,
+    parsed_binding: Option<(u8, [u8; 64], [u8; 32])>,
+    prelude: Zeroizing<[u8; 184]>,
+    recipient_public_key_digest: Zeroizing<[u8; 64]>,
+}
+
+impl QvspStreamRouter {
+    fn new(padded_plaintext_length: u64, maximum_fragment_bytes: usize) -> M2Result<Self> {
+        if padded_plaintext_length < 184 || !PADDING_CAPACITIES.contains(&padded_plaintext_length) {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        Ok(Self {
+            collector: None,
+            inner_length: 0,
+            maximum_fragment_bytes,
+            offset: 0,
+            padded_plaintext_length,
+            padding_mismatch: 0,
+            parsed_binding: None,
+            prelude: Zeroizing::new([0_u8; 184]),
+            recipient_public_key_digest: Zeroizing::new([0_u8; 64]),
+        })
+    }
+
+    fn parse_prelude(&mut self) -> M2Result<()> {
+        if &self.prelude[..4] != b"QVSP"
+            || u16::from_be_bytes(self.prelude[4..6].try_into().expect("exact prelude")) != 1
+            || u16::from_be_bytes(self.prelude[6..8].try_into().expect("exact prelude")) != 0
+            || u16::from_be_bytes(self.prelude[8..10].try_into().expect("exact prelude")) != 3
+            || u16::from_be_bytes(self.prelude[10..12].try_into().expect("exact prelude")) != 1
+            || u16::from_be_bytes(self.prelude[12..14].try_into().expect("exact prelude")) != 1
+            || self.prelude[15] != 0
+        {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        let binding_kind = self.prelude[14];
+        let participant_set: [u8; 64] = self.prelude[80..144]
+            .try_into()
+            .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        let participant_id: [u8; 32] = self.prelude[144..176]
+            .try_into()
+            .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        if binding_kind == 0 {
+            if participant_set != [0_u8; 64] || participant_id != [0_u8; 32] {
+                return fail(M2ErrorCode::ContextMismatch);
+            }
+        } else if binding_kind != 1 {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        let inner_length =
+            u64::from_be_bytes(self.prelude[176..184].try_into().expect("exact prelude"));
+        if inner_length == 0
+            || inner_length
+                > self
+                    .padded_plaintext_length
+                    .checked_sub(184)
+                    .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?
+        {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        self.inner_length =
+            usize::try_from(inner_length).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        self.recipient_public_key_digest
+            .copy_from_slice(&self.prelude[16..80]);
+        self.parsed_binding = Some((binding_kind, participant_set, participant_id));
+        self.collector = Some(QvicStreamCollector::new(
+            self.inner_length,
+            self.maximum_fragment_bytes,
+        )?);
+        Ok(())
+    }
+
+    fn push<C: FnMut() -> bool, F: FnMut(usize, &[u8], &mut C) -> M2Result<()>>(
+        &mut self,
+        bytes: &[u8],
+        route_fragment: &mut F,
+        cancel: &mut C,
+    ) -> M2Result<()> {
+        if bytes.is_empty()
+            || bytes.len() > RECORD_MAXIMUM_BYTES
+            || bytes.len() as u64
+                > self
+                    .padded_plaintext_length
+                    .checked_sub(self.offset)
+                    .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?
+        {
+            return fail(M2ErrorCode::ResourceLimit);
+        }
+        let start = self.offset;
+        let end = start
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        if start < self.prelude.len() as u64 {
+            let copy_end = end.min(self.prelude.len() as u64);
+            let count = usize::try_from(copy_end - start)
+                .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+            let start_index =
+                usize::try_from(start).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+            self.prelude[start_index..start_index + count].copy_from_slice(&bytes[..count]);
+            if copy_end == self.prelude.len() as u64 && self.collector.is_none() {
+                self.parse_prelude()?;
+            }
+        }
+        if self.collector.is_some() {
+            let inner_start = self.prelude.len() as u64;
+            let inner_end = inner_start
+                .checked_add(self.inner_length as u64)
+                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+            let overlap_start = start.max(inner_start);
+            let overlap_end = end.min(inner_end);
+            if overlap_start < overlap_end {
+                let from = usize::try_from(overlap_start - start)
+                    .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                let to = usize::try_from(overlap_end - start)
+                    .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                self.collector
+                    .as_mut()
+                    .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?
+                    .push(&bytes[from..to], route_fragment, cancel)?;
+            }
+            let padding_start = start.max(inner_end);
+            if padding_start < end {
+                let from = usize::try_from(padding_start - start)
+                    .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                self.padding_mismatch |= bytes[from..].iter().fold(0_u8, |sum, byte| sum | byte);
+            }
+        }
+        self.offset = end;
+        Ok(())
+    }
+
+    fn finish(mut self) -> M2Result<QvspPassResult> {
+        if self.offset != self.padded_plaintext_length
+            || self.padding_mismatch != 0
+            || self.collector.is_none()
+        {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        let (binding_kind, participant_set_reference_digest, participant_id) = self
+            .parsed_binding
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        let control = self
+            .collector
+            .take()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?
+            .finish()?;
+        Ok(QvspPassResult {
+            binding: QvspParticipantBinding {
+                participant_binding_kind: binding_kind,
+                participant_set_reference_digest,
+                participant_id,
+            },
+            control,
+            recipient_public_key_digest: self.recipient_public_key_digest,
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decrypt_qvcs_source_pass<
+    S: ExploratoryImmutableByteSource + ?Sized,
+    C: FnMut() -> bool,
+    F: FnMut(usize, &[u8], &mut C) -> M2Result<()>,
+>(
+    source: &mut S,
+    structure: &QvcsSourceStructure,
+    record_root: &[u8],
+    nonce_prefix: &[u8],
+    mut router: Option<&mut QvspStreamRouter>,
+    route_fragment: &mut F,
+    counters: &mut QvcsOpenCounters,
+    cancel: &mut C,
+) -> M2Result<[u8; 64]> {
+    if source.total_byte_length() != structure.total_byte_length {
+        return fail(M2ErrorCode::StagingFailed);
+    }
+    let mut identity = Sha3_512::new();
+    let mut header = Zeroizing::new(vec![0_u8; HEADER_BYTES]);
+    read_exact_at(source, 0, header.as_mut_slice(), cancel)?;
+    if !timing_safe_equal(header.as_slice(), structure.header.as_slice()) {
+        return fail(M2ErrorCode::StagingFailed);
+    }
+    identity.update(header.as_slice());
+    for record in &structure.records {
+        check_cancelled(cancel)?;
+        let mut record_header = Zeroizing::new([0_u8; 8]);
+        read_exact_at(source, record.header_offset, record_header.as_mut(), cancel)?;
+        if u32::from_be_bytes(record_header[..4].try_into().expect("exact record header"))
+            != record.index
+            || u32::from_be_bytes(record_header[4..].try_into().expect("exact record header"))
+                as usize
+                != record.ciphertext_length
+        {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        let mut ciphertext = Zeroizing::new(vec![0_u8; record.ciphertext_length]);
+        read_exact_at(
+            source,
+            record.body_offset,
+            ciphertext.as_mut_slice(),
+            cancel,
+        )?;
+        let mut tag = Zeroizing::new([0_u8; 16]);
+        read_exact_at(source, record.tag_offset, tag.as_mut(), cancel)?;
+        identity.update(record_header.as_slice());
+        identity.update(ciphertext.as_slice());
+        identity.update(tag.as_slice());
+        let key_input = record_context_parts(
+            structure.header.as_slice(),
+            record.index,
+            record.ciphertext_length,
+            structure.records.len(),
+            "sealed-carrier-record-key-context/v1",
+        )?;
+        let record_key = kmac(
+            record_root,
+            &key_input,
+            32,
+            "QV-v3 sealed carrier record key",
+            counters,
+        )?;
+        let aad = record_context_parts(
+            structure.header.as_slice(),
+            record.index,
+            record.ciphertext_length,
+            structure.records.len(),
+            "sealed-carrier-record-aad/v1",
+        )?;
+        let mut nonce = Zeroizing::new([0_u8; 12]);
+        nonce[..8].copy_from_slice(nonce_prefix);
+        nonce[8..].copy_from_slice(&record.index.to_be_bytes());
+        let mut sealed = Zeroizing::new(Vec::with_capacity(record.ciphertext_length + 16));
+        sealed.extend_from_slice(ciphertext.as_slice());
+        sealed.extend_from_slice(tag.as_slice());
+        counters.gcm_decrypt_calls = counters
+            .gcm_decrypt_calls
+            .checked_add(1)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        let cipher = Aes256Gcm::new_from_slice(record_key.as_slice())
+            .map_err(|_| M2Error::new(M2ErrorCode::LockedOrCorrupt))?;
+        let gcm_nonce = Aes256GcmNonce::try_from(nonce.as_slice())
+            .map_err(|_| M2Error::new(M2ErrorCode::LockedOrCorrupt))?;
+        let plaintext = Zeroizing::new(
+            cipher
+                .decrypt(
+                    &gcm_nonce,
+                    Payload {
+                        msg: sealed.as_slice(),
+                        aad: &aad,
+                    },
+                )
+                .map_err(|_| M2Error::new(M2ErrorCode::LockedOrCorrupt))?,
+        );
+        if plaintext.len() != record.ciphertext_length {
+            return fail(M2ErrorCode::LockedOrCorrupt);
+        }
+        check_cancelled(cancel)?;
+        if let Some(router) = router.as_deref_mut() {
+            router.push(plaintext.as_slice(), route_fragment, cancel)?;
+        }
+    }
+    if source.total_byte_length() != structure.total_byte_length {
+        return fail(M2ErrorCode::StagingFailed);
+    }
+    check_cancelled(cancel)?;
+    Ok(identity.finalize().into())
+}
+
+fn coarsen_source_open<T>(result: M2Result<T>) -> M2Result<T> {
+    result.map_err(|error| match error.code() {
+        M2ErrorCode::Cancelled | M2ErrorCode::ResourceLimit => error,
+        _ => M2Error::new(M2ErrorCode::LockedOrCorrupt),
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SourceBackedQvcsCapsuleInfo {
+    pub authenticated_qvfr_spool_handoff: bool,
+    pub decryption_passes: u8,
+    pub fragment_length: u64,
+    pub ordered_join_count: usize,
+    pub ordered_joins_evaluated: bool,
+    pub plaintext_release_enabled: bool,
+    pub source_native: bool,
+    pub spool_counters: SpoolCounters,
+    pub stage9_eligible: bool,
+    pub status: &'static str,
+}
+
+pub struct SourceBackedQvcsCapsule<S: ExploratoryTransactionalStore> {
+    pub(crate) binding: QvspParticipantBinding,
+    pub(crate) control: AdmittedQvicControl,
+    pub(crate) source_binding_sha3_512: Zeroizing<[u8; 64]>,
+    pub(crate) spool: EncryptedTransactionalSpool<S>,
+}
+
+impl<S: ExploratoryTransactionalStore> SourceBackedQvcsCapsule<S> {
+    pub fn info(&self) -> SourceBackedQvcsCapsuleInfo {
+        SourceBackedQvcsCapsuleInfo {
+            authenticated_qvfr_spool_handoff: true,
+            decryption_passes: 2,
+            fragment_length: self.control.fragment.total_length,
+            ordered_join_count: self.control.ordered_join_count,
+            ordered_joins_evaluated: true,
+            plaintext_release_enabled: false,
+            source_native: true,
+            spool_counters: self.spool.counters(),
+            stage9_eligible: true,
+            status: STATUS,
+        }
+    }
+
+    pub fn rollback(&mut self) -> M2Result<()> {
+        self.spool.rollback()
+    }
+}
+
+pub(crate) struct PreparedQvcsSourceOpen {
+    nonce_prefix: Zeroizing<Vec<u8>>,
+    record_root: Zeroizing<Vec<u8>>,
+    selected_digest: [u8; 64],
+}
+
+pub(crate) fn prepare_authorized_qvcs_source_open(
+    structure: &QvcsSourceStructure,
+    normalized: &NormalizedQvcsCandidates,
+    counters: &mut QvcsOpenCounters,
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<PreparedQvcsSourceOpen> {
+    let mut trials = CarrierTrialSelection::default();
+    for candidate in &normalized.0 {
+        check_cancelled(cancel)?;
+        counters.carrier_decapsulation_calls = counters
+            .carrier_decapsulation_calls
+            .checked_add(1)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        let (shared, mut operation_failed) = match decapsulate(
+            &structure.header[36..1_604],
+            candidate.private_key.as_slice(),
+        ) {
+            Ok(shared) => (Zeroizing::new(shared), false),
+            Err(_) => (Zeroizing::new([0_u8; 32]), true),
+        };
+        let context = key_context_parts(
+            &structure.header[..OUTER_CORE_BYTES],
+            &candidate.claimed_digest,
+        )?;
+        let check = match kmac(
+            shared.as_slice(),
+            &context,
+            32,
+            "QV-v3 sealed carrier key check",
+            counters,
+        ) {
+            Ok(check) => check,
+            Err(_) => {
+                operation_failed = true;
+                Zeroizing::new(vec![0_u8; 32])
+            }
+        };
+        trials.observe(
+            candidate.claimed_digest,
+            &shared,
+            timing_safe_equal(check.as_slice(), &structure.header[1_636..1_668]),
+            operation_failed,
+        );
+    }
+    let (shared, selected_digest) = trials.finish()?;
+    let key_context = key_context_parts(&structure.header[..OUTER_CORE_BYTES], &selected_digest)?;
+    let record_root = kmac(
+        shared.as_slice(),
+        &key_context,
+        32,
+        "QV-v3 sealed carrier record root",
+        counters,
+    )?;
+    let iv_key = kmac(
+        shared.as_slice(),
+        &key_context,
+        32,
+        "QV-v3 sealed carrier IV key",
+        counters,
+    )?;
+    let nonce_prefix = kmac(
+        iv_key.as_slice(),
+        &key_context,
+        8,
+        "QV-v3 sealed carrier nonce prefix",
+        counters,
+    )?;
+    Ok(PreparedQvcsSourceOpen {
+        nonce_prefix,
+        record_root,
+        selected_digest,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn complete_authorized_qvcs_source_open<
+    R: ExploratoryImmutableByteSource + ?Sized,
+    S: ExploratoryTransactionalStore,
+>(
+    source: &mut R,
+    structure: &QvcsSourceStructure,
+    prepared: PreparedQvcsSourceOpen,
+    maximum_authenticated_qvfr_bytes: u64,
+    create_store: impl FnOnce() -> SpoolOperationResult<S>,
+    random_bytes: impl FnOnce(&mut [u8]) -> SpoolOperationResult<()>,
+    counters: &mut QvcsOpenCounters,
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<SourceBackedQvcsCapsule<S>> {
+    if maximum_authenticated_qvfr_bytes == 0
+        || maximum_authenticated_qvfr_bytes > 8_590_659_620
+        || maximum_authenticated_qvfr_bytes > usize::MAX as u64
+    {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let maximum_fragment_bytes = usize::try_from(maximum_authenticated_qvfr_bytes)
+        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    let mut discard_fragment = |_: usize, _: &[u8], _: &mut _| -> M2Result<()> { Ok(()) };
+    let first_identity = Zeroizing::new(coarsen_source_open(decrypt_qvcs_source_pass(
+        source,
+        structure,
+        prepared.record_root.as_slice(),
+        prepared.nonce_prefix.as_slice(),
+        None,
+        &mut discard_fragment,
+        counters,
+        cancel,
+    ))?);
+
+    let mut second_router =
+        QvspStreamRouter::new(structure.padded_plaintext_length, maximum_fragment_bytes)?;
+    let mut store_factory = Some(create_store);
+    let mut random_factory = Some(random_bytes);
+    let mut stager: Option<ExploratoryEncryptedSpoolStager<S>> = None;
+    let mut finished_spool: Option<EncryptedTransactionalSpool<S>> = None;
+    let second_pass = {
+        let mut stage_fragment =
+            |fragment_length: usize, bytes: &[u8], cancel: &mut _| -> M2Result<()> {
+                if stager.is_none() {
+                    stager = Some(begin_exploratory_encrypted_transactional_spool(
+                        SpoolCreateRequest {
+                            maximum_total_plaintext_bytes: maximum_authenticated_qvfr_bytes,
+                            source_binding_sha3_512: first_identity.as_slice(),
+                            spool_purpose: SpoolPurpose::AuthenticatedQvfrFromQvcsPass2,
+                            total_plaintext_length: fragment_length as u64,
+                        },
+                        store_factory
+                            .take()
+                            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+                        random_factory
+                            .take()
+                            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+                        cancel,
+                    )?);
+                }
+                stager
+                    .as_mut()
+                    .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+                    .push(bytes, cancel)
+            };
+        decrypt_qvcs_source_pass(
+            source,
+            structure,
+            prepared.record_root.as_slice(),
+            prepared.nonce_prefix.as_slice(),
+            Some(&mut second_router),
+            &mut stage_fragment,
+            counters,
+            cancel,
+        )
+    };
+    let result = (|| {
+        let second_identity = Zeroizing::new(coarsen_source_open(second_pass)?);
+        let second = coarsen_source_open(second_router.finish())?;
+        if !timing_safe_equal(first_identity.as_slice(), second_identity.as_slice())
+            || !timing_safe_equal(
+                second.recipient_public_key_digest.as_slice(),
+                &prepared.selected_digest,
+            )
+        {
+            return fail(M2ErrorCode::LockedOrCorrupt);
+        }
+        let StreamedQvicControl {
+            closure,
+            descriptor,
+            fragment,
+            share,
+        } = second.control;
+        let admitted = verify_streamed_qvic_control(
+            descriptor,
+            closure,
+            share,
+            StreamedQvfrMetadata {
+                block_count: fragment.block_count,
+                fragment_count: fragment.fragment_count,
+                fragment_digest: *fragment.fragment_digest,
+                fragment_index: fragment.fragment_index,
+                original_length: fragment.original_length,
+                recovery_count: fragment.recovery_count,
+                total_length: u64::try_from(fragment.total_length)
+                    .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+            },
+            QvicCarrier::Sealed(second.binding),
+            &mut *cancel,
+        )?;
+        finished_spool = Some(
+            stager
+                .take()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+                .finish(cancel)?,
+        );
+        if finished_spool
+            .as_ref()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+            .info()
+            .total_plaintext_length
+            != admitted.fragment.total_length
+        {
+            return fail(M2ErrorCode::LockedOrCorrupt);
+        }
+        check_cancelled(cancel)?;
+        Ok(SourceBackedQvcsCapsule {
+            binding: second.binding,
+            control: admitted,
+            source_binding_sha3_512: first_identity,
+            spool: finished_spool
+                .take()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+        })
+    })();
+    if result.is_err() {
+        let mut cleanup_failed = false;
+        if let Some(stager) = stager.as_mut() {
+            if stager.rollback().is_err() {
+                cleanup_failed = true;
+            }
+        }
+        if let Some(spool) = finished_spool.as_mut() {
+            if spool.rollback().is_err() {
+                cleanup_failed = true;
+            }
+        }
+        if cleanup_failed {
+            return fail(M2ErrorCode::LockedOrCorrupt);
+        }
+    }
+    coarsen_source_open(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn open_qvcs_source<
+    R: ExploratoryImmutableByteSource + ?Sized,
+    S: ExploratoryTransactionalStore,
+>(
+    source: &mut R,
+    candidates: &[QvcsCandidate<'_>],
+    maximum_authenticated_qvfr_bytes: u64,
+    authorize_secret_work: impl FnOnce(QvcsSourceResult) -> bool,
+    create_store: impl FnOnce() -> SpoolOperationResult<S>,
+    random_bytes: impl FnOnce(&mut [u8]) -> SpoolOperationResult<()>,
+    counters: &mut QvcsOpenCounters,
+    mut cancel: impl FnMut() -> bool,
+) -> M2Result<SourceBackedQvcsCapsule<S>> {
+    *counters = QvcsOpenCounters::default();
+    if source.total_byte_length() > LOCAL_MAXIMUM_BYTES as u64 {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let structure = read_qvcs_source_structure_internal(source, &mut cancel)?;
+    let public_structure = structure.result()?;
+    check_cancelled(&mut cancel)?;
+    if !authorize_secret_work(public_structure) {
+        return fail(M2ErrorCode::PolicyIneligible);
+    }
+    check_cancelled(&mut cancel)?;
+    if maximum_authenticated_qvfr_bytes == 0
+        || maximum_authenticated_qvfr_bytes > 8_590_659_620
+        || maximum_authenticated_qvfr_bytes > usize::MAX as u64
+    {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let normalized = NormalizedQvcsCandidates(normalize_candidates(candidates, counters)?);
+    let prepared =
+        prepare_authorized_qvcs_source_open(&structure, &normalized, counters, &mut cancel)?;
+    complete_authorized_qvcs_source_open(
+        source,
+        &structure,
+        prepared,
+        maximum_authenticated_qvfr_bytes,
+        create_store,
+        random_bytes,
+        counters,
+        &mut cancel,
+    )
 }
 
 pub fn read_qvcs_structure(bytes: &[u8]) -> M2Result<QvcsResult<'_>> {
@@ -537,164 +1745,6 @@ pub fn read_qvcs_structure(bytes: &[u8]) -> M2Result<QvcsResult<'_>> {
         standalone_framing_validated: true,
         status: STATUS,
     })
-}
-
-pub fn with_opened_qvcs<T>(
-    bytes: &[u8],
-    candidates: &[QvcsCandidate<'_>],
-    authorize_secret_work: impl FnOnce() -> bool,
-    consume: impl FnOnce(&[u8], &super::VerifiedQvicResult<'_>) -> T,
-    counters: &mut QvcsOpenCounters,
-    mut cancel: impl FnMut() -> bool,
-) -> M2Result<T> {
-    *counters = QvcsOpenCounters::default();
-    if cancel() {
-        return fail(M2ErrorCode::Cancelled);
-    }
-    let structure = read_qvcs_structure(bytes)?;
-    if !authorize_secret_work() {
-        return fail(M2ErrorCode::PolicyIneligible);
-    }
-    let normalized = normalize_candidates(candidates, counters)?;
-    let mut trials = CarrierTrialSelection::default();
-    for candidate in &normalized {
-        if cancel() {
-            return fail(M2ErrorCode::Cancelled);
-        }
-        counters.carrier_decapsulation_calls += 1;
-        let (shared, mut operation_failed) =
-            match decapsulate(structure.ml_kem_1024_ciphertext, &candidate.private_key) {
-                Ok(shared) => (Zeroizing::new(shared), false),
-                Err(_) => (Zeroizing::new([0_u8; 32]), true),
-            };
-        let context = key_context(&structure, &candidate.claimed_digest)?;
-        let check = match kmac(
-            shared.as_slice(),
-            &context,
-            32,
-            "QV-v3 sealed carrier key check",
-            counters,
-        ) {
-            Ok(check) => check,
-            Err(_) => {
-                operation_failed = true;
-                Zeroizing::new(vec![0_u8; 32])
-            }
-        };
-        trials.observe(
-            candidate.claimed_digest,
-            &shared,
-            timing_safe_equal(check.as_slice(), structure.key_check),
-            operation_failed,
-        );
-    }
-    let (shared, selected_digest) = trials.finish()?;
-    let key_context = key_context(&structure, &selected_digest)?;
-    let record_root = kmac(
-        shared.as_slice(),
-        &key_context,
-        32,
-        "QV-v3 sealed carrier record root",
-        counters,
-    )?;
-    let iv_key = kmac(
-        shared.as_slice(),
-        &key_context,
-        32,
-        "QV-v3 sealed carrier IV key",
-        counters,
-    )?;
-    let nonce_prefix = kmac(
-        iv_key.as_slice(),
-        &key_context,
-        8,
-        "QV-v3 sealed carrier nonce prefix",
-        counters,
-    )?;
-    let source_identity = sha3_512(bytes);
-    if structure.padded_plaintext_length > TWO_PASS_THRESHOLD_BYTES {
-        let discarded = decrypt_records(
-            &structure,
-            record_root.as_slice(),
-            nonce_prefix.as_slice(),
-            false,
-            counters,
-            &mut cancel,
-        )?;
-        drop(discarded);
-        if !timing_safe_equal(&source_identity, &sha3_512(bytes)) {
-            return fail(M2ErrorCode::LockedOrCorrupt);
-        }
-    }
-    let plaintext = decrypt_records(
-        &structure,
-        record_root.as_slice(),
-        nonce_prefix.as_slice(),
-        true,
-        counters,
-        &mut cancel,
-    )?;
-    if plaintext.len() < 184 || plaintext.get(..4) != Some(b"QVSP") {
-        return fail(M2ErrorCode::LockedOrCorrupt);
-    }
-    let version = u16::from_be_bytes(plaintext[4..6].try_into().expect("exact slice"));
-    let flags = u16::from_be_bytes(plaintext[6..8].try_into().expect("exact slice"));
-    let generation = u16::from_be_bytes(plaintext[8..10].try_into().expect("exact slice"));
-    let suite = u16::from_be_bytes(plaintext[10..12].try_into().expect("exact slice"));
-    let profile = u16::from_be_bytes(plaintext[12..14].try_into().expect("exact slice"));
-    let binding_kind = plaintext[14];
-    let reserved = plaintext[15];
-    let recipient_digest = &plaintext[16..80];
-    let participant_set_digest: [u8; 64] = plaintext[80..144]
-        .try_into()
-        .map_err(|_| M2Error::new(M2ErrorCode::LockedOrCorrupt))?;
-    let participant_id: [u8; 32] = plaintext[144..176]
-        .try_into()
-        .map_err(|_| M2Error::new(M2ErrorCode::LockedOrCorrupt))?;
-    let inner_length = usize::try_from(u64::from_be_bytes(
-        plaintext[176..184].try_into().expect("exact slice"),
-    ))
-    .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
-    let inner_end = 184_usize
-        .checked_add(inner_length)
-        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
-    if version != 1
-        || flags != 0
-        || generation != 3
-        || suite != 1
-        || profile != 1
-        || reserved != 0
-        || !timing_safe_equal(recipient_digest, &selected_digest)
-        || inner_length == 0
-        || inner_end > plaintext.len()
-        || plaintext[inner_end..]
-            .iter()
-            .fold(0_u8, |value, byte| value | byte)
-            != 0
-    {
-        return fail(M2ErrorCode::LockedOrCorrupt);
-    }
-    let binding = QvspParticipantBinding {
-        participant_binding_kind: binding_kind,
-        participant_set_reference_digest: participant_set_digest,
-        participant_id,
-    };
-    let inner = &plaintext[184..inner_end];
-    let verified = verify_qvic_for_carrier(inner, QvicCarrier::Sealed(binding), &mut cancel)
-        .map_err(|error| {
-            if matches!(
-                error.code(),
-                M2ErrorCode::Cancelled | M2ErrorCode::ResourceLimit
-            ) {
-                error
-            } else {
-                M2Error::new(M2ErrorCode::LockedOrCorrupt)
-            }
-        })?;
-    if cancel() {
-        return fail(M2ErrorCode::Cancelled);
-    }
-    Ok(consume(inner, &verified))
 }
 
 #[cfg(test)]

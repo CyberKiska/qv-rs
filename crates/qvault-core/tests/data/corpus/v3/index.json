@@ -47,8 +47,14 @@
   "m2LocalSpoolContextKat": {
     "format": "quantum-vault-v3-m2-local-spool-context-kat/v1",
     "path": "docs/schema/corpus/v3/m2/local-spool-contexts.kat.json",
-    "sha3_512": "cec003ad7996ba3e513ce1b861ac8934c645684177217e10fa6d1871c63de66dced88fc6e62e4384f92ed77d4f949e51e74c27af439073c953d2b6336fd15316",
+    "sha3_512": "0b33f3d4f24992a22473b9068c9964a7a10cc7e0a1f9e91866f0a7023312f1f3f8607684512574bde74b06d9ceacb4683ce6e84d1affa9e6c1b7d597131100a2",
     "status": "proposed-disabled-public-test-constants-not-independent-evidence"
+  },
+  "m2ProviderPreflightKat": {
+    "format": "quantum-vault-v3-m2-provider-preflight-kat/v1",
+    "path": "docs/schema/corpus/v3/m2/provider-preflight.kat.json",
+    "sha3_512": "4a72e04b105954f91451d2b8b6a345a9243a5b491abc4d6c86b1b6c07ce1a4fbce32c15a5f4dae3813580d934f57e64fead0fdec8398c79bae2ca181fd07504e",
+    "status": "exploratory-disabled-public-test-data"
   },
   "m2SealedCarrierContextKat": {
     "format": "quantum-vault-v3-m2-sealed-carrier-context-kat/v1",

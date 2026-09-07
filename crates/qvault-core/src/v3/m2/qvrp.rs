@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::bytes::timing_safe_equal;
 use crate::v3::digest::{
     begin_representation_entry_digest, digest_hash_frame, HashField, HashFieldValue,
-    REPRESENTATION_ENTRY_ID, REPRESENTATION_MANIFEST_ID,
+    RepresentationEntryDigest, REPRESENTATION_ENTRY_ID, REPRESENTATION_MANIFEST_ID,
 };
 use crate::v3::format::{decode_canonical_json, JsonDecoderLimits};
 
@@ -19,6 +19,17 @@ pub const HEADER_BYTES: usize = 24;
 pub const LOCAL_MAXIMUM_BYTES: usize = 8 * 1024 * 1024;
 pub const READ_MAXIMUM_BYTES: usize = 1_048_576;
 pub const WIRE_MAXIMUM_BYTES: u64 = 17_179_869_184;
+/// Advertised M2 recovery maximum for the sum of all representation entry bytes.
+/// This is deliberately distinct from both the in-memory reader threshold and
+/// the much larger wire-format maximum.
+pub const ADVERTISED_AGGREGATE_ENTRY_MAXIMUM_BYTES: u64 = 8_388_608;
+/// Largest QVRP that can encode the advertised aggregate maximum while also
+/// using the wire maxima for the manifest and entry count:
+/// 24-byte header + 1,048,552-byte manifest + 4,096 8-byte entry prefixes +
+/// 8,388,608 entry bytes.
+pub const ADVERTISED_TOTAL_MAXIMUM_BYTES: u64 = 9_469_952;
+const _: () = assert!(ADVERTISED_AGGREGATE_ENTRY_MAXIMUM_BYTES < ADVERTISED_TOTAL_MAXIMUM_BYTES);
+const _: () = assert!(ADVERTISED_TOTAL_MAXIMUM_BYTES < WIRE_MAXIMUM_BYTES);
 const MANIFEST_FIELDS: &[&str] = &["entries", "profile", "salt", "schema", "version"];
 const ENTRY_FIELDS: &[&str] = &["digest", "length", "logicalName", "mediaType"];
 
@@ -75,6 +86,322 @@ pub struct QvrpValidationResult {
     pub release_eligible: bool,
     pub status: &'static str,
     pub total_byte_length: u64,
+}
+
+fn zeroize_json_value(value: &mut Value) {
+    match value {
+        Value::Null => {}
+        Value::Bool(inner) => inner.zeroize(),
+        Value::Number(_) => *value = Value::Null,
+        Value::String(inner) => inner.zeroize(),
+        Value::Array(inner) => {
+            for nested in inner.iter_mut() {
+                zeroize_json_value(nested);
+            }
+            inner.clear();
+        }
+        Value::Object(inner) => {
+            for (mut key, mut nested) in std::mem::take(inner) {
+                key.zeroize();
+                zeroize_json_value(&mut nested);
+            }
+        }
+    }
+}
+
+impl Zeroize for QvrpValidationResult {
+    fn zeroize(&mut self) {
+        self.conforming_bytes_enabled.zeroize();
+        self.entry_count.zeroize();
+        zeroize_json_value(&mut self.manifest);
+        self.manifest_bytes.zeroize();
+        self.manifest_digest.zeroize();
+        self.operationally_enabled.zeroize();
+        self.aggregate_entry_bytes.zeroize();
+        self.production_eligible.zeroize();
+        self.release_eligible.zeroize();
+        self.total_byte_length.zeroize();
+    }
+}
+
+pub(crate) fn enforce_advertised_recovery_total(total: u64) -> M2Result<()> {
+    if total == 0 || total > ADVERTISED_TOTAL_MAXIMUM_BYTES {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    Ok(())
+}
+
+pub(crate) fn enforce_advertised_recovery_aggregate(aggregate: u64) -> M2Result<()> {
+    if aggregate > ADVERTISED_AGGREGATE_ENTRY_MAXIMUM_BYTES {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    Ok(())
+}
+
+pub(crate) struct QvrpStreamValidator {
+    aggregate_entry_bytes: u64,
+    current_entry_digest: Option<RepresentationEntryDigest>,
+    current_entry_remaining: u64,
+    entry_index: usize,
+    expected_total_bytes: u64,
+    header: [u8; HEADER_BYTES],
+    header_offset: usize,
+    manifest_bytes: Zeroizing<Vec<u8>>,
+    manifest_offset: usize,
+    offset: u64,
+    prefix: [u8; 8],
+    prefix_offset: usize,
+    representation: Option<RepresentationManifestResult>,
+    declared_entry_count: u32,
+    declared_payload_length: u64,
+}
+
+impl QvrpStreamValidator {
+    pub(crate) fn new(expected_total_bytes: u64) -> M2Result<Self> {
+        if expected_total_bytes < HEADER_BYTES as u64 {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        if expected_total_bytes > WIRE_MAXIMUM_BYTES {
+            return fail(M2ErrorCode::ResourceLimit);
+        }
+        Ok(Self {
+            aggregate_entry_bytes: 0,
+            current_entry_digest: None,
+            current_entry_remaining: 0,
+            entry_index: 0,
+            expected_total_bytes,
+            header: [0_u8; HEADER_BYTES],
+            header_offset: 0,
+            manifest_bytes: Zeroizing::new(Vec::new()),
+            manifest_offset: 0,
+            offset: 0,
+            prefix: [0_u8; 8],
+            prefix_offset: 0,
+            representation: None,
+            declared_entry_count: 0,
+            declared_payload_length: 0,
+        })
+    }
+
+    fn parse_header(&mut self) -> M2Result<()> {
+        let manifest_length =
+            u32::from_be_bytes(self.header[8..12].try_into().expect("exact header"));
+        self.declared_entry_count =
+            u32::from_be_bytes(self.header[12..16].try_into().expect("exact header"));
+        self.declared_payload_length =
+            u64::from_be_bytes(self.header[16..24].try_into().expect("exact header"));
+        if manifest_length > 1_048_552
+            || self.declared_entry_count > 4_096
+            || self.declared_payload_length > WIRE_MAXIMUM_BYTES
+        {
+            return fail(M2ErrorCode::ResourceLimit);
+        }
+        if &self.header[..4] != b"QVRP"
+            || u16::from_be_bytes(self.header[4..6].try_into().expect("exact header")) != 1
+            || u16::from_be_bytes(self.header[6..8].try_into().expect("exact header")) != 0
+            || manifest_length == 0
+            || self.declared_entry_count == 0
+        {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        let declared_total = (HEADER_BYTES as u64)
+            .checked_add(u64::from(manifest_length))
+            .and_then(|value| {
+                value.checked_add(u64::from(self.declared_entry_count).checked_mul(8)?)
+            })
+            .and_then(|value| value.checked_add(self.declared_payload_length))
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        if declared_total > WIRE_MAXIMUM_BYTES {
+            return fail(M2ErrorCode::ResourceLimit);
+        }
+        if declared_total != self.expected_total_bytes {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        self.manifest_bytes = Zeroizing::new(vec![0_u8; manifest_length as usize]);
+        Ok(())
+    }
+
+    fn parse_manifest(&mut self) -> M2Result<()> {
+        let representation = read_representation_manifest(self.manifest_bytes.as_slice())?;
+        let entries = member(&representation.manifest, "entries")?
+            .as_array()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        if entries.len() != self.declared_entry_count as usize {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        self.representation = Some(representation);
+        Ok(())
+    }
+
+    fn begin_entry(&mut self) -> M2Result<()> {
+        let representation = self
+            .representation
+            .as_ref()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        let entry = member(&representation.manifest, "entries")?
+            .as_array()
+            .and_then(|entries| entries.get(self.entry_index))
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        let length = member(entry, "length")?
+            .as_u64()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        if u64::from_be_bytes(self.prefix) != length {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        self.aggregate_entry_bytes = self
+            .aggregate_entry_bytes
+            .checked_add(length)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        self.current_entry_digest = Some(
+            begin_representation_entry_digest(length)
+                .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?,
+        );
+        self.current_entry_remaining = length;
+        self.prefix.fill(0);
+        self.prefix_offset = 0;
+        if length == 0 {
+            self.finish_entry()?;
+        }
+        Ok(())
+    }
+
+    fn finish_entry(&mut self) -> M2Result<()> {
+        let representation = self
+            .representation
+            .as_ref()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        let entry = member(&representation.manifest, "entries")?
+            .as_array()
+            .and_then(|entries| entries.get(self.entry_index))
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        let actual = self
+            .current_entry_digest
+            .take()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?
+            .finalize()
+            .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        let expected_hex = member(entry, "digest")?["digestValue"]
+            .as_str()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        let mut expected = [0_u8; 64];
+        hex::decode_to_slice(expected_hex, &mut expected)
+            .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        if !timing_safe_equal(&actual, &expected) {
+            return fail(M2ErrorCode::FixityFailed);
+        }
+        self.entry_index = self
+            .entry_index
+            .checked_add(1)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        Ok(())
+    }
+
+    pub(crate) fn push(&mut self, bytes: &[u8], cancel: &mut impl FnMut() -> bool) -> M2Result<()> {
+        if bytes.is_empty() || bytes.len() > READ_MAXIMUM_BYTES {
+            return fail(M2ErrorCode::ResourceLimit);
+        }
+        let end = self
+            .offset
+            .checked_add(
+                u64::try_from(bytes.len()).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+            )
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        if end > self.expected_total_bytes {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        let mut cursor = 0_usize;
+        while cursor < bytes.len() {
+            check_cancelled(cancel)?;
+            if self.header_offset < self.header.len() {
+                let count = (bytes.len() - cursor).min(self.header.len() - self.header_offset);
+                self.header[self.header_offset..self.header_offset + count]
+                    .copy_from_slice(&bytes[cursor..cursor + count]);
+                self.header_offset += count;
+                cursor += count;
+                if self.header_offset == self.header.len() {
+                    self.parse_header()?;
+                }
+                continue;
+            }
+            if self.manifest_offset < self.manifest_bytes.len() {
+                let count =
+                    (bytes.len() - cursor).min(self.manifest_bytes.len() - self.manifest_offset);
+                self.manifest_bytes[self.manifest_offset..self.manifest_offset + count]
+                    .copy_from_slice(&bytes[cursor..cursor + count]);
+                self.manifest_offset += count;
+                cursor += count;
+                if self.manifest_offset == self.manifest_bytes.len() {
+                    self.parse_manifest()?;
+                }
+                continue;
+            }
+            if self.entry_index >= self.declared_entry_count as usize {
+                return fail(M2ErrorCode::FormatInvalid);
+            }
+            if self.current_entry_digest.is_none() {
+                let count = (bytes.len() - cursor).min(self.prefix.len() - self.prefix_offset);
+                self.prefix[self.prefix_offset..self.prefix_offset + count]
+                    .copy_from_slice(&bytes[cursor..cursor + count]);
+                self.prefix_offset += count;
+                cursor += count;
+                if self.prefix_offset == self.prefix.len() {
+                    self.begin_entry()?;
+                }
+                continue;
+            }
+            let count = usize::try_from(
+                self.current_entry_remaining
+                    .min((bytes.len() - cursor) as u64),
+            )
+            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+            if count == 0 {
+                return fail(M2ErrorCode::FormatInvalid);
+            }
+            self.current_entry_digest
+                .as_mut()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?
+                .update(&bytes[cursor..cursor + count])
+                .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+            self.current_entry_remaining -= count as u64;
+            cursor += count;
+            if self.current_entry_remaining == 0 {
+                self.finish_entry()?;
+            }
+        }
+        self.offset = end;
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self) -> M2Result<QvrpValidationResult> {
+        if self.offset != self.expected_total_bytes
+            || self.header_offset != self.header.len()
+            || self.manifest_offset != self.manifest_bytes.len()
+            || self.entry_index != self.declared_entry_count as usize
+            || self.current_entry_digest.is_some()
+            || self.current_entry_remaining != 0
+            || self.prefix_offset != 0
+            || self.aggregate_entry_bytes != self.declared_payload_length
+        {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        let representation = self
+            .representation
+            .take()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        Ok(QvrpValidationResult {
+            conforming_bytes_enabled: false,
+            entry_count: self.declared_entry_count,
+            manifest: representation.manifest,
+            manifest_bytes: representation.canonical_bytes,
+            manifest_digest: representation.digest,
+            operationally_enabled: false,
+            aggregate_entry_bytes: self.aggregate_entry_bytes,
+            production_eligible: false,
+            release_eligible: false,
+            status: STATUS,
+            total_byte_length: self.expected_total_bytes,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -614,4 +941,42 @@ pub fn read_qvrp(bytes: &[u8]) -> M2Result<QvrpResult<'_>> {
         release_eligible: false,
         status: STATUS,
     })
+}
+
+#[cfg(test)]
+mod advertised_recovery_tests {
+    use super::*;
+
+    #[test]
+    fn advertised_recovery_limits_are_distinct_and_exact() {
+        assert_eq!(
+            ADVERTISED_TOTAL_MAXIMUM_BYTES,
+            HEADER_BYTES as u64 + 1_048_552 + (4_096 * 8) + 8_388_608
+        );
+        assert_eq!(enforce_advertised_recovery_total(1), Ok(()));
+        assert_eq!(
+            enforce_advertised_recovery_total(ADVERTISED_TOTAL_MAXIMUM_BYTES),
+            Ok(())
+        );
+        assert_eq!(
+            enforce_advertised_recovery_total(0).unwrap_err().code(),
+            M2ErrorCode::ResourceLimit
+        );
+        assert_eq!(
+            enforce_advertised_recovery_total(ADVERTISED_TOTAL_MAXIMUM_BYTES + 1)
+                .unwrap_err()
+                .code(),
+            M2ErrorCode::ResourceLimit
+        );
+        assert_eq!(
+            enforce_advertised_recovery_aggregate(ADVERTISED_AGGREGATE_ENTRY_MAXIMUM_BYTES),
+            Ok(())
+        );
+        assert_eq!(
+            enforce_advertised_recovery_aggregate(ADVERTISED_AGGREGATE_ENTRY_MAXIMUM_BYTES + 1)
+                .unwrap_err()
+                .code(),
+            M2ErrorCode::ResourceLimit
+        );
+    }
 }

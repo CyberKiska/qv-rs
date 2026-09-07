@@ -8,7 +8,7 @@ use serde_json::Value;
 
 const CORPUS_ROOT: &str = "tests/data/corpus/v3";
 const INDEX_BYTES: &[u8] = include_bytes!("data/corpus/v3/index.json");
-const INDEX_SHA3_512: &str = "574864f74906421dbdbcee319745886da014686fa5523be5d42321813b800a57559f6738f7b312120ed63ca3401dc3c0e4fc2beea3480708599811c019d1ea15";
+const INDEX_SHA3_512: &str = "5e576ea2ab25050c30c74ef2192a5d699fc2ae92efde36afde7482c2df67d65c0ba6abc840c9fc640dac9352cef03363a7974826cbbb3783b05aa892921f4a71";
 const RUST_HANDLER_TEST_TARGETS: &[(&str, &str)] = &[
     ("crypto-suite-composition", "v3_crypto_corpus.rs"),
     ("format-decoder", "v3_format_corpus.rs"),
@@ -16,9 +16,9 @@ const RUST_HANDLER_TEST_TARGETS: &[(&str, &str)] = &[
     ("m2-qenc-records", "v3_m2_parser_parity.rs"),
     ("m2-qvcl-graph", "v3_m2_parser_parity.rs"),
     ("m2-qvic-joins", "v3_m2_parser_parity.rs"),
-    ("m2-qvcs-open", "v3_m2_qvcs_open.rs"),
-    ("m2-sealed-recovery", "v3_m2_recovery.rs"),
-    ("m2-recovery-pipeline", "v3_m2_recovery.rs"),
+    ("m2-qvcs-open", "v3_m2_source_carriers.rs"),
+    ("m2-sealed-recovery", "v3_m2_transactional_recovery.rs"),
+    ("m2-recovery-pipeline", "v3_m2_transactional_recovery.rs"),
     ("m2-structural-readers", "v3_m2_parser_parity.rs"),
     ("ml-kem-key-object", "v3_crypto_corpus.rs"),
     ("preimage-identities", "v3_live_corpus.rs"),

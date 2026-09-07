@@ -1,13 +1,16 @@
+use std::cell::RefCell;
 use std::io::Read;
 
 use aes_gcm::aead::{AeadCore, AeadInOut, KeyInit, Tag as AeadTag};
 use aes_gcm::{Aes256Gcm, Nonce};
-use tiny_keccak::{Hasher, Sha3};
+use serde_json::Value;
+use sha3::{Digest, Sha3_512};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::bytes::timing_safe_equal;
+use crate::v3::digest::{begin_representation_entry_digest, RepresentationEntryDigest};
 
-use super::{fail, M2Error, M2ErrorCode, M2Result, STATUS};
+use super::{fail, read_representation_manifest, M2Error, M2ErrorCode, M2Result, STATUS};
 
 pub const RECORD_MAXIMUM_BYTES: usize = 1_048_576;
 pub const TRANSACTIONAL_SPOOL_STATUS: &str = STATUS;
@@ -30,6 +33,7 @@ pub type SpoolOperationResult<T> = std::result::Result<T, SpoolOperationError>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SpoolPurpose {
     AuthenticatedQvfrFromQvcsPass2,
+    AuthenticatedQvfrFromQvctSource,
     ReconstructedQvplBeforePayloadAuthentication,
     ValidatedQvrpBeforeStage12Release,
 }
@@ -38,6 +42,7 @@ impl SpoolPurpose {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::AuthenticatedQvfrFromQvcsPass2 => "authenticated-qvfr-from-qvcs-pass2",
+            Self::AuthenticatedQvfrFromQvctSource => "authenticated-qvfr-from-qvct-source",
             Self::ReconstructedQvplBeforePayloadAuthentication => {
                 "reconstructed-qvpl-before-payload-authentication"
             }
@@ -47,7 +52,9 @@ impl SpoolPurpose {
 
     const fn maximum_total_bytes(self) -> u64 {
         match self {
-            Self::AuthenticatedQvfrFromQvcsPass2 => 8_590_659_620,
+            Self::AuthenticatedQvfrFromQvcsPass2 | Self::AuthenticatedQvfrFromQvctSource => {
+                8_590_659_620
+            }
             Self::ValidatedQvrpBeforeStage12Release => 17_179_869_184,
             Self::ReconstructedQvplBeforePayloadAuthentication => 17_181_311_000,
         }
@@ -55,7 +62,7 @@ impl SpoolPurpose {
 
     const fn maximum_record_count(self) -> u32 {
         match self {
-            Self::AuthenticatedQvfrFromQvcsPass2 => 8_193,
+            Self::AuthenticatedQvfrFromQvcsPass2 | Self::AuthenticatedQvfrFromQvctSource => 8_193,
             Self::ValidatedQvrpBeforeStage12Release => 16_384,
             Self::ReconstructedQvplBeforePayloadAuthentication => 16_386,
         }
@@ -111,6 +118,23 @@ pub struct PublicationInfo {
     pub total_plaintext_length: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct QvrpPublicationAuthorization {
+    pub aggregate_entry_bytes: u64,
+    pub entry_count: u32,
+    pub representation_manifest_digest: [u8; 64],
+    pub spool_info: SpoolInfo,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct QvrpEntryPublicationContext<'a> {
+    pub expected_byte_length: u64,
+    pub index: u32,
+    pub logical_name: &'a str,
+    pub media_type: Option<&'a str>,
+    pub representation_entry_digest: &'a [u8; 64],
+}
+
 pub trait ExploratoryTransactionalStore {
     /// Appends bytes to a transaction-private object. Implementations must not
     /// make staged bytes visible outside the transaction and must not panic.
@@ -146,11 +170,189 @@ pub trait ExploratoryStagedPublication {
     ) -> SpoolOperationResult<bool>;
 }
 
+pub trait ExploratoryQvrpStagedPublication {
+    type EntryTransaction;
+    type Transaction;
+
+    /// Begins one transaction whose entries remain invisible until `commit`.
+    fn begin(
+        &mut self,
+        authorization: QvrpPublicationAuthorization,
+    ) -> SpoolOperationResult<Self::Transaction>;
+    fn begin_entry(
+        &mut self,
+        transaction: &mut Self::Transaction,
+        context: QvrpEntryPublicationContext<'_>,
+    ) -> SpoolOperationResult<Self::EntryTransaction>;
+    /// Destroys a begun but unfinished entry. Implementations must wipe or
+    /// otherwise make transaction-private partial bytes irrecoverable.
+    fn rollback_entry(
+        &mut self,
+        transaction: &mut Self::Transaction,
+        entry: &mut Self::EntryTransaction,
+    ) -> SpoolOperationResult<bool>;
+    /// This is the sole visibility boundary. `Ok(true)` means every entry is
+    /// visible; all other results must leave the transaction rollback-safe.
+    fn commit(&mut self, transaction: &mut Self::Transaction) -> SpoolOperationResult<bool>;
+    fn finish(
+        &mut self,
+        transaction: &mut Self::Transaction,
+        authorization: QvrpPublicationAuthorization,
+    ) -> SpoolOperationResult<bool>;
+    fn finish_entry(
+        &mut self,
+        transaction: &mut Self::Transaction,
+        entry: &mut Self::EntryTransaction,
+        context: QvrpEntryPublicationContext<'_>,
+    ) -> SpoolOperationResult<bool>;
+    fn rollback(&mut self, transaction: &mut Self::Transaction) -> SpoolOperationResult<bool>;
+    fn write_entry(
+        &mut self,
+        transaction: &mut Self::Transaction,
+        entry: &mut Self::EntryTransaction,
+        bytes: &[u8],
+        offset: u64,
+        context: QvrpEntryPublicationContext<'_>,
+    ) -> SpoolOperationResult<bool>;
+}
+
 #[derive(Clone, Copy)]
 struct Geometry {
     ciphertext_bytes: u64,
     record_count: u32,
     total_plaintext_length: u64,
+}
+
+struct PrivateJson(Value);
+
+impl Drop for PrivateJson {
+    fn drop(&mut self) {
+        fn wipe(value: &mut Value) {
+            match value {
+                Value::String(value) => value.zeroize(),
+                Value::Array(values) => values.iter_mut().for_each(wipe),
+                Value::Object(values) => values.values_mut().for_each(wipe),
+                Value::Null | Value::Bool(_) | Value::Number(_) => {}
+            }
+        }
+        wipe(&mut self.0);
+    }
+}
+
+struct ExpectedQvrpEntry {
+    digest: Zeroizing<[u8; 64]>,
+    expected_byte_length: u64,
+    logical_name: Zeroizing<String>,
+    media_type: Option<Zeroizing<String>>,
+}
+
+impl ExpectedQvrpEntry {
+    fn publication_context(&self, index: u32) -> QvrpEntryPublicationContext<'_> {
+        QvrpEntryPublicationContext {
+            expected_byte_length: self.expected_byte_length,
+            index,
+            logical_name: self.logical_name.as_str(),
+            media_type: self.media_type.as_deref().map(String::as_str),
+            representation_entry_digest: &self.digest,
+        }
+    }
+}
+
+struct ExpectedQvrp {
+    aggregate_entry_bytes: u64,
+    control_bytes: Zeroizing<Vec<u8>>,
+    entries: Vec<ExpectedQvrpEntry>,
+    representation_manifest_digest: Zeroizing<[u8; 64]>,
+}
+
+impl ExpectedQvrp {
+    fn authorization(&self, spool_info: SpoolInfo) -> M2Result<QvrpPublicationAuthorization> {
+        Ok(QvrpPublicationAuthorization {
+            aggregate_entry_bytes: self.aggregate_entry_bytes,
+            entry_count: u32::try_from(self.entries.len())
+                .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+            representation_manifest_digest: *self.representation_manifest_digest,
+            spool_info,
+        })
+    }
+}
+
+fn prepare_expected_qvrp(
+    manifest_bytes: &[u8],
+    expected_manifest_digest: &[u8; 64],
+    total_plaintext_length: u64,
+) -> M2Result<ExpectedQvrp> {
+    let representation = read_representation_manifest(manifest_bytes)?;
+    let canonical_bytes = Zeroizing::new(representation.canonical_bytes);
+    let manifest = PrivateJson(representation.manifest);
+    let representation_manifest_digest = Zeroizing::new(representation.digest);
+    if !timing_safe_equal(canonical_bytes.as_slice(), manifest_bytes)
+        || !timing_safe_equal(
+            representation_manifest_digest.as_slice(),
+            expected_manifest_digest,
+        )
+    {
+        return fail(M2ErrorCode::FixityFailed);
+    }
+    let manifest_entries = manifest.0["entries"]
+        .as_array()
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let mut aggregate_entry_bytes = 0_u64;
+    let mut entries = Vec::with_capacity(manifest_entries.len());
+    for entry in manifest_entries {
+        let expected_byte_length = entry["length"]
+            .as_u64()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        aggregate_entry_bytes = aggregate_entry_bytes
+            .checked_add(expected_byte_length)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        let logical_name = entry["logicalName"]
+            .as_str()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        let media_type = match &entry["mediaType"] {
+            Value::Null => None,
+            Value::String(value) => Some(Zeroizing::new(value.clone())),
+            _ => return fail(M2ErrorCode::FormatInvalid),
+        };
+        let digest_hex = entry["digest"]["digestValue"]
+            .as_str()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        let mut digest = Zeroizing::new([0_u8; 64]);
+        hex::decode_to_slice(digest_hex, digest.as_mut_slice())
+            .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        entries.push(ExpectedQvrpEntry {
+            digest,
+            expected_byte_length,
+            logical_name: Zeroizing::new(logical_name.to_owned()),
+            media_type,
+        });
+    }
+    let manifest_length = u32::try_from(manifest_bytes.len())
+        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    let entry_count =
+        u32::try_from(entries.len()).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    let declared_total = 24_u64
+        .checked_add(u64::from(manifest_length))
+        .and_then(|value| value.checked_add(u64::from(entry_count).checked_mul(8)?))
+        .and_then(|value| value.checked_add(aggregate_entry_bytes))
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    if declared_total != total_plaintext_length {
+        return fail(M2ErrorCode::FixityFailed);
+    }
+    let mut control_bytes = Zeroizing::new(Vec::with_capacity(24 + manifest_bytes.len()));
+    control_bytes.extend_from_slice(b"QVRP");
+    control_bytes.extend_from_slice(&1_u16.to_be_bytes());
+    control_bytes.extend_from_slice(&0_u16.to_be_bytes());
+    control_bytes.extend_from_slice(&manifest_length.to_be_bytes());
+    control_bytes.extend_from_slice(&entry_count.to_be_bytes());
+    control_bytes.extend_from_slice(&aggregate_entry_bytes.to_be_bytes());
+    control_bytes.extend_from_slice(manifest_bytes);
+    Ok(ExpectedQvrp {
+        aggregate_entry_bytes,
+        control_bytes,
+        entries,
+        representation_manifest_digest,
+    })
 }
 
 fn checked_geometry(
@@ -309,10 +511,8 @@ fn record_header(record_index: u32, plaintext_length: usize) -> M2Result<[u8; 8]
     Ok(output)
 }
 
-fn finalize_sha3_512(hasher: Sha3) -> [u8; 64] {
-    let mut output = [0_u8; 64];
-    hasher.finalize(&mut output);
-    output
+fn finalize_sha3_512(hasher: Sha3_512) -> [u8; 64] {
+    hasher.finalize().into()
 }
 
 pub struct EncryptedTransactionalSpool<S: ExploratoryTransactionalStore> {
@@ -326,6 +526,175 @@ pub struct EncryptedTransactionalSpool<S: ExploratoryTransactionalStore> {
     source_binding_sha3_512: Zeroizing<[u8; 64]>,
     spool_purpose: SpoolPurpose,
     store: S,
+}
+
+pub(crate) struct ExploratoryEncryptedSpoolStager<S: ExploratoryTransactionalStore> {
+    ciphertext_hasher: Sha3_512,
+    next_record_index: u32,
+    pending_plaintext: Zeroizing<Vec<u8>>,
+    received_plaintext_bytes: u64,
+    spool: EncryptedTransactionalSpool<S>,
+}
+
+pub(crate) struct AuthenticatedSpoolReader<'a, S: ExploratoryTransactionalStore> {
+    cached_plaintext: Zeroizing<Vec<u8>>,
+    cached_record_index: Option<u32>,
+    ciphertext_hasher: Sha3_512,
+    next_ciphertext_offset: u64,
+    next_record_index: u32,
+    next_plaintext_offset: u64,
+    spool: &'a mut EncryptedTransactionalSpool<S>,
+}
+
+fn initialize_spool<S: ExploratoryTransactionalStore>(
+    request: SpoolCreateRequest<'_>,
+    create_store: impl FnOnce() -> SpoolOperationResult<S>,
+    random_bytes: impl FnOnce(&mut [u8]) -> SpoolOperationResult<()>,
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<EncryptedTransactionalSpool<S>> {
+    let geometry = checked_geometry(
+        request.spool_purpose,
+        request.total_plaintext_length,
+        request.maximum_total_plaintext_bytes,
+    )?;
+    let source_binding: [u8; 64] = request
+        .source_binding_sha3_512
+        .try_into()
+        .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    check_cancelled(cancel)?;
+    let mut random_material = Zeroizing::new([0_u8; 40]);
+    random_bytes(random_material.as_mut()).map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?;
+    check_cancelled(cancel)?;
+    let store = create_store().map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?;
+    let mut key = Zeroizing::new([0_u8; 32]);
+    key.copy_from_slice(&random_material[..32]);
+    let mut nonce_prefix = Zeroizing::new([0_u8; 8]);
+    nonce_prefix.copy_from_slice(&random_material[32..]);
+    let mut spool = EncryptedTransactionalSpool {
+        counters: SpoolCounters::default(),
+        destroyed: false,
+        frozen_ciphertext_sha3_512: Zeroizing::new([0_u8; 64]),
+        geometry,
+        in_use: false,
+        key,
+        nonce_prefix,
+        source_binding_sha3_512: Zeroizing::new(source_binding),
+        spool_purpose: request.spool_purpose,
+        store,
+    };
+    if let Err(error) = check_cancelled(cancel) {
+        if spool.cleanup().is_err() {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        return Err(error);
+    }
+    Ok(spool)
+}
+
+pub(crate) fn begin_exploratory_encrypted_transactional_spool<S: ExploratoryTransactionalStore>(
+    request: SpoolCreateRequest<'_>,
+    create_store: impl FnOnce() -> SpoolOperationResult<S>,
+    random_bytes: impl FnOnce(&mut [u8]) -> SpoolOperationResult<()>,
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<ExploratoryEncryptedSpoolStager<S>> {
+    Ok(ExploratoryEncryptedSpoolStager {
+        ciphertext_hasher: Sha3_512::new(),
+        next_record_index: 0,
+        pending_plaintext: Zeroizing::new(Vec::with_capacity(RECORD_MAXIMUM_BYTES)),
+        received_plaintext_bytes: 0,
+        spool: initialize_spool(request, create_store, random_bytes, cancel)?,
+    })
+}
+
+impl<S: ExploratoryTransactionalStore> ExploratoryEncryptedSpoolStager<S> {
+    pub(crate) fn rollback(&mut self) -> M2Result<()> {
+        self.pending_plaintext.zeroize();
+        self.pending_plaintext.clear();
+        self.spool.rollback()
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        mut bytes: &[u8],
+        cancel: &mut impl FnMut() -> bool,
+    ) -> M2Result<()> {
+        if bytes.is_empty() {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        let next_received = self
+            .received_plaintext_bytes
+            .checked_add(
+                u64::try_from(bytes.len()).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+            )
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        if next_received > self.spool.geometry.total_plaintext_length {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        while !bytes.is_empty() {
+            check_cancelled(cancel)?;
+            let expected = record_length(self.spool.geometry, self.next_record_index)?;
+            let available = expected
+                .checked_sub(self.pending_plaintext.len())
+                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?;
+            let count = available.min(bytes.len());
+            self.pending_plaintext.extend_from_slice(&bytes[..count]);
+            bytes = &bytes[count..];
+            if self.pending_plaintext.len() == expected {
+                self.spool.counters.maximum_plaintext_record_bytes = self
+                    .spool
+                    .counters
+                    .maximum_plaintext_record_bytes
+                    .max(expected);
+                self.spool.encrypt_record(
+                    &mut self.pending_plaintext,
+                    self.next_record_index,
+                    &mut self.ciphertext_hasher,
+                    cancel,
+                )?;
+                self.pending_plaintext.zeroize();
+                self.pending_plaintext = Zeroizing::new(Vec::with_capacity(RECORD_MAXIMUM_BYTES));
+                self.next_record_index = self
+                    .next_record_index
+                    .checked_add(1)
+                    .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+            }
+        }
+        self.received_plaintext_bytes = next_received;
+        Ok(())
+    }
+
+    pub(crate) fn finish(
+        mut self,
+        cancel: &mut impl FnMut() -> bool,
+    ) -> M2Result<EncryptedTransactionalSpool<S>> {
+        let result = (|| {
+            check_cancelled(cancel)?;
+            if self.received_plaintext_bytes != self.spool.geometry.total_plaintext_length
+                || self.next_record_index != self.spool.geometry.record_count
+                || !self.pending_plaintext.is_empty()
+            {
+                return fail(M2ErrorCode::StagingFailed);
+            }
+            if !self
+                .spool
+                .store
+                .finish(self.spool.geometry.ciphertext_bytes)
+                .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?
+            {
+                return fail(M2ErrorCode::StagingFailed);
+            }
+            check_cancelled(cancel)
+        })();
+        if let Err(error) = result {
+            if self.rollback().is_err() {
+                return fail(M2ErrorCode::StagingFailed);
+            }
+            return Err(error);
+        }
+        self.spool.frozen_ciphertext_sha3_512 =
+            Zeroizing::new(finalize_sha3_512(self.ciphertext_hasher));
+        Ok(self.spool)
+    }
 }
 
 impl<S: ExploratoryTransactionalStore> EncryptedTransactionalSpool<S> {
@@ -348,7 +717,39 @@ impl<S: ExploratoryTransactionalStore> EncryptedTransactionalSpool<S> {
         self.counters
     }
 
-    fn append(&mut self, bytes: &[u8], hasher: &mut Sha3) -> M2Result<()> {
+    pub(crate) fn authenticated_reader(
+        &mut self,
+        expected_source_binding_sha3_512: &[u8],
+        expected_spool_purpose: SpoolPurpose,
+        cancel: &mut impl FnMut() -> bool,
+    ) -> M2Result<AuthenticatedSpoolReader<'_, S>> {
+        if self.destroyed {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        if self.in_use {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        self.in_use = true;
+        let result = (|| {
+            self.verify_context(expected_source_binding_sha3_512, expected_spool_purpose)?;
+            check_cancelled(cancel)
+        })();
+        if let Err(error) = result {
+            self.in_use = false;
+            return Err(error);
+        }
+        Ok(AuthenticatedSpoolReader {
+            cached_plaintext: Zeroizing::new(Vec::new()),
+            cached_record_index: None,
+            ciphertext_hasher: Sha3_512::new(),
+            next_ciphertext_offset: 0,
+            next_record_index: 0,
+            next_plaintext_offset: 0,
+            spool: self,
+        })
+    }
+
+    fn append(&mut self, bytes: &[u8], hasher: &mut Sha3_512) -> M2Result<()> {
         if !self
             .store
             .append(bytes)
@@ -364,7 +765,7 @@ impl<S: ExploratoryTransactionalStore> EncryptedTransactionalSpool<S> {
         &mut self,
         record: &mut Zeroizing<Vec<u8>>,
         record_index: u32,
-        hasher: &mut Sha3,
+        hasher: &mut Sha3_512,
         cancel: &mut impl FnMut() -> bool,
     ) -> M2Result<()> {
         check_cancelled(cancel)?;
@@ -403,7 +804,7 @@ impl<S: ExploratoryTransactionalStore> EncryptedTransactionalSpool<S> {
         source: &mut impl Read,
         cancel: &mut impl FnMut() -> bool,
     ) -> M2Result<()> {
-        let mut hasher = Sha3::v512();
+        let mut hasher = Sha3_512::new();
         for record_index in 0..self.geometry.record_count {
             let expected_length = record_length(self.geometry, record_index)?;
             let mut record = Zeroizing::new(vec![0_u8; expected_length]);
@@ -459,24 +860,31 @@ impl<S: ExploratoryTransactionalStore> EncryptedTransactionalSpool<S> {
             return fail(M2ErrorCode::StagingFailed);
         }
         let mut output = vec![0_u8; length];
-        let mut copied = 0;
-        while copied < length {
-            check_cancelled(cancel)?;
-            let current_offset = offset
-                .checked_add(
-                    u64::try_from(copied).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
-                )
-                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
-            let count = self
-                .store
-                .read_at(current_offset, &mut output[copied..])
-                .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?;
-            check_cancelled(cancel)?;
-            if count == 0 || count > length - copied {
-                output.zeroize();
-                return fail(M2ErrorCode::StagingFailed);
+        let result = (|| {
+            let mut copied = 0;
+            while copied < length {
+                check_cancelled(cancel)?;
+                let current_offset = offset
+                    .checked_add(
+                        u64::try_from(copied)
+                            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+                    )
+                    .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                let count = self
+                    .store
+                    .read_at(current_offset, &mut output[copied..])
+                    .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?;
+                check_cancelled(cancel)?;
+                if count == 0 || count > length - copied {
+                    return fail(M2ErrorCode::StagingFailed);
+                }
+                copied += count;
             }
-            copied += count;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            output.zeroize();
+            return Err(error);
         }
         Ok(output)
     }
@@ -502,7 +910,7 @@ impl<S: ExploratoryTransactionalStore> EncryptedTransactionalSpool<S> {
         consume: &mut dyn FnMut(&[u8], PublicationRecordContext) -> M2Result<()>,
         cancel: &mut impl FnMut() -> bool,
     ) -> M2Result<()> {
-        let mut hasher = Sha3::v512();
+        let mut hasher = Sha3_512::new();
         let mut offset = 0_u64;
         for record_index in 0..self.geometry.record_count {
             let expected_length = record_length(self.geometry, record_index)?;
@@ -735,6 +1143,496 @@ impl<S: ExploratoryTransactionalStore> EncryptedTransactionalSpool<S> {
         self.in_use = false;
         result
     }
+
+    pub fn publish_validated_qvrp<P: ExploratoryQvrpStagedPublication>(
+        &mut self,
+        expected_source_binding_sha3_512: &[u8],
+        expected_manifest_bytes: &[u8],
+        expected_manifest_digest: &[u8; 64],
+        publication: &mut P,
+        authorize_publication: impl FnOnce(QvrpPublicationAuthorization) -> bool,
+        cancel: &mut impl FnMut() -> bool,
+    ) -> M2Result<PublicationInfo> {
+        if self.destroyed {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        if self.in_use {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        self.in_use = true;
+        let mut transaction: Option<P::Transaction> = None;
+        let mut entry_transaction: Option<P::EntryTransaction> = None;
+        let mut committed = false;
+        let result = (|| {
+            if self.spool_purpose != SpoolPurpose::ValidatedQvrpBeforeStage12Release {
+                return fail(M2ErrorCode::FormatInvalid);
+            }
+            self.verify_context(
+                expected_source_binding_sha3_512,
+                SpoolPurpose::ValidatedQvrpBeforeStage12Release,
+            )?;
+            let mut no_consume = |_: &[u8], _: PublicationRecordContext| Ok(());
+            self.scan(false, &mut no_consume, cancel)?;
+            let expected = prepare_expected_qvrp(
+                expected_manifest_bytes,
+                expected_manifest_digest,
+                self.geometry.total_plaintext_length,
+            )?;
+            let authorization = expected.authorization(self.info())?;
+            check_cancelled(cancel)?;
+            if !authorize_publication(authorization) {
+                return fail(M2ErrorCode::PolicyIneligible);
+            }
+            check_cancelled(cancel)?;
+            transaction = Some(
+                publication
+                    .begin(authorization)
+                    .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?,
+            );
+            check_cancelled(cancel)?;
+
+            let transaction_ref = transaction
+                .as_mut()
+                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?;
+            let mut control_offset = 0_usize;
+            let mut entry_digest: Option<RepresentationEntryDigest> = None;
+            let mut entry_index = 0_usize;
+            let mut entry_offset = 0_u64;
+            let mut entry_prefix = Zeroizing::new([0_u8; 8]);
+            let mut entry_prefix_offset = 0_usize;
+            let mut received = 0_u64;
+            {
+                let cancel_cell = RefCell::new(&mut *cancel);
+                let mut route = |bytes: &[u8], _: PublicationRecordContext| -> M2Result<()> {
+                    let mut cursor = 0_usize;
+                    while cursor < bytes.len() {
+                        if control_offset < expected.control_bytes.len() {
+                            let count = (bytes.len() - cursor)
+                                .min(expected.control_bytes.len() - control_offset);
+                            if bytes[cursor..cursor + count]
+                                != expected.control_bytes[control_offset..control_offset + count]
+                            {
+                                return fail(M2ErrorCode::StagingFailed);
+                            }
+                            cursor += count;
+                            control_offset += count;
+                            received = received
+                                .checked_add(count as u64)
+                                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                            continue;
+                        }
+                        let entry = expected
+                            .entries
+                            .get(entry_index)
+                            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?;
+                        if entry_prefix_offset < entry_prefix.len() {
+                            let count = (bytes.len() - cursor)
+                                .min(entry_prefix.len() - entry_prefix_offset);
+                            entry_prefix[entry_prefix_offset..entry_prefix_offset + count]
+                                .copy_from_slice(&bytes[cursor..cursor + count]);
+                            cursor += count;
+                            entry_prefix_offset += count;
+                            received = received
+                                .checked_add(count as u64)
+                                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                            if entry_prefix_offset != entry_prefix.len() {
+                                continue;
+                            }
+                            if u64::from_be_bytes(*entry_prefix) != entry.expected_byte_length {
+                                return fail(M2ErrorCode::StagingFailed);
+                            }
+                            entry_prefix.zeroize();
+                            entry_digest = Some(
+                                begin_representation_entry_digest(entry.expected_byte_length)
+                                    .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?,
+                            );
+                            let index = u32::try_from(entry_index)
+                                .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                            let context = entry.publication_context(index);
+                            entry_transaction = Some(
+                                publication
+                                    .begin_entry(transaction_ref, context)
+                                    .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?,
+                            );
+                            if entry.expected_byte_length == 0 {
+                                let actual = entry_digest
+                                    .take()
+                                    .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+                                    .finalize()
+                                    .map_err(|_| M2Error::new(M2ErrorCode::FixityFailed))?;
+                                if !timing_safe_equal(&actual, entry.digest.as_slice()) {
+                                    return fail(M2ErrorCode::FixityFailed);
+                                }
+                                if !publication
+                                    .finish_entry(
+                                        transaction_ref,
+                                        entry_transaction.as_mut().ok_or_else(|| {
+                                            M2Error::new(M2ErrorCode::StagingFailed)
+                                        })?,
+                                        context,
+                                    )
+                                    .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?
+                                {
+                                    return fail(M2ErrorCode::StagingFailed);
+                                }
+                                entry_transaction = None;
+                                entry_index += 1;
+                                entry_prefix_offset = 0;
+                            }
+                            continue;
+                        }
+                        let remaining = entry
+                            .expected_byte_length
+                            .checked_sub(entry_offset)
+                            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?;
+                        let count = usize::try_from(remaining.min((bytes.len() - cursor) as u64))
+                            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                        if count == 0 {
+                            return fail(M2ErrorCode::StagingFailed);
+                        }
+                        let chunk = &bytes[cursor..cursor + count];
+                        entry_digest
+                            .as_mut()
+                            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+                            .update(chunk)
+                            .map_err(|_| M2Error::new(M2ErrorCode::FixityFailed))?;
+                        let index = u32::try_from(entry_index)
+                            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                        let context = entry.publication_context(index);
+                        if !publication
+                            .write_entry(
+                                transaction_ref,
+                                entry_transaction
+                                    .as_mut()
+                                    .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+                                chunk,
+                                entry_offset,
+                                context,
+                            )
+                            .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?
+                        {
+                            return fail(M2ErrorCode::StagingFailed);
+                        }
+                        check_cancelled(&mut || {
+                            let mut callback = cancel_cell.borrow_mut();
+                            (**callback)()
+                        })?;
+                        entry_offset = entry_offset
+                            .checked_add(count as u64)
+                            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                        received = received
+                            .checked_add(count as u64)
+                            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                        cursor += count;
+                        if entry_offset == entry.expected_byte_length {
+                            let actual = entry_digest
+                                .take()
+                                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+                                .finalize()
+                                .map_err(|_| M2Error::new(M2ErrorCode::FixityFailed))?;
+                            if !timing_safe_equal(&actual, entry.digest.as_slice()) {
+                                return fail(M2ErrorCode::FixityFailed);
+                            }
+                            if !publication
+                                .finish_entry(
+                                    transaction_ref,
+                                    entry_transaction
+                                        .as_mut()
+                                        .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+                                    context,
+                                )
+                                .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?
+                            {
+                                return fail(M2ErrorCode::StagingFailed);
+                            }
+                            entry_transaction = None;
+                            entry_index += 1;
+                            entry_offset = 0;
+                            entry_prefix_offset = 0;
+                        }
+                    }
+                    Ok(())
+                };
+                let mut scan_cancel = || {
+                    let mut callback = cancel_cell.borrow_mut();
+                    (**callback)()
+                };
+                self.scan(true, &mut route, &mut scan_cancel)?;
+            }
+            if control_offset != expected.control_bytes.len()
+                || entry_index != expected.entries.len()
+                || entry_offset != 0
+                || entry_prefix_offset != 0
+                || entry_transaction.is_some()
+                || entry_digest.is_some()
+                || received != self.geometry.total_plaintext_length
+            {
+                return fail(M2ErrorCode::StagingFailed);
+            }
+            if !publication
+                .finish(transaction_ref, authorization)
+                .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?
+            {
+                return fail(M2ErrorCode::StagingFailed);
+            }
+            check_cancelled(cancel)?;
+            self.cleanup()?;
+            check_cancelled(cancel)?;
+            if !publication
+                .commit(transaction_ref)
+                .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?
+            {
+                return fail(M2ErrorCode::StagingFailed);
+            }
+            committed = true;
+            Ok(PublicationInfo {
+                cleanup_completed_before_commit: true,
+                committed: true,
+                conforming_bytes_enabled: false,
+                operationally_enabled: false,
+                production_eligible: false,
+                release_eligible: false,
+                status: TRANSACTIONAL_SPOOL_STATUS,
+                total_plaintext_length: self.geometry.total_plaintext_length,
+            })
+        })();
+
+        if result.is_err() {
+            let mut cleanup_failed = false;
+            let mut entry_rollback_failed = false;
+            let mut rollback_failed = false;
+            if let Some(transaction) = transaction.as_mut() {
+                if !committed {
+                    if let Some(entry) = entry_transaction.as_mut() {
+                        entry_rollback_failed = !publication
+                            .rollback_entry(transaction, entry)
+                            .unwrap_or(false);
+                    }
+                    rollback_failed = !publication.rollback(transaction).unwrap_or(false);
+                }
+            }
+            if !self.destroyed {
+                cleanup_failed = self.cleanup().is_err();
+            }
+            if cleanup_failed || entry_rollback_failed || rollback_failed {
+                self.in_use = false;
+                return fail(M2ErrorCode::StagingFailed);
+            }
+        }
+        self.in_use = false;
+        result
+    }
+}
+
+impl<S: ExploratoryTransactionalStore> AuthenticatedSpoolReader<'_, S> {
+    fn load_record(
+        &mut self,
+        record_index: u32,
+        cancel: &mut impl FnMut() -> bool,
+    ) -> M2Result<()> {
+        if self.cached_record_index == Some(record_index) {
+            return Ok(());
+        }
+        let expected_length = record_length(self.spool.geometry, record_index)?;
+        if record_index != self.next_record_index {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        let mut offset = self.next_ciphertext_offset;
+        let header = Zeroizing::new(self.spool.read_exact_at(offset, 8, cancel)?);
+        offset = offset
+            .checked_add(8)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        let stored_index = u32::from_be_bytes(
+            header[..4]
+                .try_into()
+                .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?,
+        );
+        let stored_length = u32::from_be_bytes(
+            header[4..]
+                .try_into()
+                .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?,
+        );
+        if stored_index != record_index
+            || usize::try_from(stored_length).ok() != Some(expected_length)
+        {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        self.ciphertext_hasher.update(header.as_slice());
+        let mut plaintext =
+            Zeroizing::new(self.spool.read_exact_at(offset, expected_length, cancel)?);
+        self.ciphertext_hasher.update(plaintext.as_slice());
+        offset = offset
+            .checked_add(
+                u64::try_from(expected_length)
+                    .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+            )
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        let tag = Zeroizing::new(self.spool.read_exact_at(offset, 16, cancel)?);
+        self.ciphertext_hasher.update(tag.as_slice());
+        offset = offset
+            .checked_add(16)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        let aad = encode_local_spool_record_aad(
+            self.spool.spool_purpose,
+            self.spool.source_binding_sha3_512.as_slice(),
+            record_index,
+            self.spool.geometry.record_count,
+            expected_length,
+            self.spool.geometry.total_plaintext_length,
+        )?;
+        let nonce_bytes = Zeroizing::new(nonce(&self.spool.nonce_prefix, record_index));
+        let gcm_nonce = Aes256GcmNonce::try_from(nonce_bytes.as_slice())
+            .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?;
+        let gcm_tag = AeadTag::<Aes256Gcm>::try_from(tag.as_slice())
+            .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?;
+        let cipher = Aes256Gcm::new_from_slice(self.spool.key.as_slice())
+            .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?;
+        self.spool.counters.decrypt_calls = self
+            .spool
+            .counters
+            .decrypt_calls
+            .checked_add(1)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        cipher
+            .decrypt_inout_detached(&gcm_nonce, &aad, plaintext.as_mut_slice().into(), &gcm_tag)
+            .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?;
+        check_cancelled(cancel)?;
+        self.spool.counters.maximum_plaintext_record_bytes = self
+            .spool
+            .counters
+            .maximum_plaintext_record_bytes
+            .max(expected_length);
+        self.cached_plaintext.zeroize();
+        self.cached_plaintext = plaintext;
+        self.cached_record_index = Some(record_index);
+        self.next_ciphertext_offset = offset;
+        self.next_record_index = self
+            .next_record_index
+            .checked_add(1)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        Ok(())
+    }
+
+    pub(crate) fn read_next_record(
+        &mut self,
+        cancel: &mut impl FnMut() -> bool,
+    ) -> M2Result<Zeroizing<Vec<u8>>> {
+        if self.cached_record_index.is_some()
+            || !self
+                .next_plaintext_offset
+                .is_multiple_of(RECORD_MAXIMUM_BYTES as u64)
+            || self.next_plaintext_offset >= self.spool.geometry.total_plaintext_length
+        {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        let record_index = u32::try_from(self.next_plaintext_offset / RECORD_MAXIMUM_BYTES as u64)
+            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        self.load_record(record_index, cancel)?;
+        let plaintext = std::mem::replace(&mut self.cached_plaintext, Zeroizing::new(Vec::new()));
+        self.cached_record_index = None;
+        self.next_plaintext_offset = self
+            .next_plaintext_offset
+            .checked_add(
+                u64::try_from(plaintext.len())
+                    .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+            )
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        Ok(plaintext)
+    }
+
+    pub(crate) fn read_exact(
+        &mut self,
+        output: &mut [u8],
+        cancel: &mut impl FnMut() -> bool,
+    ) -> M2Result<()> {
+        let result = (|| {
+            let requested = u64::try_from(output.len())
+                .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+            let end = self
+                .next_plaintext_offset
+                .checked_add(requested)
+                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+            if end > self.spool.geometry.total_plaintext_length {
+                return fail(M2ErrorCode::StagingFailed);
+            }
+            let mut copied = 0_usize;
+            while copied < output.len() {
+                check_cancelled(cancel)?;
+                let record_index_u64 = self.next_plaintext_offset / RECORD_MAXIMUM_BYTES as u64;
+                let record_index = u32::try_from(record_index_u64)
+                    .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                self.load_record(record_index, cancel)?;
+                let record_offset =
+                    usize::try_from(self.next_plaintext_offset % RECORD_MAXIMUM_BYTES as u64)
+                        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                let count = (output.len() - copied).min(
+                    self.cached_plaintext
+                        .len()
+                        .checked_sub(record_offset)
+                        .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+                );
+                if count == 0 {
+                    return fail(M2ErrorCode::StagingFailed);
+                }
+                output[copied..copied + count]
+                    .copy_from_slice(&self.cached_plaintext[record_offset..record_offset + count]);
+                copied = copied
+                    .checked_add(count)
+                    .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                self.next_plaintext_offset = self
+                    .next_plaintext_offset
+                    .checked_add(
+                        u64::try_from(count)
+                            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+                    )
+                    .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                if record_offset + count == self.cached_plaintext.len() {
+                    self.cached_plaintext.zeroize();
+                    self.cached_plaintext = Zeroizing::new(Vec::new());
+                    self.cached_record_index = None;
+                }
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            output.zeroize();
+        }
+        result
+    }
+
+    pub(crate) fn finish(mut self, cancel: &mut impl FnMut() -> bool) -> M2Result<()> {
+        check_cancelled(cancel)?;
+        if self.next_plaintext_offset != self.spool.geometry.total_plaintext_length
+            || self.next_record_index != self.spool.geometry.record_count
+            || self.next_ciphertext_offset != self.spool.geometry.ciphertext_bytes
+            || self.cached_record_index.is_some()
+        {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        self.spool
+            .require_eof(self.next_ciphertext_offset, cancel)?;
+        let mut identity = finalize_sha3_512(self.ciphertext_hasher.clone());
+        let identity_matches = timing_safe_equal(
+            identity.as_slice(),
+            self.spool.frozen_ciphertext_sha3_512.as_slice(),
+        );
+        identity.zeroize();
+        if !identity_matches {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        self.cached_plaintext.zeroize();
+        self.cached_record_index = None;
+        self.spool.in_use = false;
+        Ok(())
+    }
+}
+
+impl<S: ExploratoryTransactionalStore> Drop for AuthenticatedSpoolReader<'_, S> {
+    fn drop(&mut self) {
+        self.cached_plaintext.zeroize();
+        self.cached_record_index = None;
+        self.spool.in_use = false;
+    }
 }
 
 impl<S: ExploratoryTransactionalStore> Drop for EncryptedTransactionalSpool<S> {
@@ -755,42 +1653,7 @@ pub fn create_exploratory_encrypted_transactional_spool<
     random_bytes: impl FnOnce(&mut [u8]) -> SpoolOperationResult<()>,
     cancel: &mut impl FnMut() -> bool,
 ) -> M2Result<EncryptedTransactionalSpool<S>> {
-    let geometry = checked_geometry(
-        request.spool_purpose,
-        request.total_plaintext_length,
-        request.maximum_total_plaintext_bytes,
-    )?;
-    let source_binding: [u8; 64] = request
-        .source_binding_sha3_512
-        .try_into()
-        .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
-    check_cancelled(cancel)?;
-    let mut random_material = Zeroizing::new([0_u8; 40]);
-    random_bytes(random_material.as_mut()).map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?;
-    check_cancelled(cancel)?;
-    let store = create_store().map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?;
-    let mut key = Zeroizing::new([0_u8; 32]);
-    key.copy_from_slice(&random_material[..32]);
-    let mut nonce_prefix = Zeroizing::new([0_u8; 8]);
-    nonce_prefix.copy_from_slice(&random_material[32..]);
-    let mut spool = EncryptedTransactionalSpool {
-        counters: SpoolCounters::default(),
-        destroyed: false,
-        frozen_ciphertext_sha3_512: Zeroizing::new([0_u8; 64]),
-        geometry,
-        in_use: false,
-        key,
-        nonce_prefix,
-        source_binding_sha3_512: Zeroizing::new(source_binding),
-        spool_purpose: request.spool_purpose,
-        store,
-    };
-    if let Err(error) = check_cancelled(cancel) {
-        if spool.cleanup().is_err() {
-            return fail(M2ErrorCode::StagingFailed);
-        }
-        return Err(error);
-    }
+    let mut spool = initialize_spool(request, create_store, random_bytes, cancel)?;
     if let Err(error) = spool.stage_source(source, cancel) {
         if spool.cleanup().is_err() {
             return fail(M2ErrorCode::StagingFailed);
@@ -798,4 +1661,100 @@ pub fn create_exploratory_encrypted_transactional_spool<
         return Err(error);
     }
     Ok(spool)
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use std::cell::{Cell, RefCell};
+    use std::io::Cursor;
+    use std::rc::Rc;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct State {
+        bytes: Vec<u8>,
+        removed: bool,
+    }
+
+    struct MemoryStore(Rc<RefCell<State>>);
+
+    impl ExploratoryTransactionalStore for MemoryStore {
+        fn append(&mut self, bytes: &[u8]) -> SpoolOperationResult<bool> {
+            self.0.borrow_mut().bytes.extend_from_slice(bytes);
+            Ok(true)
+        }
+
+        fn finish(&mut self, expected_byte_length: u64) -> SpoolOperationResult<bool> {
+            Ok(self.0.borrow().bytes.len() as u64 == expected_byte_length)
+        }
+
+        fn quarantine(&mut self) -> SpoolOperationResult<bool> {
+            self.remove()
+        }
+
+        fn read_at(&mut self, offset: u64, output: &mut [u8]) -> SpoolOperationResult<usize> {
+            let state = self.0.borrow();
+            let offset = usize::try_from(offset).map_err(|_| SpoolOperationError)?;
+            let remaining = state.bytes.get(offset..).ok_or(SpoolOperationError)?;
+            let count = remaining.len().min(output.len());
+            output[..count].copy_from_slice(&remaining[..count]);
+            Ok(count)
+        }
+
+        fn remove(&mut self) -> SpoolOperationResult<bool> {
+            let mut state = self.0.borrow_mut();
+            state.bytes.zeroize();
+            state.bytes.clear();
+            state.removed = true;
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn authenticated_reader_wipes_partial_cross_record_output_on_cancellation() {
+        let binding = [0x11_u8; 64];
+        let state = Rc::new(RefCell::new(State::default()));
+        let mut plaintext = Cursor::new(vec![0x5a_u8; RECORD_MAXIMUM_BYTES + 16]);
+        let mut spool = create_exploratory_encrypted_transactional_spool(
+            SpoolCreateRequest {
+                maximum_total_plaintext_bytes: (RECORD_MAXIMUM_BYTES + 16) as u64,
+                source_binding_sha3_512: &binding,
+                spool_purpose: SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication,
+                total_plaintext_length: (RECORD_MAXIMUM_BYTES + 16) as u64,
+            },
+            &mut plaintext,
+            || Ok(MemoryStore(state.clone())),
+            |bytes| {
+                bytes.fill(0x33);
+                Ok(())
+            },
+            &mut || false,
+        )
+        .unwrap();
+        let mut reader = spool
+            .authenticated_reader(
+                &binding,
+                SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication,
+                &mut || false,
+            )
+            .unwrap();
+        let mut prefix = Zeroizing::new(vec![0_u8; RECORD_MAXIMUM_BYTES - 8]);
+        reader
+            .read_exact(prefix.as_mut_slice(), &mut || false)
+            .unwrap();
+        let checks = Cell::new(0_u8);
+        let mut output = [0xa5_u8; 16];
+        let error = reader
+            .read_exact(&mut output, &mut || {
+                checks.set(checks.get() + 1);
+                checks.get() == 2
+            })
+            .unwrap_err();
+        assert_eq!(error.code(), M2ErrorCode::Cancelled);
+        assert_eq!(output, [0_u8; 16]);
+        drop(reader);
+        spool.rollback().unwrap();
+        assert!(state.borrow().removed);
+    }
 }

@@ -320,7 +320,7 @@ fn framed_identity(
     })
 }
 
-fn validate_payload_header(bytes: &[u8]) -> QencResult<PayloadHeader> {
+pub(crate) fn validate_payload_header(bytes: &[u8]) -> QencResult<PayloadHeader> {
     let decoded = decode_canonical_json(
         bytes,
         JsonDecoderLimits {

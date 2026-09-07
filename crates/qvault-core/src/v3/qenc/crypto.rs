@@ -1,9 +1,9 @@
 use std::fmt::{Debug, Display, Formatter};
 
-use aes::cipher::{BlockCipherDecrypt, KeyInit};
-use aes::Aes256;
-use aes_gcm::aead::{Aead, AeadCore, Payload};
+use aes_gcm::aead::{Aead, AeadCore, AeadInOut, Payload};
+use aes_gcm::KeyInit;
 use aes_gcm::{Aes256Gcm, Nonce};
+use qvault_openssl_provider::{aes256_kw_unwrap_32, AesKwError};
 use serde_json::Value;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -137,6 +137,12 @@ pub struct AuthenticatedDek {
     payload_identity: [u8; 64],
 }
 
+pub(crate) struct PayloadRecordAuthenticator<'a> {
+    authenticated_dek: &'a AuthenticatedDek,
+    header: &'a PayloadHeader,
+    keys: PayloadKeys,
+}
+
 impl Debug for AuthenticatedDek {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -259,53 +265,13 @@ fn hex_bytes<const N: usize>(value: &str) -> RecoveryResult<[u8; N]> {
 }
 
 fn kmac32(key: &[u8], input: &[u8], customization: &str) -> RecoveryResult<Zeroizing<[u8; 32]>> {
-    let output = Zeroizing::new(
-        kmac256(key, input, 32, customization)
-            .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?,
-    );
+    let output = kmac256(key, input, 32, customization)
+        .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?;
     let fixed = output
         .as_slice()
         .try_into()
         .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?;
     Ok(Zeroizing::new(fixed))
-}
-
-fn aes_kw_unwrap_32(kek: &[u8; 32], wrapped: &[u8; 40]) -> Option<Zeroizing<[u8; 32]>> {
-    let cipher = Aes256::new_from_slice(kek).ok()?;
-    let mut a = <[u8; 8]>::try_from(&wrapped[..8]).ok()?;
-    let mut blocks = [[0_u8; 8]; 4];
-    for (destination, source) in blocks.iter_mut().zip(wrapped[8..].chunks_exact(8)) {
-        destination.copy_from_slice(source);
-    }
-    for round in (0..6).rev() {
-        for offset in (0..4).rev() {
-            let t = u64::try_from((4 * round) + offset + 1).ok()?;
-            let mut first = a;
-            for (left, right) in first.iter_mut().zip(t.to_be_bytes()) {
-                *left ^= right;
-            }
-            let mut block = aes::cipher::Block::<Aes256>::default();
-            block[..8].copy_from_slice(&first);
-            block[8..].copy_from_slice(&blocks[offset]);
-            cipher.decrypt_block(&mut block);
-            a.copy_from_slice(&block[..8]);
-            blocks[offset].copy_from_slice(&block[8..]);
-            first.zeroize();
-            block.zeroize();
-        }
-    }
-    if !timing_safe_equal(&a, &[0xa6_u8; 8]) {
-        a.zeroize();
-        blocks.zeroize();
-        return None;
-    }
-    let mut dek = Zeroizing::new([0_u8; 32]);
-    for (destination, source) in dek.chunks_exact_mut(8).zip(blocks.iter()) {
-        destination.copy_from_slice(source);
-    }
-    a.zeroize();
-    blocks.zeroize();
-    Some(dek)
 }
 
 fn slot_context(
@@ -487,8 +453,10 @@ pub(crate) fn recover_authenticated_dek_observed(
         let kek = kmac32(secret.as_slice(), &context, "QV-v3 slot KEK")?;
         let wrapped = hex_bytes::<40>(string(slot, "wrappedDEK")?)?;
         provider_work();
-        let Some(dek) = aes_kw_unwrap_32(&kek, &wrapped) else {
-            continue;
+        let dek = match aes256_kw_unwrap_32(&kek, &wrapped) {
+            Ok(dek) => dek,
+            Err(AesKwError::IntegrityCheckFailed) => continue,
+            Err(_) => return fail(RecoveryErrorCode::OperationFailed),
         };
         provider_work();
         provider_work();
@@ -544,15 +512,13 @@ fn payload_keys(dek: &[u8; 32], header: &PayloadHeader) -> RecoveryResult<Payloa
     )?;
     let encryption_key = kmac32(dek, &context, "QV-v3 payload encryption key")?;
     let iv_key = kmac32(dek, &context, "QV-v3 payload IV key")?;
-    let prefix = Zeroizing::new(
-        kmac256(
-            iv_key.as_slice(),
-            &header.payload_domain,
-            8,
-            "QV-v3 payload nonce prefix",
-        )
-        .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?,
-    );
+    let prefix = kmac256(
+        iv_key.as_slice(),
+        &header.payload_domain,
+        8,
+        "QV-v3 payload nonce prefix",
+    )
+    .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?;
     let prefix = Zeroizing::new(
         prefix
             .as_slice()
@@ -582,6 +548,74 @@ fn record_aad(
         ],
         4096,
     )
+}
+
+pub(crate) fn begin_payload_record_authentication<'a>(
+    authenticated_dek: &'a AuthenticatedDek,
+    header: &'a PayloadHeader,
+    payload_identity: &[u8; 64],
+    mut provider_work: impl FnMut(),
+) -> RecoveryResult<PayloadRecordAuthenticator<'a>> {
+    if !timing_safe_equal(payload_identity, &authenticated_dek.payload_identity)
+        || !timing_safe_equal(&header.archive_id, &authenticated_dek.archive_id)
+    {
+        return fail(RecoveryErrorCode::FixityFailed);
+    }
+    provider_work();
+    provider_work();
+    provider_work();
+    Ok(PayloadRecordAuthenticator {
+        authenticated_dek,
+        header,
+        keys: payload_keys(&authenticated_dek.dek, header)?,
+    })
+}
+
+impl PayloadRecordAuthenticator<'_> {
+    pub(crate) fn authenticate_record(
+        &self,
+        index: u32,
+        ciphertext: &mut Zeroizing<Vec<u8>>,
+        tag: &[u8; 16],
+        mut provider_work: impl FnMut(),
+        mut cancelled: impl FnMut() -> bool,
+    ) -> RecoveryResult<()> {
+        check_cancelled(&mut cancelled)?;
+        if index >= self.header.chunk_count {
+            return fail(RecoveryErrorCode::FormatInvalid);
+        }
+        let expected_length = if index + 1 < self.header.chunk_count {
+            1_048_576_u64
+        } else {
+            self.header.plaintext_length - (u64::from(self.header.chunk_count - 1) * 1_048_576_u64)
+        };
+        if u64::try_from(ciphertext.len()).ok() != Some(expected_length) {
+            return fail(RecoveryErrorCode::FormatInvalid);
+        }
+        let mut nonce_bytes = [0_u8; 12];
+        nonce_bytes[..8].copy_from_slice(self.keys.nonce_prefix.as_slice());
+        nonce_bytes[8..].copy_from_slice(&index.to_be_bytes());
+        let nonce = Aes256GcmNonce::try_from(nonce_bytes.as_slice())
+            .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?;
+        let aad = record_aad(self.header, index, ciphertext.len())?;
+        let gcm_tag = aes_gcm::aead::Tag::<Aes256Gcm>::try_from(tag.as_slice())
+            .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?;
+        let cipher = Aes256Gcm::new_from_slice(self.keys.encryption.as_slice())
+            .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?;
+        provider_work();
+        cipher
+            .decrypt_inout_detached(&nonce, &aad, ciphertext.as_mut_slice().into(), &gcm_tag)
+            .map_err(|_| RecoveryError::new(RecoveryErrorCode::PayloadAuthenticationFailed))?;
+        nonce_bytes.zeroize();
+        check_cancelled(&mut cancelled)
+    }
+
+    pub(crate) fn info(&self) -> AuthenticatedPayloadInfo {
+        AuthenticatedPayloadInfo {
+            envelope_identity: self.authenticated_dek.envelope_identity,
+            payload_identity: self.authenticated_dek.payload_identity,
+        }
+    }
 }
 
 pub fn with_authenticated_payload<T>(

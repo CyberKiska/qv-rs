@@ -24,13 +24,14 @@ fips205.workspace = true
 getrandom.workspace = true
 ghash.workspace = true
 hex.workspace = true
+qvault-openssl-provider.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sha3.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 time.workspace = true
-tiny-keccak.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

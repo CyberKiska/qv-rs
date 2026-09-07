@@ -1,3 +1,4 @@
+mod byte_source;
 mod qvcl;
 mod qvcs;
 mod qvct;
@@ -6,15 +7,21 @@ mod qvic;
 mod qvrp;
 mod qvsh;
 mod recovery;
+mod recovery_preflight;
 mod spool;
 
 pub use qvcl::{
     read_qvcl, verify_qvcl, QvclEdgeTrace, QvclResult, VerifiedQvclRecord, VerifiedQvclResult,
 };
 pub use qvcs::{
-    read_qvcs_structure, with_opened_qvcs, QvcsCandidate, QvcsOpenCounters, QvcsResult,
+    open_qvcs_source, read_qvcs_structure, read_qvcs_structure_source, QvcsCandidate,
+    QvcsOpenCounters, QvcsResult, QvcsSourceResult, SourceBackedQvcsCapsule,
+    SourceBackedQvcsCapsuleInfo,
 };
-pub use qvct::{read_qvct, QvctResult};
+pub use qvct::{
+    read_qvct, read_qvct_source, verify_qvct_source, QvctResult, QvctSourceResult,
+    VerifiedQvctSource, VerifiedQvctSourceInfo,
+};
 pub use qvfr::{read_qvfr, QvfrResult};
 pub use qvic::{
     read_qvic, verify_qvic, verify_qvic_for_carrier, QvicCarrier, QvicResult,
@@ -23,15 +30,23 @@ pub use qvic::{
 pub use qvrp::{
     read_qvrp, read_representation_manifest, validate_qvrp_read_at, ExploratoryQvrpReadAt,
     QvrpReadAtError, QvrpResult, QvrpValidationResult, RepresentationManifestResult,
+    ADVERTISED_AGGREGATE_ENTRY_MAXIMUM_BYTES as QVRP_ADVERTISED_AGGREGATE_ENTRY_MAXIMUM_BYTES,
+    ADVERTISED_TOTAL_MAXIMUM_BYTES as QVRP_ADVERTISED_TOTAL_MAXIMUM_BYTES,
     READ_MAXIMUM_BYTES as QVRP_READ_MAXIMUM_BYTES, WIRE_MAXIMUM_BYTES as QVRP_WIRE_MAXIMUM_BYTES,
 };
 pub use qvsh::{read_qvsh, QvshResult};
-pub use recovery::{reconstruct_qvic_archive, Stage11Counters, Stage11Info, Stage11Limits};
+pub use recovery::{
+    recover_qvcs_sources_to_transactional_publication,
+    recover_qvct_sources_to_transactional_publication, RecoveryIntent, RecoveryPublicationCounters,
+    Stage10Counters, Stage11Counters, Stage11Limits,
+};
+pub use recovery_preflight::RecoveryPreflightCounters;
 pub use spool::{
     create_exploratory_encrypted_transactional_spool, encode_local_spool_record_aad,
-    EncryptedTransactionalSpool, ExploratoryStagedPublication, ExploratoryTransactionalStore,
-    PublicationInfo, PublicationRecordContext, SpoolCounters, SpoolCreateRequest, SpoolInfo,
-    SpoolOperationError, SpoolOperationResult, SpoolPurpose,
+    EncryptedTransactionalSpool, ExploratoryQvrpStagedPublication, ExploratoryStagedPublication,
+    ExploratoryTransactionalStore, PublicationInfo, PublicationRecordContext,
+    QvrpEntryPublicationContext, QvrpPublicationAuthorization, SpoolCounters, SpoolCreateRequest,
+    SpoolInfo, SpoolOperationError, SpoolOperationResult, SpoolPurpose,
     RECORD_MAXIMUM_BYTES as SPOOL_RECORD_MAXIMUM_BYTES, TRANSACTIONAL_SPOOL_STATUS,
 };
 
@@ -54,6 +69,7 @@ pub enum M2ErrorCode {
     ResourceLimit,
     SlotAuthenticationFailed,
     StagingFailed,
+    Unanchored,
     UnsupportedGeneration,
     UnsupportedSuite,
 }
@@ -74,6 +90,7 @@ impl M2ErrorCode {
             Self::ResourceLimit => "resource-limit",
             Self::SlotAuthenticationFailed => "slot-authentication-failed",
             Self::StagingFailed => "staging-failed",
+            Self::Unanchored => "unanchored",
             Self::UnsupportedGeneration => "unsupported-generation",
             Self::UnsupportedSuite => "unsupported-suite",
         }
@@ -109,6 +126,9 @@ impl Display for M2Error {
             M2ErrorCode::ResourceLimit => "V3 M2 resource limit exceeded",
             M2ErrorCode::SlotAuthenticationFailed => "V3 M2 slot authentication failed",
             M2ErrorCode::StagingFailed => "V3 M2 transactional staging failed",
+            M2ErrorCode::Unanchored => {
+                "V3 M2 recovery is not anchored to the deployment-local archive state"
+            }
             M2ErrorCode::UnsupportedGeneration => "V3 M2 generation is unsupported",
             M2ErrorCode::UnsupportedSuite => "V3 M2 suite is unsupported",
         })
@@ -249,3 +269,7 @@ fn typed_reference(value: &serde_json::Value, object_type: &str) -> M2Result<()>
     }
     Ok(())
 }
+pub use byte_source::{
+    ByteSourceError, ExploratoryImmutableByteSource,
+    READ_MAXIMUM_BYTES as BYTE_SOURCE_READ_MAXIMUM_BYTES,
+};

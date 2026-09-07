@@ -1,6 +1,6 @@
 use std::fmt::{Display, Formatter};
 
-use tiny_keccak::{Hasher, Sha3};
+use sha3::{Digest, Sha3_512};
 
 use crate::hash::sha3_512;
 
@@ -394,7 +394,7 @@ pub fn digest_hash_frame(
 }
 
 pub(crate) struct RepresentationEntryDigest {
-    hasher: Sha3,
+    hasher: Sha3_512,
     remaining: u64,
 }
 
@@ -414,9 +414,7 @@ impl RepresentationEntryDigest {
         if self.remaining != 0 {
             return fail(DigestErrorCode::InvalidFrame);
         }
-        let mut output = [0_u8; HASH_BYTES];
-        self.hasher.finalize(&mut output);
-        Ok(output)
+        Ok(self.hasher.finalize().into())
     }
 }
 
@@ -447,7 +445,7 @@ pub(crate) fn begin_representation_entry_digest(
         .checked_sub(8)
         .ok_or_else(|| DigestError::new(DigestErrorCode::InvalidFrame))?;
     prefix[length_offset..].copy_from_slice(&byte_length.to_be_bytes());
-    let mut hasher = Sha3::v512();
+    let mut hasher = Sha3_512::new();
     hasher.update(&prefix);
     Ok(RepresentationEntryDigest {
         hasher,
