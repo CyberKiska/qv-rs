@@ -2,10 +2,10 @@
   "allocationCeilingBytes": 1048576,
   "corpus": "quantum-vault-v3-m2-recovery-pipeline/v1",
   "expectedEntryHex": "61757468656e74696361746564207265636f76657279206f75747075740a",
-  "expectedStateRef": {
+  "expectedCohortRef": {
     "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
-    "digestValue": "d22a02961353d9aeb1aef7d1965ede3ae1e702117d6d60aa05cc768fccbf54d6bfb3a81ed49019ce93fc9a20c69b8ca120532061df75971e3a3694c831384ef8",
-    "objectType": "archive-state"
+    "digestValue": "a919f66557f1737c89b0b173d0b1e1b6619d15b128f2fb8e0d11b40d51edd0e8d527fa484cc9db74a0e4661e460e2d4dd7a6b719160314f522032b0f67828ddf",
+    "objectType": "custody-cohort"
   },
   "fragmentRecoveryCount": 2,
   "networkResolutionCount": 0,
@@ -33,10 +33,10 @@
       "expectedPlaintextCallbackCount": 0,
       "expectedProviderWorkCount": 0,
       "expectedWorkCount": 24576,
-      "expectedStateRef": {
+      "expectedCohortRef": {
         "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
-        "digestValue": "c7f8f5515388d70b9e2e1762f15718c6df60261961fe50897adb9c17ae136c28706bcc239b5bf8036bd5a032aaed3fdb52a40fe32585982d634b921776115eb1",
-        "objectType": "archive-state"
+        "digestValue": "a219325c6b53f7f71cd2993183885ff76464e2fc0143f1568ae1b702597b11d27057725785cf7eee76fe35c3951d1b13673bc1ef96c4e7646867bf8d32215e6e",
+        "objectType": "custody-cohort"
       },
       "firstFailingStage": 11,
       "firstFailingSuborder": 4,
@@ -65,10 +65,10 @@
       "expectedPlaintextCallbackCount": 0,
       "expectedProviderWorkCount": 0,
       "expectedWorkCount": 24576,
-      "expectedStateRef": {
+      "expectedCohortRef": {
         "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
-        "digestValue": "46f9d8ed9a986eb543f6d214c68b36677e2a3740b2da3c291c68a5bbe56c5191e705662a5579fe549d105a4997f0b30456e6c2e41b1395d5de6dcd82461f78e6",
-        "objectType": "archive-state"
+        "digestValue": "58ef1d7fa24fe1c2d3127ab48722e9f814904037d1c3ec9d794c1a2a82dc88c9a9d3c9b4cc5f7ee1d97bae265d7833e1dfb12beab0097f57baf6aea85fee2fa7",
+        "objectType": "custody-cohort"
       },
       "firstFailingStage": 11,
       "firstFailingSuborder": 4,
@@ -97,10 +97,10 @@
       "expectedPlaintextCallbackCount": 0,
       "expectedProviderWorkCount": 8,
       "expectedWorkCount": 24592,
-      "expectedStateRef": {
+      "expectedCohortRef": {
         "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
-        "digestValue": "4d9eb40b329d568b27374ea9b5cc1df1bcebbf633336e6ae9c7d9adb0f3cfc25cf7fa2c46679e2837142c4a9f8025ae332d79da08ea837f85f1fcc942bb6b7cb",
-        "objectType": "archive-state"
+        "digestValue": "35c510859ac60f90fb8d9bf86c7e07c93b066190666c078c314aaa6aee98fa7d9b6cb646070a79fcca8dba46fefbe0c9e3355153c5b6e3b03ea02f3107a91b38",
+        "objectType": "custody-cohort"
       },
       "firstFailingStage": 11,
       "firstFailingSuborder": 9,
@@ -129,10 +129,10 @@
       "expectedPlaintextCallbackCount": 1,
       "expectedProviderWorkCount": 8,
       "expectedWorkCount": 24592,
-      "expectedStateRef": {
+      "expectedCohortRef": {
         "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
-        "digestValue": "d22a02961353d9aeb1aef7d1965ede3ae1e702117d6d60aa05cc768fccbf54d6bfb3a81ed49019ce93fc9a20c69b8ca120532061df75971e3a3694c831384ef8",
-        "objectType": "archive-state"
+        "digestValue": "a919f66557f1737c89b0b173d0b1e1b6619d15b128f2fb8e0d11b40d51edd0e8d527fa484cc9db74a0e4661e460e2d4dd7a6b719160314f522032b0f67828ddf",
+        "objectType": "custody-cohort"
       },
       "firstFailingStage": null,
       "id": "positive-all-extras",
@@ -156,10 +156,10 @@
       "expectedPlaintextCallbackCount": 1,
       "expectedProviderWorkCount": 8,
       "expectedWorkCount": 16400,
-      "expectedStateRef": {
+      "expectedCohortRef": {
         "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
-        "digestValue": "d22a02961353d9aeb1aef7d1965ede3ae1e702117d6d60aa05cc768fccbf54d6bfb3a81ed49019ce93fc9a20c69b8ca120532061df75971e3a3694c831384ef8",
-        "objectType": "archive-state"
+        "digestValue": "a919f66557f1737c89b0b173d0b1e1b6619d15b128f2fb8e0d11b40d51edd0e8d527fa484cc9db74a0e4661e460e2d4dd7a6b719160314f522032b0f67828ddf",
+        "objectType": "custody-cohort"
       },
       "firstFailingStage": null,
       "id": "positive-threshold",
@@ -179,10 +179,10 @@
       "expectedPlaintextCallbackCount": 0,
       "expectedProviderWorkCount": 0,
       "expectedWorkCount": 0,
-      "expectedStateRef": {
+      "expectedCohortRef": {
         "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
-        "digestValue": "d22a02961353d9aeb1aef7d1965ede3ae1e702117d6d60aa05cc768fccbf54d6bfb3a81ed49019ce93fc9a20c69b8ca120532061df75971e3a3694c831384ef8",
-        "objectType": "archive-state"
+        "digestValue": "a919f66557f1737c89b0b173d0b1e1b6619d15b128f2fb8e0d11b40d51edd0e8d527fa484cc9db74a0e4661e460e2d4dd7a6b719160314f522032b0f67828ddf",
+        "objectType": "custody-cohort"
       },
       "firstFailingStage": 11,
       "firstFailingSuborder": 2,
@@ -211,10 +211,10 @@
       "expectedPlaintextCallbackCount": 0,
       "expectedProviderWorkCount": 4,
       "expectedWorkCount": 24592,
-      "expectedStateRef": {
+      "expectedCohortRef": {
         "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
-        "digestValue": "a85f4b657a7d4751955482b3c21101bab8e7764df94e7138e74eba0c1120793bcffa7b31f0567b4b8133858b5441de5d97789875b271905f5d197e1f2497b41a",
-        "objectType": "archive-state"
+        "digestValue": "695d3454bfd8420cedd5387118319f1abe09ce1fce1561e3e550565c6353959935b135002afd5b7cde12ff5991c68db88cad16bc0771ac0cf8884a99fae362fc",
+        "objectType": "custody-cohort"
       },
       "firstFailingStage": 11,
       "firstFailingSuborder": 7,
@@ -243,10 +243,10 @@
       "expectedPlaintextCallbackCount": 0,
       "expectedProviderWorkCount": 8,
       "expectedWorkCount": 24592,
-      "expectedStateRef": {
+      "expectedCohortRef": {
         "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
-        "digestValue": "c53526a2919061c181c4d28a0d58c85b2bfb0937fbd2c58b522a3ca4285d4f6ecf00db514c92f0b256fa291dda3c4e052617b4341683c66eb69e893167cf9f98",
-        "objectType": "archive-state"
+        "digestValue": "c3b4bc21f30f58418ac5acc274db5aa6293cbfe9d943d456fb1d55e6063cd30663badce730fac7a614c787aa51e18da66af77cc962c7e83f633a00bda247c095",
+        "objectType": "custody-cohort"
       },
       "firstFailingStage": 11,
       "firstFailingSuborder": 8,
@@ -275,10 +275,10 @@
       "expectedPlaintextCallbackCount": 0,
       "expectedProviderWorkCount": 8,
       "expectedWorkCount": 24592,
-      "expectedStateRef": {
+      "expectedCohortRef": {
         "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
-        "digestValue": "92cb6135e8ac5cd15291e10c750522a48c39906c9b1000db63aad050d7e0bdb3b679bb85d8af1b3bebeb005d4ac7f0b79c7960e3c2fa491775768b3cf52177f7",
-        "objectType": "archive-state"
+        "digestValue": "63c302096e4ac2e9b0011076dc383d9f0ebbc13d10f4a91bc7e45f3bc8b03413c78216ec9fdf4e32cf4efe7af7dd068fdedbc8ae0ccb68585bb82ce10271a23b",
+        "objectType": "custody-cohort"
       },
       "firstFailingStage": 11,
       "firstFailingSuborder": 9,

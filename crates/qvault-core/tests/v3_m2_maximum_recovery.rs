@@ -36,7 +36,7 @@ struct Corpus {
     expected_entry_length: u64,
     #[serde(rename = "expectedEntrySha3_512")]
     expected_entry_sha3_512: String,
-    expected_state_ref: Reference,
+    expected_cohort_ref: Reference,
     candidate: Candidate,
     capsules: Vec<Capsule>,
 }
@@ -581,10 +581,10 @@ fn physically_recovers_and_transactionally_publishes_the_advertised_8_mib_maximu
         private_key_der: &private_key,
         private_key_encoding_id: &corpus.candidate.private_key_encoding_id,
     };
-    let intent = RecoveryIntent::from_deployment_local_archive_state_reference(&TypedReference {
-        digest_algorithm: corpus.expected_state_ref.digest_algorithm.clone(),
-        digest_value: corpus.expected_state_ref.digest_value.clone(),
-        object_type: corpus.expected_state_ref.object_type.clone(),
+    let intent = RecoveryIntent::from_deployment_local_cohort_reference(&TypedReference {
+        digest_algorithm: corpus.expected_cohort_ref.digest_algorithm.clone(),
+        digest_value: corpus.expected_cohort_ref.digest_value.clone(),
+        object_type: corpus.expected_cohort_ref.object_type.clone(),
     })
     .map_err(|error| error.to_string())?;
 
@@ -669,8 +669,8 @@ fn physically_recovers_and_transactionally_publishes_the_advertised_8_mib_maximu
         return Err("published entry digest mismatch".to_owned());
     }
     let all_removed = tracker.borrow().paths.iter().all(|path| !path.exists());
-    if !result.committed
-        || !result.cleanup_completed_before_commit
+    if !result.publication.committed
+        || !result.publication.cleanup_completed_before_commit
         || !all_removed
         || !publication.cleanup_before_commit
         || publication.commit_calls != 1
@@ -691,15 +691,15 @@ fn physically_recovers_and_transactionally_publishes_the_advertised_8_mib_maximu
         "allSpoolsRemovedBeforeCommit": all_removed,
         "capsuleSourceSha3_512": corpus.capsules.iter().map(|capsule| capsule.sha3_512.as_str()).collect::<Vec<_>>(),
         "capsuleSourceLengths": source_lengths,
-        "cleanupCompletedBeforeCommit": result.cleanup_completed_before_commit,
-        "committed": result.committed,
+        "cleanupCompletedBeforeCommit": result.publication.cleanup_completed_before_commit,
+        "committed": result.publication.committed,
         "commitCalls": publication.commit_calls,
         "elapsedMilliseconds": started.elapsed().as_millis(),
         "expectedEntrySha3_512": corpus.expected_entry_sha3_512,
-        "expectedStateRef": {
-            "digestAlgorithm": corpus.expected_state_ref.digest_algorithm,
-            "digestValue": corpus.expected_state_ref.digest_value,
-            "objectType": corpus.expected_state_ref.object_type,
+        "expectedCohortRef": {
+            "digestAlgorithm": corpus.expected_cohort_ref.digest_algorithm,
+            "digestValue": corpus.expected_cohort_ref.digest_value,
+            "objectType": corpus.expected_cohort_ref.object_type,
         },
         "format": "quantum-vault-v3-m2-rust-maximum-receipt/v1",
         "materialClassification": PUBLIC_MATERIAL_CLASSIFICATION,

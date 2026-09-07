@@ -38,7 +38,7 @@ pub use qvsh::{read_qvsh, QvshResult};
 pub use recovery::{
     recover_qvcs_sources_to_transactional_publication,
     recover_qvct_sources_to_transactional_publication, RecoveryIntent, RecoveryPublicationCounters,
-    Stage10Counters, Stage11Counters, Stage11Limits,
+    RecoveryPublicationResult, Stage10Counters, Stage11Counters, Stage11Limits,
 };
 pub use recovery_preflight::RecoveryPreflightCounters;
 pub use spool::{

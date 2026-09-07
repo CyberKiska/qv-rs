@@ -1,0 +1,170 @@
+use std::fs;
+use std::path::PathBuf;
+
+use qvault_core::hash::sha3_512;
+use qvault_core::v3::archive_objects::TypedReference;
+use qvault_core::v3::m2::{verify_qvic, M2ErrorCode, RecoveryIntent};
+use serde_json::{json, Value};
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/corpus/v3/m2/recovery-intent")
+}
+
+fn typed(value: &Value) -> TypedReference {
+    TypedReference {
+        digest_algorithm: value["digestAlgorithm"].as_str().unwrap().to_owned(),
+        digest_value: value["digestValue"].as_str().unwrap().to_owned(),
+        object_type: value["objectType"].as_str().unwrap().to_owned(),
+    }
+}
+
+#[test]
+fn shared_intent_bytes_and_same_state_capsules_match_the_closed_contract() {
+    let index: Value =
+        serde_json::from_slice(&fs::read(root().join("index.json")).unwrap()).unwrap();
+    assert_eq!(
+        index["maximumPortableBytes"],
+        RecoveryIntent::MAXIMUM_ENCODED_BYTES
+    );
+    for vector in index["vectors"].as_array().unwrap() {
+        let bytes = fs::read(root().join(vector["file"].as_str().unwrap())).unwrap();
+        assert_eq!(
+            hex::encode(sha3_512(&bytes)),
+            vector["sha3_512"].as_str().unwrap()
+        );
+        match vector["kind"].as_str().unwrap() {
+            "intent" => {
+                let result = RecoveryIntent::from_canonical_json(&bytes, || false);
+                if vector["outcome"] == "positive" {
+                    let intent = result.unwrap();
+                    assert_eq!(intent.to_canonical_json(|| false).unwrap(), bytes);
+                    let expected = if vector["id"] == "replacement-pin" {
+                        &index["replacementCohortRef"]
+                    } else {
+                        &index["expectedCohortRef"]
+                    };
+                    assert_eq!(intent.expected_cohort_ref(), typed(expected));
+                } else {
+                    assert_eq!(result.unwrap_err().code(), M2ErrorCode::Unanchored);
+                    assert_eq!(vector["publicErrorClass"], "unanchored");
+                    assert_eq!(vector["sealedPublicErrorClass"], "unanchored");
+                }
+            }
+            "capsule" => {
+                // These are identity-checked replacement distributions, not
+                // framing failures that could mask a missing stage-10 pin.
+                let verified = verify_qvic(&bytes, || false).unwrap();
+                assert!(verified.stage9_eligible);
+                let roots = verified.closure.qvcl.closure.object.value["requiredRoots"]
+                    .as_array()
+                    .unwrap();
+                let state = roots.iter().find(|value| value["role"] == "state").unwrap();
+                assert_eq!(
+                    state["reference"],
+                    index["expectedResult"]["anchoredStateRef"]
+                );
+                assert_ne!(
+                    verified.capsule.descriptor["cohortRef"],
+                    index["expectedCohortRef"]
+                );
+            }
+            kind => panic!("unhandled recovery-intent vector kind: {kind}"),
+        }
+    }
+}
+
+#[test]
+fn canonical_import_is_a_snapshot_and_export_reimports_the_exact_pin() {
+    let mut bytes = fs::read(root().join("original-pin.json")).unwrap();
+    let original = bytes.clone();
+    let intent = RecoveryIntent::from_canonical_json(&bytes, || false).unwrap();
+    bytes.fill(0xff);
+    assert_eq!(intent.to_canonical_json(|| false).unwrap(), original);
+
+    let mut reference = intent.expected_cohort_ref();
+    let snapshot = RecoveryIntent::from_deployment_local_cohort_reference(&reference).unwrap();
+    reference.digest_value = "00".repeat(64);
+    assert_eq!(snapshot.to_canonical_json(|| false).unwrap(), original);
+    let debug = format!("{snapshot:?}");
+    assert!(!debug.contains(&intent.expected_cohort_ref().digest_value));
+    assert!(debug.contains("REDACTED"));
+
+    reference.object_type = "archive-state".to_owned();
+    assert_eq!(
+        RecoveryIntent::from_deployment_local_cohort_reference(&reference)
+            .unwrap_err()
+            .code(),
+        M2ErrorCode::Unanchored
+    );
+}
+
+#[test]
+fn malformed_shapes_and_escaped_aliases_never_become_a_pin() {
+    let value: Value =
+        serde_json::from_slice(&fs::read(root().join("original-pin.json")).unwrap()).unwrap();
+    for invalid in [
+        Value::Null,
+        json!([]),
+        json!(false),
+        json!(1),
+        json!("pin"),
+        json!({"expectedCohortRef": null}),
+        json!({"expectedCohortRef": []}),
+    ] {
+        assert_eq!(
+            RecoveryIntent::from_canonical_json(&serde_json::to_vec(&invalid).unwrap(), || false)
+                .unwrap_err()
+                .code(),
+            M2ErrorCode::Unanchored
+        );
+    }
+    let reference = serde_json::to_string(&value["expectedCohortRef"]).unwrap();
+    let duplicate =
+        format!("{{\"expectedCohortRef\":{reference},\"\\u0065xpectedCohortRef\":{reference}}}");
+    assert_eq!(
+        RecoveryIntent::from_canonical_json(duplicate.as_bytes(), || false)
+            .unwrap_err()
+            .code(),
+        M2ErrorCode::Unanchored
+    );
+    let escaped = serde_json::to_string(&value)
+        .unwrap()
+        .replace("expectedCohortRef", "\\u0065xpectedCohortRef");
+    assert_eq!(
+        RecoveryIntent::from_canonical_json(escaped.as_bytes(), || false)
+            .unwrap_err()
+            .code(),
+        M2ErrorCode::Unanchored
+    );
+    for length in [4_096, 4_097, 65_536] {
+        assert_eq!(
+            RecoveryIntent::from_canonical_json(&vec![0xff; length], || false)
+                .unwrap_err()
+                .code(),
+            M2ErrorCode::Unanchored
+        );
+    }
+}
+
+#[test]
+fn cancellation_aborts_import_and_export_without_mutating_the_snapshot() {
+    let bytes = fs::read(root().join("original-pin.json")).unwrap();
+    for at in [1, 2] {
+        let mut calls = 0;
+        let result = RecoveryIntent::from_canonical_json(&bytes, || {
+            calls += 1;
+            calls == at
+        });
+        assert_eq!(result.unwrap_err().code(), M2ErrorCode::Cancelled);
+    }
+    let intent = RecoveryIntent::from_canonical_json(&bytes, || false).unwrap();
+    for at in [1, 2, 3] {
+        let mut calls = 0;
+        let result = intent.to_canonical_json(|| {
+            calls += 1;
+            calls == at
+        });
+        assert_eq!(result.unwrap_err().code(), M2ErrorCode::Cancelled);
+    }
+    assert_eq!(intent.to_canonical_json(|| false).unwrap(), bytes);
+}

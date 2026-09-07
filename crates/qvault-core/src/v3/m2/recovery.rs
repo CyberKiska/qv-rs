@@ -5,8 +5,10 @@ use sha3::{Digest, Sha3_512};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::bytes::timing_safe_equal;
+use crate::manifest::jcs::canonicalize_json_to_bytes;
 use crate::v3::archive_objects::TypedReference;
 use crate::v3::digest::{encode_hash_frame, HashField, HashFieldValue, PAYLOAD_ID};
+use crate::v3::format::{decode_canonical_json, JsonDecoderLimits};
 use crate::v3::qenc::{
     begin_payload_record_authentication, recover_authenticated_dek_observed,
     validate_payload_header, AuthenticatedDek, AuthenticatedPayloadInfo, ExpectedQencIdentities,
@@ -57,44 +59,106 @@ pub struct Stage11Limits {
     pub maximum_rs_work_units: u64,
 }
 
-/// Deployment-local recovery authority. It cannot be constructed from carrier bytes.
+/// Deployment-local pin snapshot. Callers must obtain the reference through an
+/// independent creation, export and retention path; parsing validates its format,
+/// not its provenance.
 pub struct RecoveryIntent {
-    expected_state_digest: Zeroizing<[u8; 64]>,
+    expected_cohort_digest: Zeroizing<[u8; 64]>,
 }
 
 impl RecoveryIntent {
-    pub fn from_deployment_local_archive_state_reference(
-        reference: &TypedReference,
-    ) -> M2Result<Self> {
+    pub const MAXIMUM_ENCODED_BYTES: usize = 4_096;
+
+    /// Snapshot the creator's independently retained cohort reference.
+    pub fn from_deployment_local_cohort_reference(reference: &TypedReference) -> M2Result<Self> {
         if reference.digest_algorithm != crate::v3::digest::DIGEST_ALGORITHM_ID
-            || reference.object_type != "archive-state"
+            || reference.object_type != "custody-cohort"
             || reference.digest_value.len() != 128
-            || !reference
-                .digest_value
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         {
             return fail(M2ErrorCode::Unanchored);
         }
-        let digest = hex::decode(&reference.digest_value)
-            .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?
-            .try_into()
+        let mut value = serde_json::json!({
+            "digestAlgorithm": reference.digest_algorithm,
+            "digestValue": reference.digest_value,
+            "objectType": reference.object_type,
+        });
+        let result = Self::from_reference_value(&value);
+        zeroize_json_value(&mut value);
+        result
+    }
+
+    fn from_reference_value(reference: &Value) -> M2Result<Self> {
+        super::typed_reference(reference, "custody-cohort")
+            .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
+        let digest = fixed_hex::<64>(&reference["digestValue"])
             .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
         Ok(Self {
-            expected_state_digest: Zeroizing::new(digest),
+            expected_cohort_digest: Zeroizing::new(digest),
         })
     }
 
-    fn matches(&self, state_reference: &Value) -> M2Result<bool> {
-        if state_reference["digestAlgorithm"] != crate::v3::digest::DIGEST_ALGORITHM_ID
-            || state_reference["objectType"] != "archive-state"
-        {
+    /// Import only the closed canonical local input, never an artifact locator.
+    pub fn from_canonical_json(bytes: &[u8], mut cancel: impl FnMut() -> bool) -> M2Result<Self> {
+        cancelled(&mut cancel)?;
+        if bytes.len() > Self::MAXIMUM_ENCODED_BYTES {
             return fail(M2ErrorCode::Unanchored);
         }
-        let actual = fixed_hex::<64>(&state_reference["digestValue"])
+        let mut decoded = decode_canonical_json(
+            bytes,
+            JsonDecoderLimits {
+                maximum_bytes: Self::MAXIMUM_ENCODED_BYTES,
+                maximum_depth: 2,
+                maximum_object_members: 4,
+                maximum_array_items: 0,
+                maximum_string_utf8_bytes: 128,
+            },
+        )
+        .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
+        let result = (|| {
+            cancelled(&mut cancel)?;
+            super::exact_fields(&decoded.value, &["expectedCohortRef"])
+                .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
+            Self::from_reference_value(&decoded.value["expectedCohortRef"])
+        })();
+        decoded.canonical_bytes.zeroize();
+        zeroize_json_value(&mut decoded.value);
+        result
+    }
+
+    pub fn expected_cohort_ref(&self) -> TypedReference {
+        TypedReference::from_digest("custody-cohort", &self.expected_cohort_digest)
+    }
+
+    /// Explicit local export with canonical readback against the frozen pin.
+    pub fn to_canonical_json(&self, mut cancel: impl FnMut() -> bool) -> M2Result<Vec<u8>> {
+        cancelled(&mut cancel)?;
+        let mut value = serde_json::json!({
+            "expectedCohortRef": {
+                "digestAlgorithm": crate::v3::digest::DIGEST_ALGORITHM_ID,
+                "digestValue": hex::encode(self.expected_cohort_digest.as_slice()),
+                "objectType": "custody-cohort",
+            },
+        });
+        let encoded = canonicalize_json_to_bytes(&value);
+        zeroize_json_value(&mut value);
+        let mut bytes = Zeroizing::new(encoded.map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?);
+        let reimported = Self::from_canonical_json(bytes.as_slice(), &mut cancel)?;
+        if !timing_safe_equal(
+            self.expected_cohort_digest.as_ref(),
+            reimported.expected_cohort_digest.as_ref(),
+        ) {
+            return fail(M2ErrorCode::Unanchored);
+        }
+        Ok(std::mem::take(&mut *bytes))
+    }
+
+    fn matches(&self, cohort_reference: &Value) -> M2Result<bool> {
+        super::typed_reference(cohort_reference, "custody-cohort")
+            .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
+        let actual = fixed_hex::<64>(&cohort_reference["digestValue"])
             .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
         Ok(timing_safe_equal(
-            self.expected_state_digest.as_ref(),
+            self.expected_cohort_digest.as_ref(),
             &actual,
         ))
     }
@@ -102,7 +166,45 @@ impl RecoveryIntent {
 
 impl std::fmt::Debug for RecoveryIntent {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("RecoveryIntent { expected_archive_state: [REDACTED] }")
+        formatter.write_str("RecoveryIntent { expected_cohort: [REDACTED] }")
+    }
+}
+
+/// Authorized local recovery result. Reference access is explicit; diagnostic
+/// formatting exposes only scalar publication and origin lanes.
+pub struct RecoveryPublicationResult {
+    pub publication: PublicationInfo,
+    anchored_cohort_digest: Zeroizing<[u8; 64]>,
+    anchored_state_digest: Zeroizing<[u8; 64]>,
+}
+
+impl RecoveryPublicationResult {
+    pub fn anchored_cohort_ref(&self) -> TypedReference {
+        TypedReference::from_digest("custody-cohort", &self.anchored_cohort_digest)
+    }
+
+    pub fn anchored_state_ref(&self) -> TypedReference {
+        TypedReference::from_digest("archive-state", &self.anchored_state_digest)
+    }
+
+    pub fn state_origin(&self) -> &'static str {
+        "bound-transitively-through-pinned-cohort"
+    }
+
+    pub fn distribution_origin(&self) -> &'static str {
+        "bound-to-independent-creation-record"
+    }
+}
+
+impl std::fmt::Debug for RecoveryPublicationResult {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RecoveryPublicationResult")
+            .field("publication", &self.publication)
+            .field("state_origin", &self.state_origin())
+            .field("distribution_origin", &self.distribution_origin())
+            .field("anchored_references", &"[REDACTED]")
+            .finish()
     }
 }
 
@@ -237,9 +339,11 @@ fn admit_stage10(
     for context in contexts {
         cancelled(cancel)?;
         increment(&mut counters.anchor_evaluation_count)?;
-        if !recovery_intent.matches(&context.state_ref)? {
+        if !recovery_intent.matches(&context.cohort_ref)? {
             return fail(M2ErrorCode::Unanchored);
         }
+    }
+    for _ in contexts {
         increment(&mut counters.anchored_capsule_count)?;
     }
     let observed_strength = disclosure_strength(observed_disclosure_profile_id)?;
@@ -305,9 +409,11 @@ fn raw_record<'a>(verified: &'a VerifiedQvicResult<'a>, reference: &Value) -> M2
 }
 
 fn context(verified: &VerifiedQvicResult<'_>) -> M2Result<RecoveryContext> {
-    let state_ref = root(verified, "state")?.clone();
+    let cohort_ref = root(verified, "cohort")?.clone();
+    let cohort = verified_record(verified, &cohort_ref)?;
+    // Stage 9 has joined this cohort member to the identity-checked state root.
+    let state_ref = cohort["stateRef"].clone();
     let state = verified_record(verified, &state_ref)?;
-    let cohort = verified_record(verified, root(verified, "cohort")?)?;
     let archive_id = fixed_hex::<32>(&state["archiveId"])?;
     let count = |name: &str| {
         cohort[name]
@@ -318,7 +424,7 @@ fn context(verified: &VerifiedQvicResult<'_>) -> M2Result<RecoveryContext> {
     Ok(RecoveryContext {
         archive_id,
         closure_ref: verified.capsule.descriptor["closureRef"].clone(),
-        cohort_ref: verified.capsule.descriptor["cohortRef"].clone(),
+        cohort_ref,
         envelope_ref: root(verified, "envelope")?.clone(),
         fragment_count: count("fragmentCount")?,
         fragment_profile_id: cohort["fragmentProfileId"]
@@ -1656,7 +1762,7 @@ fn recover_opened_source_capsules_to_transactional_publication<
     authorize_publication: impl FnOnce(QvrpPublicationAuthorization) -> bool,
     counters: &mut RecoveryPublicationCounters,
     cancel: &RefCell<impl FnMut() -> bool>,
-) -> M2Result<PublicationInfo> {
+) -> M2Result<RecoveryPublicationResult> {
     let provider_work_count = CheckedProviderCounter::default();
     let mut qvpl_spool: Option<EncryptedTransactionalSpool<S>> = None;
     let mut qvrp_spool: Option<EncryptedTransactionalSpool<S>> = None;
@@ -1843,6 +1949,13 @@ fn recover_opened_source_capsules_to_transactional_publication<
             return fail(M2ErrorCode::PolicyIneligible);
         }
         cancelled(&mut || (cancel.borrow_mut())())?;
+        // Prepare all origin metadata before publication, so no fallible
+        // reference decoding can change a committed outcome into a failure.
+        let anchored_cohort_digest = Zeroizing::new(fixed_hex::<64>(
+            &expected_context.cohort_ref["digestValue"],
+        )?);
+        let anchored_state_digest =
+            Zeroizing::new(fixed_hex::<64>(&expected_context.state_ref["digestValue"])?);
         let publication_result = qvrp_spool
             .as_mut()
             .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
@@ -1866,7 +1979,11 @@ fn recover_opened_source_capsules_to_transactional_publication<
         counters.stage11.plaintext_callback_count = 0;
         let _ = reconstruction.basis_fragment_indices;
         let _ = basis_share_coordinates;
-        Ok(publication_info)
+        Ok(RecoveryPublicationResult {
+            publication: publication_info,
+            anchored_cohort_digest,
+            anchored_state_digest,
+        })
     })();
     counters.stage11.provider_work_count = provider_work_count.reported_value();
     if result.is_err() {
@@ -1901,7 +2018,7 @@ pub fn recover_qvct_sources_to_transactional_publication<
     authorize_publication: impl FnOnce(QvrpPublicationAuthorization) -> bool,
     counters: &mut RecoveryPublicationCounters,
     cancel: impl FnMut() -> bool,
-) -> M2Result<PublicationInfo> {
+) -> M2Result<RecoveryPublicationResult> {
     *counters = RecoveryPublicationCounters::default();
     if sources.is_empty() {
         return fail(M2ErrorCode::FormatInvalid);
@@ -1992,7 +2109,7 @@ pub fn recover_qvcs_sources_to_transactional_publication<
     authorize_publication: impl FnOnce(QvrpPublicationAuthorization) -> bool,
     counters: &mut RecoveryPublicationCounters,
     cancel: impl FnMut() -> bool,
-) -> M2Result<PublicationInfo> {
+) -> M2Result<RecoveryPublicationResult> {
     *counters = RecoveryPublicationCounters::default();
     if sources.is_empty() {
         return fail(M2ErrorCode::FormatInvalid);
@@ -2094,12 +2211,12 @@ pub fn recover_qvcs_sources_to_transactional_publication<
     })();
 
     if let Err(error) = preparation_result {
-        let result: M2Result<PublicationInfo> = if rollback_source_capsules(&mut capsules).is_err()
-        {
-            fail(M2ErrorCode::StagingFailed)
-        } else {
-            Err(error)
-        };
+        let result: M2Result<RecoveryPublicationResult> =
+            if rollback_source_capsules(&mut capsules).is_err() {
+                fail(M2ErrorCode::StagingFailed)
+            } else {
+                Err(error)
+            };
         return coarsen_sealed_result(result, true);
     }
 

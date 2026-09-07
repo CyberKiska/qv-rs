@@ -299,17 +299,20 @@ fn sealed_inputs(corpus: &Value) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn recovery_intent_from_reference(reference: &Value) -> RecoveryIntent {
-    RecoveryIntent::from_deployment_local_archive_state_reference(&TypedReference {
+fn typed_reference(reference: &Value) -> TypedReference {
+    TypedReference {
         digest_algorithm: reference["digestAlgorithm"].as_str().unwrap().to_owned(),
         digest_value: reference["digestValue"].as_str().unwrap().to_owned(),
         object_type: reference["objectType"].as_str().unwrap().to_owned(),
-    })
-    .unwrap()
+    }
+}
+
+fn recovery_intent_from_reference(reference: &Value) -> RecoveryIntent {
+    RecoveryIntent::from_deployment_local_cohort_reference(&typed_reference(reference)).unwrap()
 }
 
 fn recovery_intent(corpus: &Value) -> RecoveryIntent {
-    recovery_intent_from_reference(&corpus["expectedStateRef"])
+    recovery_intent_from_reference(&corpus["expectedCohortRef"])
 }
 
 fn state_limits() -> Stage11Limits {
@@ -405,8 +408,8 @@ fn source_native_sealed_vector_reaches_the_same_transactional_stage12_boundary()
         || false,
     )
     .expect("source-native sealed vector must reach disabled Stage 12");
-    assert!(result.committed);
-    assert!(result.cleanup_completed_before_commit);
+    assert!(result.publication.committed);
+    assert!(result.publication.cleanup_completed_before_commit);
     assert_eq!(carrier_authorizations.get(), 3);
     assert_eq!(publication.commit_calls, 1);
     assert_eq!(publication.rollback_calls, 0);
@@ -651,7 +654,7 @@ fn transparent_source_recovery_consumes_the_shared_stage11_corpus() {
         let result = recover_qvct_sources_to_transactional_publication(
             &mut sources,
             8 * 1024 * 1024,
-            &recovery_intent_from_reference(&vector["expectedStateRef"]),
+            &recovery_intent_from_reference(&vector["expectedCohortRef"]),
             state_limits(),
             || true,
             |_| true,
@@ -699,8 +702,8 @@ fn transparent_source_recovery_consumes_the_shared_stage11_corpus() {
         assert_eq!(counters.stage11.plaintext_callback_count, 0);
         if vector["outcome"] == "positive" {
             let info = result.expect("shared positive QVCT vector");
-            assert!(info.committed);
-            assert!(info.cleanup_completed_before_commit);
+            assert!(info.publication.committed);
+            assert!(info.publication.cleanup_completed_before_commit);
             assert_eq!(publication.visible.len(), 1);
             assert_eq!(publication.visible[0].1, expected_entry);
             publication.visible[0].1.fill(0);
@@ -740,10 +743,9 @@ fn transparent_source_recovery_rejects_an_unanchored_intent_before_disclosure_or
     let wrong_reference = TypedReference {
         digest_algorithm: "QV-DIGEST-SHA3-512-v1".to_owned(),
         digest_value: "00".repeat(64),
-        object_type: "archive-state".to_owned(),
+        object_type: "custody-cohort".to_owned(),
     };
-    let intent =
-        RecoveryIntent::from_deployment_local_archive_state_reference(&wrong_reference).unwrap();
+    let intent = RecoveryIntent::from_deployment_local_cohort_reference(&wrong_reference).unwrap();
     let qvfr_store = Rc::new(RefCell::new(StoreState::default()));
     let publication_store = Rc::new(RefCell::new(StoreState::default()));
     let mut publication = Publication::new(publication_store);
@@ -812,7 +814,7 @@ fn transparent_stage12_write_failure_rolls_back_and_releases_nothing() {
     let error = recover_qvct_sources_to_transactional_publication(
         &mut sources,
         8 * 1024 * 1024,
-        &recovery_intent_from_reference(&vector["expectedStateRef"]),
+        &recovery_intent_from_reference(&vector["expectedCohortRef"]),
         state_limits(),
         || true,
         |_| true,

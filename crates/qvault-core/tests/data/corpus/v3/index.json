@@ -1,4 +1,10 @@
 {
+  "m2RecoveryIntentCorpus": {
+    "format": "quantum-vault-v3-m2-recovery-intent/v1",
+    "path": "docs/schema/corpus/v3/m2/recovery-intent/index.json",
+    "sha3_512": "eefad070a7f77312fbf7861d5030b13f5d179a5182d107e9bf9ca1766eb4af7a317bd5ba42a75428bab0b38a0d20f8cde2b8bb9de4495ae38359c679badfa1a2",
+    "status": "exploratory-disabled"
+  },
   "format": "quantum-vault-v3-corpus-index/v1",
   "status": "partial-proposed-disabled-vectors",
   "preimageVectorIndexPath": "docs/schema/corpus/v3/preimages/index.json",
@@ -95,13 +101,13 @@
   "m2SealedRecoveryCorpus": {
     "format": "quantum-vault-v3-m2-sealed-recovery/v1",
     "path": "docs/schema/corpus/v3/m2/sealed-recovery/index.json",
-    "sha3_512": "9c5dc9c63f41e775d2ae6816f9d8f6f76ee29492f83cd7b1a3f8f5b2e171f5346b60851535755daaebfab0257187b78dfbaa010db7a09181be9fbb38daa883f5",
+    "sha3_512": "ef8110ee8953cb5e2120499d6c5b0e0c8292c392aa44f8f04a2273e412e2f4bfce818f33c553f59e2e288bfac25bf6370bd3769ff5fbd872c9010bd064aa0837",
     "status": "exploratory-disabled"
   },
   "m2RecoveryPipelineCorpus": {
     "format": "quantum-vault-v3-m2-recovery-pipeline/v1",
     "path": "docs/schema/corpus/v3/m2/recovery-pipeline/index.json",
-    "sha3_512": "e9da4dfefd9e213d78673fbee4fa3475ba2d6d94d18c6379c51e2fbc98dae0ba01a9f12afa097dfff4b12fb531164cb012cccf759c2a6f6232fd7cd22b4de700",
+    "sha3_512": "6b3c0ab6f0756d6ae536d360bb222f6225f37ea09af435b4ba5695e29a2fce20fb661f50932b4a821727c1fa6916118cfa20abaa8976df4b67cb4d6b93305180",
     "status": "exploratory-disabled"
   },
   "releaseEvidenceInstances": {

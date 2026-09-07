@@ -20,7 +20,22 @@ use std::path::{Path, PathBuf};
 #[test]
 fn corpus_json_files_are_valid_json() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/corpus");
+    // RecoveryIntent grammar vectors deliberately preserve malformed raw JSON.
+    // v3_m2_recovery_intent validates every indexed raw vector and its hash.
+    let intent_root = root.join("v3/m2/recovery-intent");
+    let intent_index: serde_json::Value =
+        serde_json::from_slice(&fs::read(intent_root.join("index.json")).unwrap()).unwrap();
+    let raw_intents: BTreeSet<_> = intent_index["vectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|vector| vector["kind"] == "intent")
+        .map(|vector| intent_root.join(vector["file"].as_str().unwrap()))
+        .collect();
     walk_corpus_json(&root, &mut |path| {
+        if raw_intents.contains(path) {
+            return;
+        }
         let bytes = fs::read(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         serde_json::from_slice::<serde_json::Value>(&bytes)
             .unwrap_or_else(|e| panic!("{}: invalid JSON: {e}", path.display()));
