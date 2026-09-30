@@ -1160,171 +1160,234 @@ impl<S: ExploratoryTransactionalStore> EncryptedTransactionalSpool<S> {
             return fail(M2ErrorCode::StagingFailed);
         }
         self.in_use = true;
-        let mut transaction: Option<P::Transaction> = None;
-        let mut entry_transaction: Option<P::EntryTransaction> = None;
-        let mut committed = false;
         let result = (|| {
-            if self.spool_purpose != SpoolPurpose::ValidatedQvrpBeforeStage12Release {
-                return fail(M2ErrorCode::FormatInvalid);
-            }
             self.verify_context(
                 expected_source_binding_sha3_512,
                 SpoolPurpose::ValidatedQvrpBeforeStage12Release,
             )?;
-            let mut no_consume = |_: &[u8], _: PublicationRecordContext| Ok(());
-            self.scan(false, &mut no_consume, cancel)?;
-            let expected = prepare_expected_qvrp(
+            publish_qvrp_source(
+                self,
                 expected_manifest_bytes,
                 expected_manifest_digest,
-                self.geometry.total_plaintext_length,
-            )?;
-            let authorization = expected.authorization(self.info())?;
-            check_cancelled(cancel)?;
-            if !authorize_publication(authorization) {
-                return fail(M2ErrorCode::PolicyIneligible);
-            }
-            check_cancelled(cancel)?;
-            transaction = Some(
-                publication
-                    .begin(authorization)
-                    .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?,
-            );
-            check_cancelled(cancel)?;
+                publication,
+                authorize_publication,
+                cancel,
+            )
+        })();
+        let cleanup = if result.is_err() {
+            self.cleanup()
+        } else {
+            Ok(())
+        };
+        self.in_use = false;
+        cleanup?;
+        result
+    }
+}
 
-            let transaction_ref = transaction
-                .as_mut()
-                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?;
-            let mut control_offset = 0_usize;
-            let mut entry_digest: Option<RepresentationEntryDigest> = None;
-            let mut entry_index = 0_usize;
-            let mut entry_offset = 0_u64;
-            let mut entry_prefix = Zeroizing::new([0_u8; 8]);
-            let mut entry_prefix_offset = 0_usize;
-            let mut received = 0_u64;
-            {
-                let cancel_cell = RefCell::new(&mut *cancel);
-                let mut route = |bytes: &[u8], _: PublicationRecordContext| -> M2Result<()> {
-                    let mut cursor = 0_usize;
-                    while cursor < bytes.len() {
-                        if control_offset < expected.control_bytes.len() {
-                            let count = (bytes.len() - cursor)
-                                .min(expected.control_bytes.len() - control_offset);
-                            if bytes[cursor..cursor + count]
-                                != expected.control_bytes[control_offset..control_offset + count]
-                            {
-                                return fail(M2ErrorCode::StagingFailed);
-                            }
-                            cursor += count;
-                            control_offset += count;
-                            received = received
-                                .checked_add(count as u64)
-                                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
-                            continue;
-                        }
-                        let entry = expected
-                            .entries
-                            .get(entry_index)
-                            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?;
-                        if entry_prefix_offset < entry_prefix.len() {
-                            let count = (bytes.len() - cursor)
-                                .min(entry_prefix.len() - entry_prefix_offset);
-                            entry_prefix[entry_prefix_offset..entry_prefix_offset + count]
-                                .copy_from_slice(&bytes[cursor..cursor + count]);
-                            cursor += count;
-                            entry_prefix_offset += count;
-                            received = received
-                                .checked_add(count as u64)
-                                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
-                            if entry_prefix_offset != entry_prefix.len() {
-                                continue;
-                            }
-                            if u64::from_be_bytes(*entry_prefix) != entry.expected_byte_length {
-                                return fail(M2ErrorCode::StagingFailed);
-                            }
-                            entry_prefix.zeroize();
-                            entry_digest = Some(
-                                begin_representation_entry_digest(entry.expected_byte_length)
-                                    .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?,
-                            );
-                            let index = u32::try_from(entry_index)
-                                .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
-                            let context = entry.publication_context(index);
-                            entry_transaction = Some(
-                                publication
-                                    .begin_entry(transaction_ref, context)
-                                    .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?,
-                            );
-                            if entry.expected_byte_length == 0 {
-                                let actual = entry_digest
-                                    .take()
-                                    .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
-                                    .finalize()
-                                    .map_err(|_| M2Error::new(M2ErrorCode::FixityFailed))?;
-                                if !timing_safe_equal(&actual, entry.digest.as_slice()) {
-                                    return fail(M2ErrorCode::FixityFailed);
-                                }
-                                if !publication
-                                    .finish_entry(
-                                        transaction_ref,
-                                        entry_transaction.as_mut().ok_or_else(|| {
-                                            M2Error::new(M2ErrorCode::StagingFailed)
-                                        })?,
-                                        context,
-                                    )
-                                    .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?
-                                {
-                                    return fail(M2ErrorCode::StagingFailed);
-                                }
-                                entry_transaction = None;
-                                entry_index += 1;
-                                entry_prefix_offset = 0;
-                            }
-                            continue;
-                        }
-                        let remaining = entry
-                            .expected_byte_length
-                            .checked_sub(entry_offset)
-                            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?;
-                        let count = usize::try_from(remaining.min((bytes.len() - cursor) as u64))
-                            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
-                        if count == 0 {
-                            return fail(M2ErrorCode::StagingFailed);
-                        }
-                        let chunk = &bytes[cursor..cursor + count];
-                        entry_digest
-                            .as_mut()
-                            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
-                            .update(chunk)
-                            .map_err(|_| M2Error::new(M2ErrorCode::FixityFailed))?;
-                        let index = u32::try_from(entry_index)
-                            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
-                        let context = entry.publication_context(index);
-                        if !publication
-                            .write_entry(
-                                transaction_ref,
-                                entry_transaction
-                                    .as_mut()
-                                    .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
-                                chunk,
-                                entry_offset,
-                                context,
-                            )
-                            .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?
+// The bounded-memory and encrypted-spool paths share the same reparse, digest,
+// rollback and sole visibility-commit implementation.
+trait QvrpPublicationSource {
+    fn info(&self) -> SpoolInfo;
+    fn scan(
+        &mut self,
+        release: bool,
+        consume: &mut impl FnMut(&[u8], PublicationRecordContext) -> M2Result<()>,
+        cancel: &mut impl FnMut() -> bool,
+    ) -> M2Result<()>;
+    fn cleanup(&mut self) -> M2Result<()>;
+}
+
+impl<S: ExploratoryTransactionalStore> QvrpPublicationSource for EncryptedTransactionalSpool<S> {
+    fn info(&self) -> SpoolInfo {
+        self.info()
+    }
+    fn scan(
+        &mut self,
+        release: bool,
+        consume: &mut impl FnMut(&[u8], PublicationRecordContext) -> M2Result<()>,
+        cancel: &mut impl FnMut() -> bool,
+    ) -> M2Result<()> {
+        self.scan(release, consume, cancel)
+    }
+    fn cleanup(&mut self) -> M2Result<()> {
+        self.cleanup()
+    }
+}
+
+/// Transaction-owned authenticated records; never exported or persisted.
+/// Moving records here avoids an additional representation-sized allocation.
+pub(crate) struct BoundedQvrpMemory {
+    records: Vec<Zeroizing<Vec<u8>>>,
+    total: u64,
+}
+
+impl BoundedQvrpMemory {
+    pub(crate) fn new(records: Vec<Zeroizing<Vec<u8>>>, total: u64) -> M2Result<Self> {
+        super::qvrp::enforce_advertised_recovery_total(total)?;
+        let count = total.div_ceil(RECORD_MAXIMUM_BYTES as u64);
+        if records.len() as u64 != count
+            || records.iter().enumerate().any(|(i, record)| {
+                record.len() as u64
+                    != (total - i as u64 * RECORD_MAXIMUM_BYTES as u64)
+                        .min(RECORD_MAXIMUM_BYTES as u64)
+            })
+        {
+            return fail(M2ErrorCode::ResourceLimit);
+        }
+        Ok(Self { records, total })
+    }
+
+    pub(crate) fn publish<P: ExploratoryQvrpStagedPublication>(
+        mut self,
+        manifest: &[u8],
+        digest: &[u8; 64],
+        publication: &mut P,
+        authorize: impl FnOnce(QvrpPublicationAuthorization) -> bool,
+        cancel: &mut impl FnMut() -> bool,
+    ) -> M2Result<PublicationInfo> {
+        publish_qvrp_source(&mut self, manifest, digest, publication, authorize, cancel)
+    }
+}
+
+impl QvrpPublicationSource for BoundedQvrpMemory {
+    fn info(&self) -> SpoolInfo {
+        SpoolInfo {
+            ciphertext_only: false,
+            conforming_bytes_enabled: false,
+            operationally_enabled: false,
+            production_eligible: false,
+            record_count: self.total.div_ceil(RECORD_MAXIMUM_BYTES as u64) as u32,
+            release_eligible: false,
+            spool_purpose: SpoolPurpose::ValidatedQvrpBeforeStage12Release,
+            status: TRANSACTIONAL_SPOOL_STATUS,
+            total_plaintext_length: self.total,
+            transaction_local: true,
+        }
+    }
+    fn scan(
+        &mut self,
+        _release: bool,
+        consume: &mut impl FnMut(&[u8], PublicationRecordContext) -> M2Result<()>,
+        cancel: &mut impl FnMut() -> bool,
+    ) -> M2Result<()> {
+        for (i, record) in self.records.iter().enumerate() {
+            check_cancelled(cancel)?;
+            consume(
+                record,
+                PublicationRecordContext {
+                    current_record_plaintext_length: record.len(),
+                    record_count: self.records.len() as u32,
+                    record_index: i as u32,
+                    total_plaintext_length: self.total,
+                },
+            )?;
+            check_cancelled(cancel)?;
+        }
+        Ok(())
+    }
+    fn cleanup(&mut self) -> M2Result<()> {
+        self.records.clear(); // Zeroizing wipes every owned record before commit.
+        Ok(())
+    }
+}
+
+fn publish_qvrp_source<P: ExploratoryQvrpStagedPublication>(
+    source: &mut impl QvrpPublicationSource,
+    expected_manifest_bytes: &[u8],
+    expected_manifest_digest: &[u8; 64],
+    publication: &mut P,
+    authorize_publication: impl FnOnce(QvrpPublicationAuthorization) -> bool,
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<PublicationInfo> {
+    let mut transaction: Option<P::Transaction> = None;
+    let mut entry_transaction: Option<P::EntryTransaction> = None;
+    let mut committed = false;
+    let result = (|| {
+        let mut no_consume = |_: &[u8], _: PublicationRecordContext| Ok(());
+        source.scan(false, &mut no_consume, cancel)?;
+        let expected = prepare_expected_qvrp(
+            expected_manifest_bytes,
+            expected_manifest_digest,
+            source.info().total_plaintext_length,
+        )?;
+        let authorization = expected.authorization(source.info())?;
+        check_cancelled(cancel)?;
+        if !authorize_publication(authorization) {
+            return fail(M2ErrorCode::PolicyIneligible);
+        }
+        check_cancelled(cancel)?;
+        transaction = Some(
+            publication
+                .begin(authorization)
+                .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?,
+        );
+        check_cancelled(cancel)?;
+
+        let transaction_ref = transaction
+            .as_mut()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?;
+        let mut control_offset = 0_usize;
+        let mut entry_digest: Option<RepresentationEntryDigest> = None;
+        let mut entry_index = 0_usize;
+        let mut entry_offset = 0_u64;
+        let mut entry_prefix = Zeroizing::new([0_u8; 8]);
+        let mut entry_prefix_offset = 0_usize;
+        let mut received = 0_u64;
+        {
+            let cancel_cell = RefCell::new(&mut *cancel);
+            let mut route = |bytes: &[u8], _: PublicationRecordContext| -> M2Result<()> {
+                let mut cursor = 0_usize;
+                while cursor < bytes.len() {
+                    if control_offset < expected.control_bytes.len() {
+                        let count = (bytes.len() - cursor)
+                            .min(expected.control_bytes.len() - control_offset);
+                        if bytes[cursor..cursor + count]
+                            != expected.control_bytes[control_offset..control_offset + count]
                         {
                             return fail(M2ErrorCode::StagingFailed);
                         }
-                        check_cancelled(&mut || {
-                            let mut callback = cancel_cell.borrow_mut();
-                            (**callback)()
-                        })?;
-                        entry_offset = entry_offset
-                            .checked_add(count as u64)
-                            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                        cursor += count;
+                        control_offset += count;
                         received = received
                             .checked_add(count as u64)
                             .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                        continue;
+                    }
+                    let entry = expected
+                        .entries
+                        .get(entry_index)
+                        .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?;
+                    if entry_prefix_offset < entry_prefix.len() {
+                        let count =
+                            (bytes.len() - cursor).min(entry_prefix.len() - entry_prefix_offset);
+                        entry_prefix[entry_prefix_offset..entry_prefix_offset + count]
+                            .copy_from_slice(&bytes[cursor..cursor + count]);
                         cursor += count;
-                        if entry_offset == entry.expected_byte_length {
+                        entry_prefix_offset += count;
+                        received = received
+                            .checked_add(count as u64)
+                            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                        if entry_prefix_offset != entry_prefix.len() {
+                            continue;
+                        }
+                        if u64::from_be_bytes(*entry_prefix) != entry.expected_byte_length {
+                            return fail(M2ErrorCode::StagingFailed);
+                        }
+                        entry_prefix.zeroize();
+                        entry_digest = Some(
+                            begin_representation_entry_digest(entry.expected_byte_length)
+                                .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?,
+                        );
+                        let index = u32::try_from(entry_index)
+                            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                        let context = entry.publication_context(index);
+                        entry_transaction = Some(
+                            publication
+                                .begin_entry(transaction_ref, context)
+                                .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?,
+                        );
+                        if entry.expected_byte_length == 0 {
                             let actual = entry_digest
                                 .take()
                                 .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
@@ -1347,81 +1410,145 @@ impl<S: ExploratoryTransactionalStore> EncryptedTransactionalSpool<S> {
                             }
                             entry_transaction = None;
                             entry_index += 1;
-                            entry_offset = 0;
                             entry_prefix_offset = 0;
                         }
+                        continue;
                     }
-                    Ok(())
-                };
-                let mut scan_cancel = || {
-                    let mut callback = cancel_cell.borrow_mut();
-                    (**callback)()
-                };
-                self.scan(true, &mut route, &mut scan_cancel)?;
-            }
-            if control_offset != expected.control_bytes.len()
-                || entry_index != expected.entries.len()
-                || entry_offset != 0
-                || entry_prefix_offset != 0
-                || entry_transaction.is_some()
-                || entry_digest.is_some()
-                || received != self.geometry.total_plaintext_length
-            {
-                return fail(M2ErrorCode::StagingFailed);
-            }
-            if !publication
-                .finish(transaction_ref, authorization)
-                .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?
-            {
-                return fail(M2ErrorCode::StagingFailed);
-            }
-            check_cancelled(cancel)?;
-            self.cleanup()?;
-            check_cancelled(cancel)?;
-            if !publication
-                .commit(transaction_ref)
-                .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?
-            {
-                return fail(M2ErrorCode::StagingFailed);
-            }
-            committed = true;
-            Ok(PublicationInfo {
-                cleanup_completed_before_commit: true,
-                committed: true,
-                conforming_bytes_enabled: false,
-                operationally_enabled: false,
-                production_eligible: false,
-                release_eligible: false,
-                status: TRANSACTIONAL_SPOOL_STATUS,
-                total_plaintext_length: self.geometry.total_plaintext_length,
-            })
-        })();
-
-        if result.is_err() {
-            let mut cleanup_failed = false;
-            let mut entry_rollback_failed = false;
-            let mut rollback_failed = false;
-            if let Some(transaction) = transaction.as_mut() {
-                if !committed {
-                    if let Some(entry) = entry_transaction.as_mut() {
-                        entry_rollback_failed = !publication
-                            .rollback_entry(transaction, entry)
-                            .unwrap_or(false);
+                    let remaining = entry
+                        .expected_byte_length
+                        .checked_sub(entry_offset)
+                        .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?;
+                    let count = usize::try_from(remaining.min((bytes.len() - cursor) as u64))
+                        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                    if count == 0 {
+                        return fail(M2ErrorCode::StagingFailed);
                     }
-                    rollback_failed = !publication.rollback(transaction).unwrap_or(false);
+                    let chunk = &bytes[cursor..cursor + count];
+                    entry_digest
+                        .as_mut()
+                        .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+                        .update(chunk)
+                        .map_err(|_| M2Error::new(M2ErrorCode::FixityFailed))?;
+                    let index = u32::try_from(entry_index)
+                        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                    let context = entry.publication_context(index);
+                    if !publication
+                        .write_entry(
+                            transaction_ref,
+                            entry_transaction
+                                .as_mut()
+                                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+                            chunk,
+                            entry_offset,
+                            context,
+                        )
+                        .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?
+                    {
+                        return fail(M2ErrorCode::StagingFailed);
+                    }
+                    check_cancelled(&mut || {
+                        let mut callback = cancel_cell.borrow_mut();
+                        (**callback)()
+                    })?;
+                    entry_offset = entry_offset
+                        .checked_add(count as u64)
+                        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                    received = received
+                        .checked_add(count as u64)
+                        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+                    cursor += count;
+                    if entry_offset == entry.expected_byte_length {
+                        let actual = entry_digest
+                            .take()
+                            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?
+                            .finalize()
+                            .map_err(|_| M2Error::new(M2ErrorCode::FixityFailed))?;
+                        if !timing_safe_equal(&actual, entry.digest.as_slice()) {
+                            return fail(M2ErrorCode::FixityFailed);
+                        }
+                        if !publication
+                            .finish_entry(
+                                transaction_ref,
+                                entry_transaction
+                                    .as_mut()
+                                    .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+                                context,
+                            )
+                            .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?
+                        {
+                            return fail(M2ErrorCode::StagingFailed);
+                        }
+                        entry_transaction = None;
+                        entry_index += 1;
+                        entry_offset = 0;
+                        entry_prefix_offset = 0;
+                    }
                 }
-            }
-            if !self.destroyed {
-                cleanup_failed = self.cleanup().is_err();
-            }
-            if cleanup_failed || entry_rollback_failed || rollback_failed {
-                self.in_use = false;
-                return fail(M2ErrorCode::StagingFailed);
+                Ok(())
+            };
+            let mut scan_cancel = || {
+                let mut callback = cancel_cell.borrow_mut();
+                (**callback)()
+            };
+            source.scan(true, &mut route, &mut scan_cancel)?;
+        }
+        if control_offset != expected.control_bytes.len()
+            || entry_index != expected.entries.len()
+            || entry_offset != 0
+            || entry_prefix_offset != 0
+            || entry_transaction.is_some()
+            || entry_digest.is_some()
+            || received != source.info().total_plaintext_length
+        {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        if !publication
+            .finish(transaction_ref, authorization)
+            .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?
+        {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        check_cancelled(cancel)?;
+        source.cleanup()?;
+        check_cancelled(cancel)?;
+        if !publication
+            .commit(transaction_ref)
+            .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?
+        {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        committed = true;
+        Ok(PublicationInfo {
+            cleanup_completed_before_commit: true,
+            committed: true,
+            conforming_bytes_enabled: false,
+            operationally_enabled: false,
+            production_eligible: false,
+            release_eligible: false,
+            status: TRANSACTIONAL_SPOOL_STATUS,
+            total_plaintext_length: source.info().total_plaintext_length,
+        })
+    })();
+
+    if result.is_err() {
+        let mut entry_rollback_failed = false;
+        let mut rollback_failed = false;
+        if let Some(transaction) = transaction.as_mut() {
+            if !committed {
+                if let Some(entry) = entry_transaction.as_mut() {
+                    entry_rollback_failed = !publication
+                        .rollback_entry(transaction, entry)
+                        .unwrap_or(false);
+                }
+                rollback_failed = !publication.rollback(transaction).unwrap_or(false);
             }
         }
-        self.in_use = false;
-        result
+        let cleanup_failed = source.cleanup().is_err();
+        if cleanup_failed || entry_rollback_failed || rollback_failed {
+            return fail(M2ErrorCode::StagingFailed);
+        }
     }
+    result
 }
 
 impl<S: ExploratoryTransactionalStore> AuthenticatedSpoolReader<'_, S> {

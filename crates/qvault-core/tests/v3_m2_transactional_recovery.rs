@@ -368,7 +368,7 @@ fn source_native_sealed_vector_reaches_the_same_transactional_stage12_boundary()
         .map(|source| source as &mut dyn ExploratoryImmutableByteSource)
         .collect();
     let final_store = Rc::new(RefCell::new(StoreState::default()));
-    let qvpl_store = Rc::new(RefCell::new(StoreState::default()));
+    let qvpl_store = final_store.clone();
     let qvfr_stores = Rc::new(RefCell::new(Vec::<Rc<RefCell<StoreState>>>::new()));
     let mut publication = Publication::new(final_store.clone());
     let mut counters = RecoveryPublicationCounters::default();
@@ -394,7 +394,9 @@ fn source_native_sealed_vector_reaches_the_same_transactional_stage12_boundary()
             SpoolPurpose::AuthenticatedQvfrFromQvctSource => {
                 panic!("sealed recovery requested a transparent-carrier spool")
             }
-            SpoolPurpose::ValidatedQvrpBeforeStage12Release => Ok(MemoryStore(final_store.clone())),
+            SpoolPurpose::ValidatedQvrpBeforeStage12Release => {
+                panic!("bounded recovery must not create a QVRP spool")
+            }
             SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication => {
                 Ok(MemoryStore(qvpl_store.clone()))
             }
@@ -434,9 +436,9 @@ fn source_native_sealed_vector_reaches_the_same_transactional_stage12_boundary()
     assert_eq!(counters.source_qvfr_spool.decrypt_calls, 3);
     assert_eq!(counters.reconstructed_qvpl_spool.encrypt_calls, 1);
     assert_eq!(counters.reconstructed_qvpl_spool.decrypt_calls, 2);
-    assert_eq!(counters.stage12_spool.encrypt_calls, 1);
-    // One validation pass after full payload authentication, one publication reparse.
-    assert_eq!(counters.stage12_spool.decrypt_calls, 2);
+    assert_eq!(counters.stage12_spool.encrypt_calls, 0);
+    // Authenticated records stay in bounded memory; no QVRP spool is allocated.
+    assert_eq!(counters.stage12_spool.decrypt_calls, 0);
 }
 
 #[test]
@@ -648,7 +650,7 @@ fn transparent_source_recovery_consumes_the_shared_stage11_corpus() {
             .map(|source| source as &mut dyn ExploratoryImmutableByteSource)
             .collect();
         let final_store = Rc::new(RefCell::new(StoreState::default()));
-        let qvpl_store = Rc::new(RefCell::new(StoreState::default()));
+        let qvpl_store = final_store.clone();
         let qvfr_stores = Rc::new(RefCell::new(Vec::<Rc<RefCell<StoreState>>>::new()));
         let mut publication = Publication::new(final_store.clone());
         let mut counters = RecoveryPublicationCounters::default();
@@ -669,7 +671,7 @@ fn transparent_source_recovery_consumes_the_shared_stage11_corpus() {
                     panic!("transparent recovery requested a sealed-carrier spool")
                 }
                 SpoolPurpose::ValidatedQvrpBeforeStage12Release => {
-                    Ok(MemoryStore(final_store.clone()))
+                    panic!("bounded recovery must not create a QVRP spool")
                 }
                 SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication => {
                     Ok(MemoryStore(qvpl_store.clone()))
@@ -807,7 +809,7 @@ fn transparent_stage12_write_failure_rolls_back_and_releases_nothing() {
         .map(|source| source as &mut dyn ExploratoryImmutableByteSource)
         .collect();
     let final_store = Rc::new(RefCell::new(StoreState::default()));
-    let qvpl_store = Rc::new(RefCell::new(StoreState::default()));
+    let qvpl_store = final_store.clone();
     let qvfr_stores = Rc::new(RefCell::new(Vec::<Rc<RefCell<StoreState>>>::new()));
     let mut publication = Publication::new(final_store.clone());
     publication.fail_write = true;
@@ -828,7 +830,9 @@ fn transparent_stage12_write_failure_rolls_back_and_releases_nothing() {
             SpoolPurpose::AuthenticatedQvfrFromQvcsPass2 => {
                 panic!("transparent recovery requested a sealed-carrier spool")
             }
-            SpoolPurpose::ValidatedQvrpBeforeStage12Release => Ok(MemoryStore(final_store.clone())),
+            SpoolPurpose::ValidatedQvrpBeforeStage12Release => {
+                panic!("bounded recovery must not create a QVRP spool")
+            }
             SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication => {
                 Ok(MemoryStore(qvpl_store.clone()))
             }
@@ -873,7 +877,7 @@ fn cancellation_after_private_stage12_write_rolls_back_before_commit() {
         .map(|source| source as &mut dyn ExploratoryImmutableByteSource)
         .collect();
     let store = Rc::new(RefCell::new(StoreState::default()));
-    let qvpl_store = Rc::new(RefCell::new(StoreState::default()));
+    let qvpl_store = store.clone();
     let qvfr_stores = Rc::new(RefCell::new(Vec::<Rc<RefCell<StoreState>>>::new()));
     let cancelled = Rc::new(Cell::new(false));
     let mut publication = Publication::new(store.clone());
@@ -897,7 +901,9 @@ fn cancellation_after_private_stage12_write_rolls_back_before_commit() {
             SpoolPurpose::AuthenticatedQvfrFromQvctSource => {
                 panic!("sealed recovery requested a transparent-carrier spool")
             }
-            SpoolPurpose::ValidatedQvrpBeforeStage12Release => Ok(MemoryStore(store.clone())),
+            SpoolPurpose::ValidatedQvrpBeforeStage12Release => {
+                panic!("bounded recovery must not create a QVRP spool")
+            }
             SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication => {
                 Ok(MemoryStore(qvpl_store.clone()))
             }
@@ -960,7 +966,8 @@ fn admission_probe(
                     | SpoolPurpose::AuthenticatedQvfrFromQvcsPass2
             ));
         }
-        let state = if purpose == SpoolPurpose::ValidatedQvrpBeforeStage12Release {
+        assert_ne!(purpose, SpoolPurpose::ValidatedQvrpBeforeStage12Release);
+        let state = if purpose == SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication {
             final_store.clone()
         } else {
             Rc::new(RefCell::new(StoreState::default()))

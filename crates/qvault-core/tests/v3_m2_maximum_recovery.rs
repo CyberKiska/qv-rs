@@ -21,14 +21,14 @@ use sha3::{Digest, Sha3_512};
 use zeroize::Zeroizing;
 
 const CHUNK: usize = 1_048_576;
-const EXPECTED_AGGREGATE_ENTRY_BYTES: u64 = 8_388_608;
+const EXPECTED_REPRESENTATION_BYTES: u64 = 8_388_608;
 const EXPECTED_LOGICAL_NAME: &str = "restored/output.txt";
 const PUBLIC_MATERIAL_CLASSIFICATION: &str = "public-deterministic-nonsecret-vector";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Corpus {
-    advertised_aggregate_entry_bytes: u64,
+    advertised_representation_bytes: u64,
     corpus: String,
     status: String,
     test_material_classification: String,
@@ -527,8 +527,9 @@ fn physically_recovers_and_transactionally_publishes_the_advertised_8_mib_maximu
     if corpus.corpus != "quantum-vault-v3-m2-maximum-recovery/v1"
         || corpus.status != "exploratory-disabled"
         || corpus.test_material_classification != PUBLIC_MATERIAL_CLASSIFICATION
-        || corpus.advertised_aggregate_entry_bytes != EXPECTED_AGGREGATE_ENTRY_BYTES
-        || corpus.expected_entry_length != EXPECTED_AGGREGATE_ENTRY_BYTES
+        || corpus.advertised_representation_bytes != EXPECTED_REPRESENTATION_BYTES
+        || corpus.qvrp_byte_length != EXPECTED_REPRESENTATION_BYTES
+        || corpus.expected_entry_length == 0
         || corpus.qvrp_byte_length <= corpus.expected_entry_length
         || corpus.capsules.len() != 3
     {
@@ -637,7 +638,7 @@ fn physically_recovers_and_transactionally_publishes_the_advertised_8_mib_maximu
             Ok(())
         },
         &mut publication,
-        |authorization| authorization.aggregate_entry_bytes == EXPECTED_AGGREGATE_ENTRY_BYTES,
+        |authorization| authorization.aggregate_entry_bytes == corpus.expected_entry_length,
         &mut counters,
         || false,
     )
@@ -663,8 +664,7 @@ fn physically_recovers_and_transactionally_publishes_the_advertised_8_mib_maximu
         return Err("expected exactly one published entry".to_owned());
     }
     let entry_path = entries[0].path();
-    let published_entry_digest =
-        digest_file(&entry_path, EXPECTED_AGGREGATE_ENTRY_BYTES, &metrics)?;
+    let published_entry_digest = digest_file(&entry_path, corpus.expected_entry_length, &metrics)?;
     if published_entry_digest != expected_entry_digest {
         return Err("published entry digest mismatch".to_owned());
     }
@@ -687,7 +687,7 @@ fn physically_recovers_and_transactionally_publishes_the_advertised_8_mib_maximu
     }
     run_root_guard.cleanup()?;
     let receipt = json!({
-        "aggregateEntryBytes": EXPECTED_AGGREGATE_ENTRY_BYTES,
+        "aggregateEntryBytes": corpus.expected_entry_length,
         "allSpoolsRemovedBeforeCommit": all_removed,
         "capsuleSourceSha3_512": corpus.capsules.iter().map(|capsule| capsule.sha3_512.as_str()).collect::<Vec<_>>(),
         "capsuleSourceLengths": source_lengths,

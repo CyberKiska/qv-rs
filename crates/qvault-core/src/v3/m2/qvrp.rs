@@ -19,16 +19,13 @@ pub const HEADER_BYTES: usize = 24;
 pub const LOCAL_MAXIMUM_BYTES: usize = 8 * 1024 * 1024;
 pub const READ_MAXIMUM_BYTES: usize = 1_048_576;
 pub const WIRE_MAXIMUM_BYTES: u64 = 17_179_869_184;
-/// Advertised M2 recovery maximum for the sum of all representation entry bytes.
-/// This is deliberately distinct from both the in-memory reader threshold and
-/// the much larger wire-format maximum.
-pub const ADVERTISED_AGGREGATE_ENTRY_MAXIMUM_BYTES: u64 = 8_388_608;
-/// Largest QVRP that can encode the advertised aggregate maximum while also
-/// using the wire maxima for the manifest and entry count:
-/// 24-byte header + 1,048,552-byte manifest + 4,096 8-byte entry prefixes +
-/// 8,388,608 entry bytes.
-pub const ADVERTISED_TOTAL_MAXIMUM_BYTES: u64 = 9_469_952;
-const _: () = assert!(ADVERTISED_AGGREGATE_ENTRY_MAXIMUM_BYTES < ADVERTISED_TOTAL_MAXIMUM_BYTES);
+/// Advertised M2 recovery cap for the complete encoded QVRP: header,
+/// canonical manifest, entry-length prefixes, and entry bytes together.
+/// The larger wire ceiling remains available only to nonqualifying experiments.
+pub const ADVERTISED_TOTAL_MAXIMUM_BYTES: u64 = 8_388_608;
+/// Coarse entry-byte bound; the complete encoded-stream cap is also mandatory.
+pub const ADVERTISED_AGGREGATE_ENTRY_MAXIMUM_BYTES: u64 = ADVERTISED_TOTAL_MAXIMUM_BYTES;
+const _: () = assert!(ADVERTISED_TOTAL_MAXIMUM_BYTES == LOCAL_MAXIMUM_BYTES as u64);
 const _: () = assert!(ADVERTISED_TOTAL_MAXIMUM_BYTES < WIRE_MAXIMUM_BYTES);
 const MANIFEST_FIELDS: &[&str] = &["entries", "profile", "salt", "schema", "version"];
 const ENTRY_FIELDS: &[&str] = &["digest", "length", "logicalName", "mediaType"];
@@ -949,10 +946,7 @@ mod advertised_recovery_tests {
 
     #[test]
     fn advertised_recovery_limits_are_distinct_and_exact() {
-        assert_eq!(
-            ADVERTISED_TOTAL_MAXIMUM_BYTES,
-            HEADER_BYTES as u64 + 1_048_552 + (4_096 * 8) + 8_388_608
-        );
+        assert_eq!(ADVERTISED_TOTAL_MAXIMUM_BYTES, 8_388_608);
         assert_eq!(enforce_advertised_recovery_total(1), Ok(()));
         assert_eq!(
             enforce_advertised_recovery_total(ADVERTISED_TOTAL_MAXIMUM_BYTES),

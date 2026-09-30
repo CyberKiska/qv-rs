@@ -445,27 +445,14 @@ fn late_payload_tag_failure_precedes_malformed_first_qvrp_record() {
         stager.push(chunk, &mut || false).unwrap();
     }
     let mut spool = stager.finish(&mut || false).unwrap();
-    let tentative = Rc::new(RefCell::new(StoreState::default()));
     let work = CheckedProviderCounter::default();
     // This isolates order 8: the previously authenticated KAT DEK is used only
     // to test precedence; no changed payload identity is admitted or published.
-    let error = authenticate_qvpl_to_qvrp_spool(
-        &mut spool,
-        &expected,
-        &raw,
-        &dek,
-        || Ok(Store(tentative.clone())),
-        |bytes| {
-            bytes.fill(0x72);
-            Ok(())
-        },
-        &work,
-        &mut || false,
-    )
-    .err()
-    .unwrap();
+    let error =
+        authenticate_qvpl_to_qvrp_memory(&mut spool, &expected, &raw, &dek, &work, &mut || false)
+            .err()
+            .unwrap();
     assert_eq!(error.code(), M2ErrorCode::PayloadAuthenticationFailed);
     assert_eq!(work.value().unwrap(), 5); // Three KMAC derivations and both tags.
-    assert!(tentative.borrow().removed && tentative.borrow().bytes.is_empty());
     spool.rollback().unwrap();
 }
