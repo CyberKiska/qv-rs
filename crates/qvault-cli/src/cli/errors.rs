@@ -124,6 +124,7 @@ pub(crate) fn command_name_from_args() -> Value {
         "restore",
         "selftest",
         "version",
+        "v3",
     ];
     env::args_os()
         .skip(1)

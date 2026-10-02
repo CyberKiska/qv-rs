@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use super::{CliContext, Command};
+use super::{CliContext, Command, V3Command};
 
 mod artifacts;
 mod attach;
@@ -11,6 +11,7 @@ mod restore;
 mod signing;
 mod split;
 mod utility;
+mod v3_restore;
 mod verify;
 
 pub(super) fn run(command: Command, ctx: CliContext) -> Result<()> {
@@ -30,5 +31,8 @@ pub(super) fn run(command: Command, ctx: CliContext) -> Result<()> {
         Command::Restore(args) => restore::run_restore(args, ctx),
         Command::Selftest(args) => utility::run_selftest(args, ctx),
         Command::Version(args) => utility::run_version(args, ctx),
+        Command::V3(args) => match args.command {
+            V3Command::Restore(args) => v3_restore::run_v3_restore(args, ctx),
+        },
     }
 }

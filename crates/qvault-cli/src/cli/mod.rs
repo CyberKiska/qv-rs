@@ -120,6 +120,55 @@ enum Command {
     Restore(RestoreArgs),
     Selftest(SelftestArgs),
     Version(VersionArgs),
+    V3(V3Args),
+}
+
+#[derive(Parser)]
+struct V3Args {
+    #[command(subcommand)]
+    command: V3Command,
+}
+
+/// Disabled V3 lane. Nothing here enables conforming bytes or production.
+#[derive(Subcommand)]
+enum V3Command {
+    Restore(V3RestoreArgs),
+}
+
+#[derive(Parser)]
+struct V3RestoreArgs {
+    #[arg(
+        long = "capsule",
+        num_args = 1..,
+        required = true,
+        help = "Explicit capsule files, two to sixteen of one kind; no directory discovery or \
+                symbolic-link component (on macOS use /private/tmp, not /tmp)"
+    )]
+    capsules: Vec<PathBuf>,
+    #[arg(
+        long,
+        help = "Independently retained canonical RecoveryIntent (the cohort pin)"
+    )]
+    intent: PathBuf,
+    #[arg(
+        long,
+        help = "New output file in a directory private to its owner; never replaced"
+    )]
+    output: PathBuf,
+    /// Sealed capsules need a key input; a production build offers none yet (the
+    /// protected key backup is a separate task), like the other test-only inputs.
+    #[cfg(feature = "deterministic-test-vectors")]
+    #[arg(
+        long = "key-ref",
+        help = "TEST ONLY: canonical public-key reference of the test opening key"
+    )]
+    key_ref: Option<PathBuf>,
+    #[cfg(feature = "deterministic-test-vectors")]
+    #[arg(
+        long = "unprotected-test-seed-stdin",
+        help = "TEST ONLY: read an unprotected 86-byte seed-only key from stdin"
+    )]
+    unprotected_test_seed_stdin: bool,
 }
 
 #[derive(Clone, Copy)]

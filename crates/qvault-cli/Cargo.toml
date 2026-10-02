@@ -12,6 +12,7 @@ deterministic-test-vectors = ["qvault-core/deterministic-test-vectors"]
 anyhow.workspace = true
 base64.workspace = true
 clap.workspace = true
+getrandom.workspace = true
 qvault-core.workspace = true
 serde_json.workspace = true
 time.workspace = true

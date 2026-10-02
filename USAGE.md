@@ -256,6 +256,21 @@ qvault-cli restore [<shard>...] [--shards <shard>...]
 - Write mode accepts `--output-qenc` (alias `--out-qenc`) and `--output-secret-key` (alias `--out-key`). `--out <base>` supplies defaults `<base>.qenc` and `<base>.qkey`; otherwise the base is derived from the first shard path.
 - `--accept-policy-warnings` is required only for specifically acknowledged non-policy warnings such as multiple embedded lifecycle-bundle digests in the selected cohort. It never overrides an unsatisfied policy or integrity failure.
 
+### `v3 restore`
+
+```text
+qvault-cli v3 restore --capsule <file>... --intent <file> --output <file>
+```
+
+Exploratory, disabled V3 lane: it enables no conforming bytes and no production path. It restores one file from two to sixteen explicit capsules of one kind, using the existing M2 recovery with transactional publication.
+
+- `--capsule` takes explicit files; there is no directory discovery. The kind comes from the clear four-byte framing only (`QVCT` transparent, `QVCS` sealed); other bytes, mixed kinds and predecessor containers are refused, never guessed or converted.
+- `--intent` is the independently retained canonical `RecoveryIntent` (the cohort pin). A pin that does not match the opened capsules is reported as `unanchored`; every other cause that depends on a key or on capsule content is one coarse `locked-or-incomplete` refusal.
+- `--output` must not exist and is never replaced. It is committed by a no-replace hard link from a private stage, and its directory must already exist, be owned by the current user and private to it (mode 0700). Authenticated entry names never select the destination. Inputs are re-checked immediately before the commit.
+- Every path must be absolute-resolvable with no symbolic-link component and no `..` segment (on macOS use `/private/tmp`, not `/tmp`). Control inputs are at most 4,096 bytes; capsules at most 17 MiB.
+- Transparent capsules need no key. Sealed capsules need a key input, which only a `deterministic-test-vectors` build provides (`--key-ref` with `--unprotected-test-seed-stdin`, an unprotected 86-byte seed-only key on stdin); a production build refuses them until the protected key backup import exists.
+- Unix only. Recovery runs without cancellation signals, ACLs are not inspected, and durability is not claimed. Unlike the JavaScript reader, a damaged capsule is not excluded: it changes the cohort the capsules present and the attempt is refused.
+
 ### `selftest`
 
 ```text

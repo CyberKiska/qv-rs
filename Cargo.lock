@@ -620,6 +620,7 @@ dependencies = [
  "anyhow",
  "base64",
  "clap",
+ "getrandom 0.4.3",
  "qvault-core",
  "serde_json",
  "time",

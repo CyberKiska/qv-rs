@@ -1,0 +1,1199 @@
+//! Disabled V3 restore over explicit local files. It runs the existing M2
+//! recovery and its transactional publication; no parser is added here. Capsule
+//! kind is classified from the clear four-byte framing only, nothing is guessed,
+//! imported or converted, and nothing is ever replaced.
+use anyhow::Result;
+
+use super::super::{CliContext, V3RestoreArgs};
+
+pub(super) fn run_v3_restore(args: V3RestoreArgs, ctx: CliContext) -> Result<()> {
+    #[cfg(unix)]
+    {
+        unix::restore(args, ctx)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (args, ctx);
+        anyhow::bail!("v3 restore requires a Unix platform with positional file reads")
+    }
+}
+
+#[cfg(unix)]
+mod unix {
+    use std::fs::{self, DirBuilder, File, OpenOptions};
+    #[cfg(feature = "deterministic-test-vectors")]
+    use std::io::Read;
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
+    use std::path::{Component, Path, PathBuf};
+
+    use anyhow::{bail, Context, Result};
+    use qvault_core::bytes::to_hex;
+    use qvault_core::error::{coded, QvCode};
+    use qvault_core::v3::archive_objects::TypedReference;
+    #[cfg(feature = "deterministic-test-vectors")]
+    use qvault_core::v3::format::{decode_canonical_json, JsonDecoderLimits};
+    use qvault_core::v3::m2::{
+        recover_qvcs_sources_to_transactional_publication,
+        recover_qvct_sources_to_transactional_publication, ByteSourceError,
+        ExploratoryImmutableByteSource, ExploratoryQvrpStagedPublication,
+        ExploratoryTransactionalStore, M2Error, M2ErrorCode, QvcsCandidate,
+        QvrpEntryPublicationContext, QvrpPublicationAuthorization, RecoveryIntent,
+        RecoveryPublicationCounters, SpoolOperationError, SpoolOperationResult, SpoolPurpose,
+        Stage11Limits,
+    };
+    use serde_json::json;
+    #[cfg(feature = "deterministic-test-vectors")]
+    use serde_json::Value;
+    use zeroize::Zeroizing;
+
+    use super::super::super::{CliContext, V3RestoreArgs};
+
+    const MINIMUM_CAPSULES: usize = 2;
+    const MAXIMUM_CAPSULES: usize = 16;
+    const MAXIMUM_CAPSULE_BYTES: u64 = 17 * 1024 * 1024;
+    const MAXIMUM_ENTRY_BYTES: u64 = 17 * 1024 * 1024;
+    const MAXIMUM_CONTROL_BYTES: u64 = 4_096;
+    const CHUNK: usize = 1_048_576;
+    // The QVFR wire maximum and the 64 Mi charged Reed-Solomon work units that the
+    // advertised-maximum recovery qualifies.
+    const AUTHENTICATED_QVFR_MAXIMUM_BYTES: u64 = 8_590_659_620;
+    const RS_WORK_UNITS: u64 = 64 * 1024 * 1024;
+    #[cfg(feature = "deterministic-test-vectors")]
+    const SEED_WRAPPER_BYTES: usize = 86;
+    const QVCS_MAGIC: &[u8; 4] = b"QVCS";
+    const QVCT_MAGIC: &[u8; 4] = b"QVCT";
+    const KEM_SUITE_ID: &str = "ML-KEM-1024-FIPS203-v1";
+    const KEY_OBJECT_GENERATION: &str = "QV-KEY-OBJECT-GENERATION-1";
+    const KEY_ENCODING_ID: &str = "ML-KEM-1024-RFC9935-SEED-ONEASYMMETRICKEY-v1";
+    const STAGING_PREFIX: &str = ".qv-v3-restore-";
+
+    #[derive(Clone, Copy, Eq, PartialEq)]
+    enum CapsuleKind {
+        Sealed,
+        Transparent,
+    }
+
+    impl CapsuleKind {
+        fn as_str(self) -> &'static str {
+            match self {
+                Self::Sealed => "sealed",
+                Self::Transparent => "transparent",
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Eq, PartialEq)]
+    struct FileIdentity {
+        device: u64,
+        inode: u64,
+        length: u64,
+        modified: (i64, i64),
+        changed: (i64, i64),
+    }
+
+    impl FileIdentity {
+        fn of(metadata: &fs::Metadata) -> Self {
+            Self {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                length: metadata.len(),
+                modified: (metadata.mtime(), metadata.mtime_nsec()),
+                changed: (metadata.ctime(), metadata.ctime_nsec()),
+            }
+        }
+    }
+
+    fn refuse(message: impl Into<String>) -> anyhow::Error {
+        coded(QvCode::InvalidSelection, message.into()).into()
+    }
+
+    /// An explicit absolute path with no dot segment and no symbolic-link
+    /// component. The final component is checked by the caller's role.
+    fn explicit_path(path: &Path, role: &str) -> Result<PathBuf> {
+        let absolute = std::path::absolute(path)
+            .with_context(|| format!("{role}: path cannot be made absolute"))?;
+        let mut cursor = PathBuf::new();
+        for component in absolute.components() {
+            match component {
+                Component::RootDir => cursor.push(Component::RootDir),
+                Component::Normal(part) => {
+                    cursor.push(part);
+                    match fs::symlink_metadata(&cursor) {
+                        Ok(metadata) if metadata.file_type().is_symlink() => {
+                            return Err(refuse(format!(
+                                "{role}: refusing a symbolic-link path component"
+                            )));
+                        }
+                        Ok(_) => {}
+                        // The final component of an output may not exist yet.
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => {
+                            return Err(error).with_context(|| format!("{role}: path unusable"));
+                        }
+                    }
+                }
+                _ => {
+                    return Err(refuse(format!(
+                        "{role}: parent-directory segments are not accepted"
+                    )))
+                }
+            }
+        }
+        Ok(absolute)
+    }
+
+    fn open_regular(path: &Path, role: &str, maximum: u64) -> Result<(File, FileIdentity)> {
+        let path = explicit_path(path, role)?;
+        let before =
+            fs::symlink_metadata(&path).with_context(|| format!("{role}: input is unreadable"))?;
+        if !before.file_type().is_file() {
+            return Err(refuse(format!("{role}: input must be a regular file")));
+        }
+        let file = File::open(&path).with_context(|| format!("{role}: input is unreadable"))?;
+        let opened = file
+            .metadata()
+            .with_context(|| format!("{role}: input is unreadable"))?;
+        if !opened.is_file()
+            || opened.dev() != before.dev()
+            || opened.ino() != before.ino()
+            || opened.len() > maximum
+        {
+            return Err(refuse(format!(
+                "{role}: input changed, is not a regular file or exceeds its bound"
+            )));
+        }
+        Ok((file, FileIdentity::of(&opened)))
+    }
+
+    fn read_control(path: &Path, role: &str) -> Result<Zeroizing<Vec<u8>>> {
+        let (file, identity) = open_regular(path, role, MAXIMUM_CONTROL_BYTES)?;
+        let mut bytes = Zeroizing::new(vec![0_u8; identity.length as usize]);
+        file.read_exact_at(&mut bytes, 0)
+            .with_context(|| format!("{role}: input is unreadable"))?;
+        let mut extra = [0_u8; 1];
+        let after = file.metadata()?;
+        if file.read_at(&mut extra, identity.length)? != 0 || FileIdentity::of(&after) != identity {
+            return Err(refuse(format!("{role}: input changed while being read")));
+        }
+        Ok(bytes)
+    }
+
+    struct FileSource {
+        file: File,
+        length: u64,
+    }
+
+    impl ExploratoryImmutableByteSource for FileSource {
+        fn total_byte_length(&self) -> u64 {
+            self.length
+        }
+
+        fn read_at(&mut self, offset: u64, output: &mut [u8]) -> Result<usize, ByteSourceError> {
+            if output.len() > CHUNK || offset.checked_add(output.len() as u64).is_none() {
+                return Err(ByteSourceError);
+            }
+            let wanted = output
+                .len()
+                .min(self.length.saturating_sub(offset) as usize);
+            if wanted == 0 {
+                return Ok(0);
+            }
+            self.file
+                .read_exact_at(&mut output[..wanted], offset)
+                .map_err(|_| ByteSourceError)?;
+            Ok(wanted)
+        }
+    }
+
+    struct FileStore {
+        file: Option<File>,
+        length: u64,
+        path: PathBuf,
+    }
+
+    impl ExploratoryTransactionalStore for FileStore {
+        fn append(&mut self, bytes: &[u8]) -> SpoolOperationResult<bool> {
+            if bytes.len() > CHUNK {
+                return Err(SpoolOperationError);
+            }
+            let file = self.file.as_mut().ok_or(SpoolOperationError)?;
+            file.write_all_at(bytes, self.length)
+                .map_err(|_| SpoolOperationError)?;
+            self.length = self
+                .length
+                .checked_add(bytes.len() as u64)
+                .ok_or(SpoolOperationError)?;
+            Ok(true)
+        }
+
+        fn finish(&mut self, expected_byte_length: u64) -> SpoolOperationResult<bool> {
+            let file = self.file.as_mut().ok_or(SpoolOperationError)?;
+            file.flush().map_err(|_| SpoolOperationError)?;
+            Ok(self.length == expected_byte_length
+                && file.metadata().map_err(|_| SpoolOperationError)?.len() == expected_byte_length)
+        }
+
+        fn quarantine(&mut self) -> SpoolOperationResult<bool> {
+            self.remove()
+        }
+
+        fn read_at(&mut self, offset: u64, output: &mut [u8]) -> SpoolOperationResult<usize> {
+            if output.len() > CHUNK || offset > self.length {
+                return Err(SpoolOperationError);
+            }
+            let wanted = output.len().min((self.length - offset) as usize);
+            let file = self.file.as_ref().ok_or(SpoolOperationError)?;
+            file.read_exact_at(&mut output[..wanted], offset)
+                .map_err(|_| SpoolOperationError)?;
+            Ok(wanted)
+        }
+
+        fn remove(&mut self) -> SpoolOperationResult<bool> {
+            drop(self.file.take());
+            match fs::remove_file(&self.path) {
+                Ok(()) => Ok(true),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+                Err(_) => Err(SpoolOperationError),
+            }
+        }
+    }
+
+    fn private_file(path: &Path) -> std::io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+    }
+
+    struct Staged {
+        file: Option<File>,
+        path: PathBuf,
+        expected: u64,
+        written: u64,
+    }
+
+    struct Transaction {
+        staged: PathBuf,
+        aggregate: u64,
+        entries: u32,
+    }
+
+    /// One output file, committed by a no-replace hard link from a private stage.
+    struct SingleFilePublication {
+        output: PathBuf,
+        parent: PathBuf,
+        spool_directory: PathBuf,
+        stage: PathBuf,
+        inputs: Vec<(File, FileIdentity)>,
+        committed: bool,
+        cleanup_incomplete: bool,
+        entry_bytes: u64,
+    }
+
+    impl SingleFilePublication {
+        fn inputs_unchanged(&self) -> bool {
+            self.inputs.iter().all(|(file, identity)| {
+                file.metadata()
+                    .map(|metadata| FileIdentity::of(&metadata) == *identity)
+                    .unwrap_or(false)
+            })
+        }
+    }
+
+    impl ExploratoryQvrpStagedPublication for SingleFilePublication {
+        type EntryTransaction = Staged;
+        type Transaction = Transaction;
+
+        fn begin(
+            &mut self,
+            authorization: QvrpPublicationAuthorization,
+        ) -> SpoolOperationResult<Transaction> {
+            if authorization.entry_count != 1
+                || authorization.aggregate_entry_bytes > MAXIMUM_ENTRY_BYTES
+            {
+                return Err(SpoolOperationError);
+            }
+            Ok(Transaction {
+                staged: self.stage.clone(),
+                aggregate: 0,
+                entries: 0,
+            })
+        }
+
+        fn begin_entry(
+            &mut self,
+            transaction: &mut Transaction,
+            context: QvrpEntryPublicationContext<'_>,
+        ) -> SpoolOperationResult<Staged> {
+            // Authenticated entry names never select the destination.
+            if context.index != 0 || context.expected_byte_length > MAXIMUM_ENTRY_BYTES {
+                return Err(SpoolOperationError);
+            }
+            let file = private_file(&transaction.staged).map_err(|_| SpoolOperationError)?;
+            Ok(Staged {
+                file: Some(file),
+                path: transaction.staged.clone(),
+                expected: context.expected_byte_length,
+                written: 0,
+            })
+        }
+
+        fn rollback_entry(
+            &mut self,
+            _transaction: &mut Transaction,
+            entry: &mut Staged,
+        ) -> SpoolOperationResult<bool> {
+            drop(entry.file.take());
+            remove_if_present(&entry.path)
+        }
+
+        fn commit(&mut self, transaction: &mut Transaction) -> SpoolOperationResult<bool> {
+            let spools_remain = fs::read_dir(&self.spool_directory)
+                .map(|mut entries| entries.next().is_some())
+                .unwrap_or(true);
+            if self.committed || spools_remain || !self.inputs_unchanged() {
+                return Ok(false);
+            }
+            match fs::hard_link(&transaction.staged, &self.output) {
+                Ok(()) => {}
+                // The output exists: never replaced, nothing became visible.
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Ok(false)
+                }
+                Err(_) => return Err(SpoolOperationError),
+            }
+            // Visible from here on: never report rollback. Cleanup and the directory
+            // sync are observations, and a failure of either is only reported.
+            self.committed = true;
+            self.cleanup_incomplete |= fs::remove_file(&transaction.staged).is_err();
+            self.cleanup_incomplete |= sync_directory(&self.parent).is_err();
+            Ok(true)
+        }
+
+        fn finish(
+            &mut self,
+            transaction: &mut Transaction,
+            authorization: QvrpPublicationAuthorization,
+        ) -> SpoolOperationResult<bool> {
+            self.entry_bytes = transaction.aggregate;
+            Ok(transaction.aggregate == authorization.aggregate_entry_bytes
+                && transaction.entries == authorization.entry_count)
+        }
+
+        fn finish_entry(
+            &mut self,
+            transaction: &mut Transaction,
+            entry: &mut Staged,
+            context: QvrpEntryPublicationContext<'_>,
+        ) -> SpoolOperationResult<bool> {
+            let Some(file) = entry.file.take() else {
+                return Err(SpoolOperationError);
+            };
+            file.sync_all().map_err(|_| SpoolOperationError)?;
+            let length = file.metadata().map_err(|_| SpoolOperationError)?.len();
+            drop(file);
+            if entry.written != entry.expected
+                || entry.expected != context.expected_byte_length
+                || length != entry.expected
+            {
+                return Ok(false);
+            }
+            transaction.aggregate = transaction
+                .aggregate
+                .checked_add(entry.written)
+                .ok_or(SpoolOperationError)?;
+            transaction.entries = transaction
+                .entries
+                .checked_add(1)
+                .ok_or(SpoolOperationError)?;
+            Ok(true)
+        }
+
+        fn rollback(&mut self, transaction: &mut Transaction) -> SpoolOperationResult<bool> {
+            // Only the private stage is removed; a committed output is never touched.
+            remove_if_present(&transaction.staged)
+        }
+
+        fn write_entry(
+            &mut self,
+            _transaction: &mut Transaction,
+            entry: &mut Staged,
+            bytes: &[u8],
+            offset: u64,
+            _context: QvrpEntryPublicationContext<'_>,
+        ) -> SpoolOperationResult<bool> {
+            if bytes.len() > CHUNK || offset != entry.written {
+                return Ok(false);
+            }
+            let file = entry.file.as_ref().ok_or(SpoolOperationError)?;
+            file.write_all_at(bytes, offset)
+                .map_err(|_| SpoolOperationError)?;
+            entry.written = entry
+                .written
+                .checked_add(bytes.len() as u64)
+                .ok_or(SpoolOperationError)?;
+            Ok(entry.written <= entry.expected)
+        }
+    }
+
+    fn remove_if_present(path: &Path) -> SpoolOperationResult<bool> {
+        match fs::remove_file(path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(_) => Err(SpoolOperationError),
+        }
+    }
+
+    fn sync_directory(path: &Path) -> std::io::Result<()> {
+        File::open(path)?.sync_all()
+    }
+
+    /// The private working directory next to the output. Removed on every exit.
+    struct Staging {
+        path: PathBuf,
+    }
+
+    impl Staging {
+        fn create(parent: &Path) -> Result<Self> {
+            for _ in 0..4 {
+                let mut name = [0_u8; 16];
+                getrandom::fill(&mut name)
+                    .map_err(|_| coded(QvCode::EntropyFailed, "OS randomness is unavailable"))?;
+                let path = parent.join(format!("{STAGING_PREFIX}{}", to_hex(&name)));
+                match DirBuilder::new().mode(0o700).create(&path) {
+                    Ok(()) => return Ok(Self { path }),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => {
+                        return Err(error).context("output directory cannot hold a private stage")
+                    }
+                }
+            }
+            bail!("could not create a private stage")
+        }
+    }
+
+    impl Drop for Staging {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn classify(source: &mut FileSource, position: usize) -> Result<CapsuleKind> {
+        let mut magic = [0_u8; 4];
+        let count = source
+            .read_at(0, &mut magic)
+            .map_err(|_| refuse(format!("capsule {position}: input is unreadable")))?;
+        match (count, &magic) {
+            (4, magic) if magic == QVCS_MAGIC => Ok(CapsuleKind::Sealed),
+            (4, magic) if magic == QVCT_MAGIC => Ok(CapsuleKind::Transparent),
+            _ => Err(coded(
+                QvCode::UnsupportedFormat,
+                format!("capsule {position} is not a V3 capsule"),
+            )
+            .into()),
+        }
+    }
+
+    #[cfg(feature = "deterministic-test-vectors")]
+    fn public_key_reference(bytes: &[u8]) -> Result<TypedReference> {
+        let invalid = || refuse("key reference: not a canonical public-key reference");
+        let decoded = decode_canonical_json(
+            bytes,
+            JsonDecoderLimits {
+                maximum_bytes: MAXIMUM_CONTROL_BYTES as usize,
+                maximum_depth: 2,
+                maximum_object_members: 3,
+                maximum_array_items: 0,
+                maximum_string_utf8_bytes: 128,
+            },
+        )
+        .map_err(|_| invalid())?;
+        let object = decoded.value.as_object().ok_or_else(invalid)?;
+        let field = |name: &str| object.get(name).and_then(Value::as_str).map(str::to_owned);
+        let reference = TypedReference {
+            digest_algorithm: field("digestAlgorithm").ok_or_else(invalid)?,
+            digest_value: field("digestValue").ok_or_else(invalid)?,
+            object_type: field("objectType").ok_or_else(invalid)?,
+        };
+        if object.len() != 3
+            || reference.object_type != "public-key"
+            || reference.digest_algorithm != "QV-DIGEST-SHA3-512-v1"
+            || reference.digest_value.len() != 128
+            || !reference
+                .digest_value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(invalid());
+        }
+        Ok(reference)
+    }
+
+    fn recovery_failure(error: M2Error) -> anyhow::Error {
+        // Only facts that are not secret are named. Everything that depends on a key
+        // or on capsule content stays one coarse class.
+        match error.code() {
+            M2ErrorCode::Unanchored => coded(
+                QvCode::PolicyNotSatisfied,
+                "v3 restore refused: unanchored (the selected pin does not match the capsules)",
+            )
+            .into(),
+            M2ErrorCode::Cancelled => {
+                coded(QvCode::RestoreFailed, "v3 restore refused: cancelled").into()
+            }
+            _ => coded(
+                QvCode::RestoreFailed,
+                "v3 restore refused: locked-or-incomplete",
+            )
+            .into(),
+        }
+    }
+
+    fn random_into(output: &mut [u8]) -> SpoolOperationResult<()> {
+        getrandom::fill(output).map_err(|_| SpoolOperationError)
+    }
+
+    /// The unprotected opening key of a test run: its public reference and the
+    /// 86-byte seed-only wrapper. Never read from a file; absent in production builds.
+    type KeyMaterial = Option<(TypedReference, Zeroizing<Vec<u8>>)>;
+
+    #[cfg(feature = "deterministic-test-vectors")]
+    fn key_material(args: &V3RestoreArgs) -> Result<KeyMaterial> {
+        match (&args.key_ref, args.unprotected_test_seed_stdin) {
+            (None, false) => Ok(None),
+            (Some(reference_path), true) => {
+                let reference =
+                    public_key_reference(&read_control(reference_path, "key reference")?)?;
+                let mut wrapper = Zeroizing::new(vec![0_u8; SEED_WRAPPER_BYTES + 1]);
+                let read = std::io::stdin()
+                    .lock()
+                    .read(&mut wrapper)
+                    .context("test seed: stdin is unreadable")?;
+                if read != SEED_WRAPPER_BYTES {
+                    return Err(refuse(
+                        "test seed: exactly 86 bytes of seed-only DER on stdin",
+                    ));
+                }
+                wrapper.truncate(SEED_WRAPPER_BYTES);
+                Ok(Some((reference, wrapper)))
+            }
+            _ => Err(refuse(
+                "--key-ref and --unprotected-test-seed-stdin are used together",
+            )),
+        }
+    }
+
+    #[cfg(not(feature = "deterministic-test-vectors"))]
+    fn key_material(_: &V3RestoreArgs) -> Result<KeyMaterial> {
+        Ok(None)
+    }
+
+    pub(super) fn restore(args: V3RestoreArgs, ctx: CliContext) -> Result<()> {
+        let key = key_material(&args)?;
+        restore_with(&args.capsules, &args.intent, &args.output, key, ctx)
+    }
+
+    fn restore_with(
+        capsule_paths: &[PathBuf],
+        intent_path: &Path,
+        output_path: &Path,
+        key: KeyMaterial,
+        ctx: CliContext,
+    ) -> Result<()> {
+        let count = capsule_paths.len();
+        if !(MINIMUM_CAPSULES..=MAXIMUM_CAPSULES).contains(&count) {
+            return Err(refuse(format!(
+                "supply between {MINIMUM_CAPSULES} and {MAXIMUM_CAPSULES} explicit capsules"
+            )));
+        }
+        let output = explicit_path(output_path, "output")?;
+        let parent = output
+            .parent()
+            .ok_or_else(|| refuse("output: a file path is required"))?
+            .to_path_buf();
+        match fs::symlink_metadata(&output) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(refuse(
+                    "output: the destination exists and is never replaced",
+                ))
+            }
+            Err(error) => return Err(error).context("output: destination unusable"),
+        }
+        let parent_metadata = fs::symlink_metadata(&parent)
+            .context("output: the parent directory must already exist")?;
+        if !parent_metadata.file_type().is_dir() || parent_metadata.mode() & 0o077 != 0 {
+            return Err(refuse(
+                "output: the parent must be a directory private to its owner (mode 0700)",
+            ));
+        }
+
+        // Control inputs and capsules are read and classified before any key or stage.
+        let intent_bytes = read_control(intent_path, "intent")?;
+        let intent = RecoveryIntent::from_canonical_json(&intent_bytes, || false)
+            .map_err(|_| refuse("intent: not a canonical RecoveryIntent"))?;
+        let mut sources = Vec::with_capacity(count);
+        let mut inputs = Vec::with_capacity(count);
+        let mut kinds = Vec::with_capacity(count);
+        for (index, path) in capsule_paths.iter().enumerate() {
+            let role = format!("capsule {}", index + 1);
+            let (file, identity) = open_regular(path, &role, MAXIMUM_CAPSULE_BYTES)?;
+            if inputs.iter().any(|(_, seen): &(File, FileIdentity)| {
+                seen.device == identity.device && seen.inode == identity.inode
+            }) {
+                return Err(refuse(format!("{role}: the same file was supplied twice")));
+            }
+            inputs.push((file.try_clone().context("input cannot be held")?, identity));
+            let mut source = FileSource {
+                length: identity.length,
+                file,
+            };
+            kinds.push(classify(&mut source, index + 1)?);
+            sources.push(source);
+        }
+        let kind = kinds[0];
+        if kinds.iter().any(|candidate| *candidate != kind) {
+            return Err(refuse(
+                "capsules of different kinds cannot be restored together",
+            ));
+        }
+        match (kind, key.is_some()) {
+            (CapsuleKind::Transparent, false) | (CapsuleKind::Sealed, true) => {}
+            (CapsuleKind::Transparent, true) => {
+                return Err(refuse("transparent capsules take no key input"));
+            }
+            (CapsuleKind::Sealed, false) => {
+                return Err(refuse(
+                    "sealed capsules need a key input, which this build does not provide",
+                ));
+            }
+        }
+        let candidate_material = key;
+
+        let staging = Staging::create(&parent)?;
+        let staging_metadata = fs::symlink_metadata(&staging.path)?;
+        if staging_metadata.uid() != parent_metadata.uid() {
+            return Err(refuse(
+                "output: the parent is not owned by the current user",
+            ));
+        }
+        let spool_directory = staging.path.join("spools");
+        DirBuilder::new().mode(0o700).create(&spool_directory)?;
+        let mut publication = SingleFilePublication {
+            output: output.clone(),
+            parent: parent.clone(),
+            spool_directory: spool_directory.clone(),
+            stage: staging.path.join("output.stage"),
+            inputs,
+            committed: false,
+            cleanup_incomplete: false,
+            entry_bytes: 0,
+        };
+        let mut source_refs: Vec<&mut dyn ExploratoryImmutableByteSource> = sources
+            .iter_mut()
+            .map(|source| source as &mut dyn ExploratoryImmutableByteSource)
+            .collect();
+        let limits = Stage11Limits {
+            maximum_rs_work_units: RS_WORK_UNITS,
+        };
+        let create_store =
+            |purpose: SpoolPurpose, index: usize| -> SpoolOperationResult<FileStore> {
+                let path = spool_directory.join(format!("{}-{index}.spool", purpose.as_str()));
+                let file = private_file(&path).map_err(|_| SpoolOperationError)?;
+                Ok(FileStore {
+                    file: Some(file),
+                    length: 0,
+                    path,
+                })
+            };
+        let random_bytes = |_: SpoolPurpose, _: usize, output: &mut [u8]| random_into(output);
+        let authorize_publication = |authorization: QvrpPublicationAuthorization| {
+            authorization.entry_count == 1
+                && authorization.aggregate_entry_bytes <= MAXIMUM_ENTRY_BYTES
+        };
+        let mut counters = RecoveryPublicationCounters::default();
+        let result = match &candidate_material {
+            None => recover_qvct_sources_to_transactional_publication(
+                &mut source_refs,
+                AUTHENTICATED_QVFR_MAXIMUM_BYTES,
+                &intent,
+                limits,
+                || true,
+                |_| true,
+                create_store,
+                random_bytes,
+                &mut publication,
+                authorize_publication,
+                &mut counters,
+                || false,
+            ),
+            Some((reference, wrapper)) => {
+                let digest: [u8; 64] = qvault_core::bytes::from_hex(&reference.digest_value)
+                    .ok()
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .ok_or_else(|| refuse("key reference: not a canonical public-key reference"))?;
+                let candidate = QvcsCandidate {
+                    claimed_public_key_digest: digest,
+                    kem_suite_id: KEM_SUITE_ID,
+                    key_object_generation: KEY_OBJECT_GENERATION,
+                    private_key_der: wrapper,
+                    private_key_encoding_id: KEY_ENCODING_ID,
+                };
+                recover_qvcs_sources_to_transactional_publication(
+                    &mut source_refs,
+                    &[candidate],
+                    AUTHENTICATED_QVFR_MAXIMUM_BYTES,
+                    &intent,
+                    limits,
+                    |_| true,
+                    || true,
+                    |_| true,
+                    create_store,
+                    random_bytes,
+                    &mut publication,
+                    authorize_publication,
+                    &mut counters,
+                    || false,
+                )
+            }
+        };
+        let result = result.map_err(recovery_failure)?;
+        let _ = fs::remove_dir(&spool_directory);
+        let cleanup_complete =
+            !publication.cleanup_incomplete && !staging.path.join("output.stage").exists();
+        if !result.publication.committed || !publication.committed {
+            bail!("v3 restore refused: locked-or-incomplete");
+        }
+        let report = json!({
+            "command": "v3 restore",
+            "ok": true,
+            "cliSchemaVersion": 1,
+            "status": "exploratory-disabled",
+            "conformingBytesEnabled": false,
+            "productionEligible": false,
+            "capsuleKind": kind.as_str(),
+            "capsulesSupplied": count,
+            "keyInput": if candidate_material.is_some() { "unprotected-test-seed" } else { "none" },
+            "outputBytes": publication.entry_bytes,
+            "cleanup": if cleanup_complete { "complete" } else { "incomplete" },
+            "stateOrigin": result.state_origin(),
+            "distributionOrigin": result.distribution_origin(),
+        });
+        if ctx.json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else if !ctx.quiet {
+            println!(
+                "Restored {} bytes from {count} {} capsules to {}",
+                publication.entry_bytes,
+                kind.as_str(),
+                output.display()
+            );
+        }
+        Ok(())
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use qvault_core::bytes::from_hex;
+        use qvault_core::v3::m2::SpoolInfo;
+        use serde_json::Value;
+
+        const EXPECTED: &[u8] = b"authenticated recovery output\n";
+
+        struct Scratch(PathBuf);
+
+        impl Scratch {
+            fn new(name: &str) -> Self {
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("clock")
+                    .as_nanos();
+                let base = fs::canonicalize(std::env::temp_dir()).expect("temporary directory");
+                let path = base.join(format!("qv-v3-unit-{name}-{}-{nanos}", std::process::id()));
+                DirBuilder::new()
+                    .mode(0o700)
+                    .create(&path)
+                    .expect("scratch");
+                Self(path)
+            }
+        }
+
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn corpus() -> PathBuf {
+            fs::canonicalize(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../qvault-core/tests/data/corpus/v3/m2"),
+            )
+            .expect("corpus directory")
+        }
+
+        fn context() -> CliContext {
+            CliContext {
+                json: false,
+                quiet: true,
+                allow_symlink: false,
+                max_shard_input_bytes: 1,
+            }
+        }
+
+        fn sealed() -> ([PathBuf; 3], KeyMaterial) {
+            let index: Value = serde_json::from_slice(
+                &fs::read(corpus().join("sealed-recovery/index.json")).expect("index"),
+            )
+            .expect("index JSON");
+            let candidate = &index["candidate"];
+            let reference = TypedReference {
+                digest_algorithm: candidate["claimedPublicKeyRef"]["digestAlgorithm"]
+                    .as_str()
+                    .expect("algorithm")
+                    .to_owned(),
+                digest_value: candidate["claimedPublicKeyRef"]["digestValue"]
+                    .as_str()
+                    .expect("digest")
+                    .to_owned(),
+                object_type: "public-key".to_owned(),
+            };
+            let wrapper = from_hex(candidate["privateKeyDerHex"].as_str().expect("key"))
+                .expect("seed wrapper");
+            let capsules =
+                [0, 1, 2].map(|i| corpus().join(format!("sealed-recovery/capsule-{i}.qvcs")));
+            (capsules, Some((reference, Zeroizing::new(wrapper))))
+        }
+
+        fn pin(name: &str) -> PathBuf {
+            corpus().join(format!("recovery-intent/{name}.json"))
+        }
+
+        fn message(result: Result<()>) -> String {
+            format!("{:#}", result.expect_err("a refusal"))
+        }
+
+        #[test]
+        fn sealed_capsules_restore_with_the_candidate_key_from_every_threshold_subset() {
+            let scratch = Scratch::new("sealed");
+            let (capsules, key) = sealed();
+            for (name, picks) in [
+                ("a", vec![0, 1]),
+                ("b", vec![0, 2]),
+                ("c", vec![2, 1]),
+                ("d", vec![0, 1, 2]),
+            ] {
+                let output = scratch.0.join(name);
+                let chosen: Vec<PathBuf> = picks.iter().map(|i| capsules[*i].clone()).collect();
+                restore_with(
+                    &chosen,
+                    &pin("original-pin"),
+                    &output,
+                    key.clone(),
+                    context(),
+                )
+                .expect("restore");
+                assert_eq!(fs::read(&output).expect("output"), EXPECTED, "{name}");
+                assert_eq!(
+                    fs::metadata(&output).expect("metadata").mode() & 0o777,
+                    0o600
+                );
+            }
+            let leftovers: Vec<_> = fs::read_dir(&scratch.0)
+                .expect("listing")
+                .flatten()
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(STAGING_PREFIX)
+                })
+                .collect();
+            assert!(leftovers.is_empty());
+        }
+
+        #[test]
+        fn sealed_refusals_name_only_non_secret_causes_and_publish_nothing() {
+            let scratch = Scratch::new("sealed-refusals");
+            let (capsules, key) = sealed();
+            let output = scratch.0.join("restored");
+            let two = &capsules[..2];
+            // A pin for another cohort: the public class.
+            assert!(message(restore_with(
+                two,
+                &pin("replacement-pin"),
+                &output,
+                key.clone(),
+                context()
+            ))
+            .contains("unanchored"));
+            // Another key reference, a damaged seed and a damaged capsule: one coarse class.
+            let (reference, wrapper) = key.clone().expect("key");
+            let mut other_reference = reference.clone();
+            other_reference.digest_value = "ab".repeat(64);
+            let mut other_wrapper = wrapper.clone();
+            other_wrapper[40] ^= 1;
+            for candidate in [
+                Some((other_reference, wrapper.clone())),
+                Some((reference.clone(), other_wrapper)),
+            ] {
+                let text = message(restore_with(
+                    two,
+                    &pin("original-pin"),
+                    &output,
+                    candidate,
+                    context(),
+                ));
+                assert!(text.contains("locked-or-incomplete"), "{text}");
+                assert!(!text.contains(&reference.digest_value));
+            }
+            // The kind decides whether a key is required, and nothing else is guessed.
+            assert!(message(restore_with(
+                two,
+                &pin("original-pin"),
+                &output,
+                None,
+                context()
+            ))
+            .contains("does not provide"));
+            let transparent_pin = pin("original-pin");
+            let mixed = [
+                capsules[0].clone(),
+                corpus().join("recovery-pipeline/positive-capsule-1.qvic"),
+            ];
+            assert!(message(restore_with(
+                &mixed,
+                &transparent_pin,
+                &output,
+                key.clone(),
+                context()
+            ))
+            .contains("is not a V3 capsule"));
+            assert!(!output.exists());
+            assert_eq!(fs::read_dir(&scratch.0).expect("listing").count(), 0);
+        }
+
+        struct Fixture {
+            _scratch: Scratch,
+            publication: SingleFilePublication,
+            input: PathBuf,
+            spool: PathBuf,
+            output: PathBuf,
+        }
+
+        fn fixture(name: &str) -> Fixture {
+            let scratch = Scratch::new(name);
+            let parent = scratch.0.clone();
+            let stage_directory = parent.join(".qv-v3-restore-unit");
+            DirBuilder::new()
+                .mode(0o700)
+                .create(&stage_directory)
+                .expect("stage");
+            let spool = stage_directory.join("spools");
+            DirBuilder::new()
+                .mode(0o700)
+                .create(&spool)
+                .expect("spools");
+            let input = parent.join("input.bin");
+            fs::write(&input, b"input").expect("input");
+            let file = File::open(&input).expect("open");
+            let identity = FileIdentity::of(&file.metadata().expect("metadata"));
+            let output = parent.join("restored");
+            Fixture {
+                publication: SingleFilePublication {
+                    output: output.clone(),
+                    parent,
+                    spool_directory: spool.clone(),
+                    stage: stage_directory.join("output.stage"),
+                    inputs: vec![(file, identity)],
+                    committed: false,
+                    cleanup_incomplete: false,
+                    entry_bytes: 0,
+                },
+                _scratch: scratch,
+                input,
+                spool,
+                output,
+            }
+        }
+
+        fn authorization(bytes: u64, entries: u32) -> QvrpPublicationAuthorization {
+            QvrpPublicationAuthorization {
+                aggregate_entry_bytes: bytes,
+                entry_count: entries,
+                representation_manifest_digest: [0; 64],
+                spool_info: SpoolInfo {
+                    ciphertext_only: true,
+                    conforming_bytes_enabled: false,
+                    operationally_enabled: false,
+                    production_eligible: false,
+                    record_count: 1,
+                    release_eligible: false,
+                    spool_purpose: SpoolPurpose::ValidatedQvrpBeforeStage12Release,
+                    status: "exploratory-disabled",
+                    total_plaintext_length: bytes,
+                    transaction_local: true,
+                },
+            }
+        }
+
+        /// Stage one five-byte entry and stop right before the visibility boundary.
+        fn staged(fixture: &mut Fixture) -> Transaction {
+            let digest = [0_u8; 64];
+            let context = QvrpEntryPublicationContext {
+                expected_byte_length: 5,
+                index: 0,
+                logical_name: "restored/output.txt",
+                media_type: None,
+                representation_entry_digest: &digest,
+            };
+            let publication = &mut fixture.publication;
+            let mut transaction = publication.begin(authorization(5, 1)).expect("begin");
+            let mut entry = publication
+                .begin_entry(&mut transaction, context)
+                .expect("entry");
+            assert!(publication
+                .write_entry(&mut transaction, &mut entry, b"hello", 0, context)
+                .expect("write"));
+            assert!(publication
+                .finish_entry(&mut transaction, &mut entry, context)
+                .expect("finish entry"));
+            assert!(publication
+                .finish(&mut transaction, authorization(5, 1))
+                .expect("finish"));
+            transaction
+        }
+
+        #[test]
+        fn commit_publishes_one_private_file_without_replacing_anything() {
+            let mut fixture = fixture("commit");
+            let mut transaction = staged(&mut fixture);
+            assert!(fixture
+                .publication
+                .commit(&mut transaction)
+                .expect("commit"));
+            assert_eq!(fs::read(&fixture.output).expect("output"), b"hello");
+            assert_eq!(
+                fs::metadata(&fixture.output).expect("metadata").mode() & 0o777,
+                0o600
+            );
+            assert!(
+                !fixture.publication.stage.exists(),
+                "the stage link is removed"
+            );
+            assert_eq!(fs::metadata(&fixture.output).expect("metadata").nlink(), 1);
+            // A rollback after visibility never removes the committed output.
+            assert!(fixture
+                .publication
+                .rollback(&mut transaction)
+                .expect("rollback"));
+            assert_eq!(fs::read(&fixture.output).expect("output"), b"hello");
+            // A second commit is refused.
+            assert!(!fixture
+                .publication
+                .commit(&mut transaction)
+                .expect("commit"));
+        }
+
+        #[test]
+        fn a_destination_that_appears_before_commit_is_never_replaced() {
+            let mut fixture = fixture("appears");
+            let mut transaction = staged(&mut fixture);
+            fs::write(&fixture.output, b"someone else's file").expect("competing file");
+            assert!(!fixture
+                .publication
+                .commit(&mut transaction)
+                .expect("commit"));
+            assert_eq!(
+                fs::read(&fixture.output).expect("output"),
+                b"someone else's file"
+            );
+            assert!(fixture
+                .publication
+                .rollback(&mut transaction)
+                .expect("rollback"));
+            assert!(!fixture.publication.stage.exists());
+            assert!(fixture
+                .publication
+                .rollback(&mut transaction)
+                .expect("idempotent"));
+        }
+
+        #[test]
+        fn commit_refuses_changed_inputs_and_remaining_spools() {
+            let mut changed = fixture("changed");
+            let mut transaction = staged(&mut changed);
+            fs::write(&changed.input, b"input, but changed").expect("modify input");
+            assert!(!changed
+                .publication
+                .commit(&mut transaction)
+                .expect("commit"));
+            assert!(!changed.output.exists());
+
+            let mut remaining = fixture("spools");
+            let mut transaction = staged(&mut remaining);
+            fs::write(remaining.spool.join("left.spool"), b"x").expect("spool");
+            assert!(!remaining
+                .publication
+                .commit(&mut transaction)
+                .expect("commit"));
+            assert!(!remaining.output.exists());
+            fs::remove_file(remaining.spool.join("left.spool")).expect("remove");
+            assert!(remaining
+                .publication
+                .commit(&mut transaction)
+                .expect("commit"));
+        }
+
+        #[test]
+        fn publication_bounds_and_geometry_are_enforced() {
+            let mut fixture = fixture("bounds");
+            let publication = &mut fixture.publication;
+            assert!(
+                publication.begin(authorization(5, 2)).is_err(),
+                "one entry only"
+            );
+            assert!(publication.begin(authorization(0, 0)).is_err());
+            assert!(publication
+                .begin(authorization(MAXIMUM_ENTRY_BYTES + 1, 1))
+                .is_err());
+            let digest = [0_u8; 64];
+            let context = QvrpEntryPublicationContext {
+                expected_byte_length: 5,
+                index: 0,
+                logical_name: "x",
+                media_type: None,
+                representation_entry_digest: &digest,
+            };
+            let mut transaction = publication.begin(authorization(5, 1)).expect("begin");
+            let second = QvrpEntryPublicationContext {
+                index: 1,
+                ..context
+            };
+            assert!(publication.begin_entry(&mut transaction, second).is_err());
+            let mut entry = publication
+                .begin_entry(&mut transaction, context)
+                .expect("entry");
+            // Writes must be contiguous and within the declared length.
+            assert!(!publication
+                .write_entry(&mut transaction, &mut entry, b"he", 1, context)
+                .expect("gap"));
+            assert!(publication
+                .write_entry(&mut transaction, &mut entry, b"he", 0, context)
+                .expect("write"));
+            assert!(!publication
+                .write_entry(&mut transaction, &mut entry, b"lloxx", 2, context)
+                .expect("overrun"));
+            assert!(!publication
+                .finish_entry(&mut transaction, &mut entry, context)
+                .expect("a short entry is not finished"));
+            assert!(publication
+                .rollback_entry(&mut transaction, &mut entry)
+                .expect("rollback"));
+            assert!(!publication.stage.exists());
+        }
+    }
+}
