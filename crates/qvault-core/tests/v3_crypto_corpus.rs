@@ -114,11 +114,7 @@ fn aes_kw_wrap(kek: &[u8], key_data: &[u8]) -> Vec<u8> {
     let cipher = Aes256::new_from_slice(kek).expect("AES-256 KEK");
     let n = key_data.len() / 8;
     let mut a = [0xa6_u8; 8];
-    let mut r = key_data
-        .chunks_exact(8)
-        .map(<[u8; 8]>::try_from)
-        .map(Result::unwrap)
-        .collect::<Vec<_>>();
+    let mut r = key_data.as_chunks::<8>().0.to_vec();
     for j in 0..6 {
         for (offset, block_r) in r.iter_mut().enumerate() {
             let mut block = aes::cipher::Block::<Aes256>::default();
@@ -148,11 +144,7 @@ fn aes_kw_unwrap(kek: &[u8], wrapped: &[u8]) -> Option<Vec<u8>> {
     let cipher = Aes256::new_from_slice(kek).ok()?;
     let n = (wrapped.len() / 8) - 1;
     let mut a = <[u8; 8]>::try_from(&wrapped[..8]).ok()?;
-    let mut r = wrapped[8..]
-        .chunks_exact(8)
-        .map(<[u8; 8]>::try_from)
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
+    let mut r = wrapped[8..].as_chunks::<8>().0.to_vec();
     for j in (0..6).rev() {
         for offset in (0..n).rev() {
             let t = u64::try_from((n * j) + offset + 1).ok()?;
@@ -319,7 +311,7 @@ fn rust_executes_the_shared_ml_kem_key_object_kat() {
     let mut spki = SPKI_PREFIX.to_vec();
     spki.extend_from_slice(&result.public_key);
     assert_eq!(sha3_512_hex(&spki), string(expected, "spkiSha3_512"));
-    for packed in result.public_key[..1536].chunks_exact(3) {
+    for packed in result.public_key[..1536].as_chunks::<3>().0 {
         let first = u16::from(packed[0]) | (u16::from(packed[1] & 0x0f) << 8);
         let second = u16::from(packed[1] >> 4) | (u16::from(packed[2]) << 4);
         assert!(first < 3329 && second < 3329, "FIPS 203 modulus check");

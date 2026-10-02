@@ -493,14 +493,9 @@ fn decode_proof(proof: &[u8], expected_count: usize) -> MerkleResult<Vec<[u8; HA
     if proof.len() != expected_length {
         return fail(MerkleErrorCode::InvalidProof);
     }
-    proof[1..]
-        .chunks_exact(HASH_BYTES)
-        .map(|chunk| {
-            chunk
-                .try_into()
-                .map_err(|_| MerkleError::new(MerkleErrorCode::InvalidProof))
-        })
-        .collect()
+    // The exact-length check above leaves no remainder.
+    let (siblings, _) = proof[1..].as_chunks::<HASH_BYTES>();
+    Ok(siblings.to_vec())
 }
 
 fn rebuild(
