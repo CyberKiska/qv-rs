@@ -460,19 +460,16 @@ fn context(verified: &VerifiedQvicResult<'_>) -> M2Result<RecoveryContext> {
     })
 }
 
+// Branch-free on both operands: masks replace the tests on secret bits. This is constant-flow in the
+// source, not a constant-time claim: the compiler and the processor are not controlled here.
 fn gf_mul(left: u8, right: u8, reduction: u8) -> u8 {
     let mut a = left;
     let mut b = right;
     let mut result = 0_u8;
     for _ in 0..8 {
-        if b & 1 != 0 {
-            result ^= a;
-        }
-        let high = a & 0x80;
-        a <<= 1;
-        if high != 0 {
-            a ^= reduction;
-        }
+        result ^= a & 0_u8.wrapping_sub(b & 1);
+        let high = a >> 7;
+        a = (a << 1) ^ (reduction & 0_u8.wrapping_sub(high));
         b >>= 1;
     }
     result
@@ -2166,6 +2163,52 @@ pub fn recover_qvcs_sources_to_transactional_publication<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The branching definition this replaced, kept as the reference for an exhaustive comparison.
+    fn gf_mul_branching(left: u8, right: u8, reduction: u8) -> u8 {
+        let mut a = left;
+        let mut b = right;
+        let mut result = 0_u8;
+        for _ in 0..8 {
+            if b & 1 != 0 {
+                result ^= a;
+            }
+            let high = a & 0x80;
+            a <<= 1;
+            if high != 0 {
+                a ^= reduction;
+            }
+            b >>= 1;
+        }
+        result
+    }
+
+    #[test]
+    fn branch_free_gf_mul_equals_the_branching_definition_for_every_pair_in_both_fields() {
+        for reduction in [0x1b_u8, 0x1d] {
+            for left in 0..=255_u8 {
+                for right in 0..=255_u8 {
+                    assert_eq!(
+                        gf_mul(left, right, reduction),
+                        gf_mul_branching(left, right, reduction),
+                        "{left:#04x} * {right:#04x} with {reduction:#04x}"
+                    );
+                }
+            }
+        }
+        // Spot values fixed by the field definitions (FIPS 197 for 0x1b; RFC 5510 for 0x1d).
+        assert_eq!(gf_mul(0x57, 0x83, 0x1b), 0xc1);
+        assert_eq!(gf_mul(0x80, 0x02, 0x1d), 0x1d);
+    }
+
+    #[test]
+    fn inverse_by_the_public_exponent_still_inverts_every_nonzero_element() {
+        for reduction in [0x1b_u8, 0x1d] {
+            for value in 1..=255_u8 {
+                assert_eq!(gf_mul(value, gf_pow(value, 254, reduction), reduction), 1);
+            }
+        }
+    }
 
     #[test]
     fn encoded_representation_cap_is_checked_in_pre_secret_qvpl_preflight() {
