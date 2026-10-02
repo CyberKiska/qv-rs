@@ -1,4 +1,5 @@
-//! Narrow, safe KMAC256 and AES-256-KW adapter over OpenSSL 3's provider API.
+//! Narrow, safe KMAC256 and AES-256-KW adapter over OpenSSL 3's provider API, and
+//! the opener of the V3 protected key backup (a closed-profile PKCS#8 container).
 //!
 //! All foreign calls and pointer ownership are contained here so callers can
 //! retain `#![forbid(unsafe_code)]`. The format semantics remain SP 800-185
@@ -16,6 +17,11 @@ use openssl::nid::Nid;
 use openssl::provider::Provider;
 use openssl_sys::{EVP_MAC, EVP_MAC_CTX, OSSL_LIB_CTX, OSSL_PARAM, OSSL_PARAM_BLD, OSSL_PROVIDER};
 use zeroize::{Zeroize, Zeroizing};
+
+mod pkcs8_backup;
+pub use pkcs8_backup::{
+    open_ml_kem_1024_seed_backup, Pkcs8BackupError, PKCS8_BACKUP_BYTES, PKCS8_BACKUP_SECRET_BYTES,
+};
 
 /// Exact vendored OpenSSL source package reviewed for this adapter.
 pub const EXPECTED_OPENSSL_SOURCE_CRATE_VERSION: &str = "300.6.1+3.6.3";

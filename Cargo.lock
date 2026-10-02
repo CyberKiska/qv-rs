@@ -622,6 +622,7 @@ dependencies = [
  "clap",
  "getrandom 0.4.3",
  "qvault-core",
+ "qvault-openssl-provider",
  "serde_json",
  "time",
  "zeroize",

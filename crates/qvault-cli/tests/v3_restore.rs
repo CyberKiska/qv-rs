@@ -4,9 +4,10 @@
 //! and, with the test-only key input, in `v3_restore_sealed.rs`.
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
+use std::io::Write;
 use std::os::unix::fs::{symlink, DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -421,33 +422,34 @@ fn capsule_kind_comes_from_clear_framing_and_nothing_is_guessed() {
 
 #[cfg(not(feature = "deterministic-test-vectors"))]
 #[test]
-fn a_production_build_has_no_key_input_and_refuses_sealed_capsules() {
-    let scratch = Scratch::new("sealed-refused");
+fn a_production_build_offers_only_the_protected_key_input() {
+    let scratch = Scratch::new("production-key-input");
     let set = distribution(&scratch);
     let output = scratch.private_dir("out").join("restored");
     let sealed = [
         corpus().join("sealed-recovery/capsule-0.qvcs"),
         corpus().join("sealed-recovery/capsule-1.qvcs"),
     ];
-    refused(&restore(&sealed, &set.pin, &output), "does not provide");
-    for flag in ["--key-ref", "--unprotected-test-seed-stdin"] {
-        let result = Command::new(cli())
+    refused(
+        &restore(&sealed, &set.pin, &output),
+        "need --key-backup and --key-ref",
+    );
+    let run = |extra: &[&str]| {
+        Command::new(cli())
             .args(["--json", "v3", "restore", "--capsule"])
             .args(&sealed)
             .arg("--intent")
             .arg(&set.pin)
             .arg("--output")
             .arg(&output)
-            .arg(flag)
+            .args(extra)
             .output()
-            .expect("run");
-        assert!(!result.status.success());
-        assert_eq!(
-            report(&result)["qvCode"],
-            "USAGE",
-            "{flag} must not exist in a production build"
-        );
-    }
+            .expect("run")
+    };
+    // The unprotected test input does not exist in this build.
+    let result = run(&["--unprotected-test-seed-stdin"]);
+    assert!(!result.status.success());
+    assert_eq!(report(&result)["qvCode"], "USAGE");
     assert!(!output.exists());
 }
 
@@ -526,4 +528,431 @@ fn text_output_names_no_identifier_and_quiet_prints_nothing() {
     assert!(quiet.status.success());
     assert!(quiet.stdout.is_empty());
     assert_eq!(fs::read(out_dir.join("quiet")).expect("output"), EXPECTED);
+}
+
+// ---- the protected key backup: the production key input -------------------------------
+
+const SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn backup_vector(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../qvault-openssl-provider/tests/data")
+        .join(format!("pkcs8-backup-{name}.hex"));
+    let text = fs::read_to_string(path).expect("vector");
+    qvault_core::bytes::from_hex(text.trim()).expect("hexadecimal vector")
+}
+
+struct Sealed {
+    capsules: [PathBuf; 3],
+    key_ref: PathBuf,
+    backup: PathBuf,
+    pin: PathBuf,
+}
+
+fn sealed(scratch: &Scratch) -> Sealed {
+    let index: Value = serde_json::from_slice(
+        &fs::read(corpus().join("sealed-recovery/index.json")).expect("index"),
+    )
+    .expect("index JSON");
+    let key_ref = scratch.path("key-ref.json");
+    fs::write(
+        &key_ref,
+        format!(
+            r#"{{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"{}","objectType":"public-key"}}"#,
+            index["candidate"]["claimedPublicKeyRef"]["digestValue"]
+                .as_str()
+                .expect("digest")
+        ),
+    )
+    .expect("key reference");
+    let backup = scratch.path("key.p8");
+    fs::write(&backup, backup_vector("fixture")).expect("backup");
+    Sealed {
+        capsules: [0, 1, 2].map(|i| corpus().join(format!("sealed-recovery/capsule-{i}.qvcs"))),
+        key_ref,
+        backup,
+        pin: corpus().join("recovery-intent/original-pin.json"),
+    }
+}
+
+/// The caller's role: the secret reaches the process on an anonymous pipe that it
+/// sees as descriptor 3 (the shell moves its own stdin there). `None` leaves fd 3 closed.
+fn restore_protected(
+    set: &Sealed,
+    capsules: &[&PathBuf],
+    backup: &Path,
+    key_ref: &Path,
+    output: &Path,
+    secret: Option<&[u8]>,
+    environment: &[(&str, &str)],
+) -> Output {
+    let mut command = if secret.is_some() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", r#"exec "$@" 3<&0 </dev/null"#, "sh", cli()]);
+        command
+    } else {
+        Command::new(cli())
+    };
+    command.args(["--json", "v3", "restore", "--capsule"]);
+    command.args(capsules);
+    command
+        .arg("--intent")
+        .arg(&set.pin)
+        .arg("--output")
+        .arg(output);
+    command
+        .arg("--key-backup")
+        .arg(backup)
+        .arg("--key-ref")
+        .arg(key_ref);
+    for (name, value) in environment {
+        command.env(name, value);
+    }
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("spawn");
+    let mut stdin = child.stdin.take().expect("stdin");
+    if let Some(secret) = secret {
+        let _ = stdin.write_all(secret);
+    }
+    drop(stdin);
+    child.wait_with_output().expect("wait")
+}
+
+fn secret_line() -> Vec<u8> {
+    format!("{SECRET}\n").into_bytes()
+}
+
+#[test]
+fn sealed_capsules_restore_with_the_protected_key_backup_and_a_secret_on_fd_3() {
+    let scratch = Scratch::new("protected");
+    let set = sealed(&scratch);
+    let out_dir = scratch.private_dir("out");
+    for (name, picks) in [("a", vec![0, 1]), ("b", vec![1, 2]), ("c", vec![0, 1, 2])] {
+        let output = out_dir.join(name);
+        let capsules: Vec<&PathBuf> = picks.iter().map(|index| &set.capsules[*index]).collect();
+        let result = restore_protected(
+            &set,
+            &capsules,
+            &set.backup,
+            &set.key_ref,
+            &output,
+            Some(&secret_line()),
+            &[],
+        );
+        assert!(result.status.success(), "{name}: {result:?}");
+        let value = report(&result);
+        assert_eq!(value["capsuleKind"], "sealed");
+        assert_eq!(value["keyInput"], "protected-key-backup");
+        assert_eq!(fs::read(&output).expect("output"), EXPECTED);
+        let printed = String::from_utf8_lossy(&result.stdout).into_owned();
+        assert!(
+            !printed.contains(SECRET)
+                && !printed.contains(&qvault_core::bytes::to_hex(&backup_vector("fixture")))
+        );
+    }
+    assert!(scratch.leftovers().is_empty());
+}
+
+#[test]
+fn the_secret_is_exact_and_checked_before_any_key_work() {
+    let scratch = Scratch::new("secret");
+    let set = sealed(&scratch);
+    let output = scratch.private_dir("out").join("restored");
+    let two = [&set.capsules[0], &set.capsules[1]];
+    let mut crlf = SECRET.as_bytes().to_vec();
+    crlf.extend_from_slice(b"\r\n");
+    let mut trailing = secret_line();
+    trailing.push(b'x');
+    for (label, bytes) in [
+        ("63 characters", format!("{}\n", &SECRET[..63]).into_bytes()),
+        ("65 characters", format!("{SECRET}0\n").into_bytes()),
+        (
+            "upper case",
+            format!("{}\n", SECRET.to_uppercase().replace("0123", "0A23")).into_bytes(),
+        ),
+        (
+            "not hexadecimal",
+            format!("{}g\n", &SECRET[..63]).into_bytes(),
+        ),
+        ("a passphrase", b"correct horse battery staple\n".to_vec()),
+        ("no line feed", SECRET.as_bytes().to_vec()),
+        ("CRLF", crlf),
+        ("trailing bytes", trailing),
+        ("empty", Vec::new()),
+    ] {
+        let result = restore_protected(
+            &set,
+            &two,
+            &set.backup,
+            &set.key_ref,
+            &output,
+            Some(&bytes),
+            &[],
+        );
+        refused(&result, "secret:");
+        assert!(!output.exists(), "{label}");
+    }
+    // fd 3 not open at all.
+    refused(
+        &restore_protected(&set, &two, &set.backup, &set.key_ref, &output, None, &[]),
+        "secret:",
+    );
+    // Transparent capsules never reach the secret.
+    let transparent = distribution(&scratch);
+    let result = restore_protected(
+        &set,
+        &[&transparent.capsules[0], &transparent.capsules[1]],
+        &set.backup,
+        &set.key_ref,
+        &output,
+        None,
+        &[],
+    );
+    refused(&result, "take no key input");
+    assert!(scratch.leftovers().is_empty());
+}
+
+#[test]
+fn a_wrong_secret_wrong_key_or_damaged_backup_is_one_coarse_refusal() {
+    let scratch = Scratch::new("coarse");
+    let set = sealed(&scratch);
+    let output = scratch.private_dir("out").join("restored");
+    let two = [&set.capsules[0], &set.capsules[1]];
+    let write = |name: &str, bytes: Vec<u8>| {
+        let path = scratch.path(name);
+        fs::write(&path, bytes).expect("backup");
+        path
+    };
+    let run = |backup: &Path, secret: &[u8]| {
+        restore_protected(&set, &two, backup, &set.key_ref, &output, Some(secret), &[])
+    };
+    // A well-formed wrong secret is indistinguishable from damage.
+    refused(
+        &run(&set.backup, &format!("{}\n", "f".repeat(64)).into_bytes()),
+        "locked-or-incomplete",
+    );
+    // The key of another backup, a damaged key, another parameter set and a flipped byte of every region.
+    let others = [
+        write("provisioned.p8", backup_vector("provisioned")),
+        write("ml-kem-512.p8", backup_vector("ml-kem-512")),
+        write("ml-kem-768.p8", backup_vector("ml-kem-768")),
+    ];
+    for path in &others {
+        let text = {
+            let result = run(path, &secret_line());
+            assert!(!result.status.success());
+            report(&result)["error"].as_str().expect("error").to_owned()
+        };
+        assert!(text.contains("locked-or-incomplete"), "{text}");
+    }
+    let vector = backup_vector("fixture");
+    for index in [102, 130, 150, 180, 196, 197] {
+        let mut damaged = vector.clone();
+        damaged[index] ^= 1;
+        let path = write("damaged.p8", damaged);
+        let result = run(&path, &secret_line());
+        assert!(!result.status.success(), "byte {index} must not restore");
+    }
+    assert!(!output.exists());
+    // The container profile is closed and is named as an input fault, before any decryption.
+    let mut old = vec![0x30, 0x81, 0xc4];
+    old.resize(199, 0);
+    for (label, bytes) in [
+        ("truncated", vector[..197].to_vec()),
+        ("extended", [vector.clone(), vec![0]].concat()),
+        ("old 199-byte profile", old),
+        ("zeros", vec![0; 198]),
+        ("empty", Vec::new()),
+    ] {
+        let path = write("profile.p8", bytes);
+        refused(
+            &run(&path, &secret_line()),
+            "closed 198-byte container profile",
+        );
+        assert!(!output.exists(), "{label}");
+    }
+    let mut mutated = vector.clone();
+    mutated[60] ^= 1;
+    refused(
+        &run(&write("mutated.p8", mutated), &secret_line()),
+        "closed 198-byte container profile",
+    );
+    assert!(scratch.leftovers().is_empty());
+}
+
+#[test]
+fn key_inputs_are_explicit_regular_files_used_together_and_never_ambient() {
+    let scratch = Scratch::new("key-files");
+    let set = sealed(&scratch);
+    let output = scratch.private_dir("out").join("restored");
+    let two = [&set.capsules[0], &set.capsules[1]];
+    let backup_alias = scratch.path("alias.p8");
+    symlink(&set.backup, &backup_alias).expect("link");
+    refused(
+        &restore_protected(
+            &set,
+            &two,
+            &backup_alias,
+            &set.key_ref,
+            &output,
+            Some(&secret_line()),
+            &[],
+        ),
+        "symbolic-link",
+    );
+    refused(
+        &restore_protected(
+            &set,
+            &two,
+            &scratch.path("absent.p8"),
+            &set.key_ref,
+            &output,
+            Some(&secret_line()),
+            &[],
+        ),
+        "key backup",
+    );
+    let oversize = scratch.path("oversize.p8");
+    fs::write(&oversize, vec![0; 4_097]).expect("oversize");
+    refused(
+        &restore_protected(
+            &set,
+            &two,
+            &oversize,
+            &set.key_ref,
+            &output,
+            Some(&secret_line()),
+            &[],
+        ),
+        "key backup",
+    );
+    let malformed = scratch.path("malformed-ref.json");
+    fs::write(&malformed, br#"{"objectType":"custody-cohort"}"#).expect("reference");
+    refused(
+        &restore_protected(
+            &set,
+            &two,
+            &set.backup,
+            &malformed,
+            &output,
+            Some(&secret_line()),
+            &[],
+        ),
+        "key reference",
+    );
+    // One flag alone is a usage fault.
+    for extra in [vec!["--key-backup"], vec!["--key-ref"]] {
+        let mut command = Command::new(cli());
+        command
+            .args(["--json", "v3", "restore", "--capsule"])
+            .args(two);
+        command
+            .arg("--intent")
+            .arg(&set.pin)
+            .arg("--output")
+            .arg(&output);
+        command.arg(extra[0]).arg(if extra[0] == "--key-ref" {
+            &set.key_ref
+        } else {
+            &set.backup
+        });
+        refused(&command.output().expect("run"), "used together");
+    }
+    // Ambient OpenSSL configuration could change providers: refused, whatever it names.
+    for name in ["OPENSSL_CONF", "OPENSSL_CONF_INCLUDE"] {
+        let result = restore_protected(
+            &set,
+            &two,
+            &set.backup,
+            &set.key_ref,
+            &output,
+            Some(&secret_line()),
+            &[(name, "/dev/null")],
+        );
+        refused(&result, "refusing ambient configuration");
+    }
+    assert!(!output.exists());
+    assert!(scratch.leftovers().is_empty());
+}
+
+/// The advertised 8 MiB maximum through the production key input, over the
+/// corpus the JavaScript gate wrapper generates (`QV_M2_MAX_RECOVERY_CORPUS`),
+/// whose key is the recipient fixture's.
+#[test]
+#[ignore = "requires QV_M2_MAX_RECOVERY_CORPUS with the genuine JS-generated maximum corpus"]
+fn the_advertised_maximum_restores_with_the_protected_key_backup() {
+    let root = PathBuf::from(
+        std::env::var_os("QV_M2_MAX_RECOVERY_CORPUS").expect("QV_M2_MAX_RECOVERY_CORPUS"),
+    );
+    let index: Value =
+        serde_json::from_slice(&fs::read(root.join("index.json")).expect("index")).expect("JSON");
+    assert_eq!(index["corpus"], "quantum-vault-v3-m2-maximum-recovery/v1");
+    assert_eq!(index["qvrpByteLength"], 8_388_608);
+    let scratch = Scratch::new("maximum-protected");
+    let mut set = sealed(&scratch);
+    set.key_ref = scratch.path("maximum-key-ref.json");
+    fs::write(
+        &set.key_ref,
+        format!(
+            r#"{{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"{}","objectType":"public-key"}}"#,
+            index["candidate"]["claimedPublicKeyRef"]["digestValue"]
+                .as_str()
+                .expect("digest")
+        ),
+    )
+    .expect("key reference");
+    set.pin = scratch.path("maximum-pin.json");
+    fs::write(
+        &set.pin,
+        format!(
+            r#"{{"expectedCohortRef":{{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"{}","objectType":"custody-cohort"}}}}"#,
+            index["expectedCohortRef"]["digestValue"]
+                .as_str()
+                .expect("cohort")
+        ),
+    )
+    .expect("pin");
+    let capsules: Vec<PathBuf> = index["capsules"]
+        .as_array()
+        .expect("capsules")
+        .iter()
+        .map(|capsule| root.join(capsule["file"].as_str().expect("file")))
+        .collect();
+    let paths: Vec<&PathBuf> = capsules.iter().collect();
+    let output = scratch.private_dir("out").join("restored");
+    let started = std::time::Instant::now();
+    let result = restore_protected(
+        &set,
+        &paths,
+        &set.backup,
+        &set.key_ref,
+        &output,
+        Some(&secret_line()),
+        &[],
+    );
+    assert!(result.status.success(), "{result:?}");
+    let restored = fs::read(&output).expect("output");
+    assert_eq!(
+        restored.len() as u64,
+        index["expectedEntryLength"].as_u64().expect("length")
+    );
+    assert_eq!(
+        qvault_core::hash::sha3_512_hex(&restored),
+        index["expectedEntrySha3_512"].as_str().expect("digest")
+    );
+    assert!(scratch.leftovers().is_empty());
+    println!(
+        "\nQV_M2_RUST_CLI_RESTORE_RECEIPT {}",
+        serde_json::json!({
+            "capsuleCount": capsules.len(),
+            "elapsedMilliseconds": started.elapsed().as_millis(),
+            "keyInput": "protected-key-backup",
+            "outputBytes": restored.len(),
+            "qvrpByteLength": index["qvrpByteLength"],
+            "status": "passed-exploratory-disabled",
+        })
+    );
 }

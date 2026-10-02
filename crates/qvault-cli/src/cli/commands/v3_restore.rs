@@ -21,9 +21,7 @@ pub(super) fn run_v3_restore(args: V3RestoreArgs, ctx: CliContext) -> Result<()>
 #[cfg(unix)]
 mod unix {
     use std::fs::{self, DirBuilder, File, OpenOptions};
-    #[cfg(feature = "deterministic-test-vectors")]
-    use std::io::Read;
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
     use std::path::{Component, Path, PathBuf};
 
@@ -31,7 +29,6 @@ mod unix {
     use qvault_core::bytes::to_hex;
     use qvault_core::error::{coded, QvCode};
     use qvault_core::v3::archive_objects::TypedReference;
-    #[cfg(feature = "deterministic-test-vectors")]
     use qvault_core::v3::format::{decode_canonical_json, JsonDecoderLimits};
     use qvault_core::v3::m2::{
         recover_qvcs_sources_to_transactional_publication,
@@ -42,8 +39,10 @@ mod unix {
         RecoveryPublicationCounters, SpoolOperationError, SpoolOperationResult, SpoolPurpose,
         Stage11Limits,
     };
+    use qvault_openssl_provider::{
+        open_ml_kem_1024_seed_backup, Pkcs8BackupError, PKCS8_BACKUP_SECRET_BYTES,
+    };
     use serde_json::json;
-    #[cfg(feature = "deterministic-test-vectors")]
     use serde_json::Value;
     use zeroize::Zeroizing;
 
@@ -59,8 +58,14 @@ mod unix {
     // advertised-maximum recovery qualifies.
     const AUTHENTICATED_QVFR_MAXIMUM_BYTES: u64 = 8_590_659_620;
     const RS_WORK_UNITS: u64 = 64 * 1024 * 1024;
-    #[cfg(feature = "deterministic-test-vectors")]
     const SEED_WRAPPER_BYTES: usize = 86;
+    /// RFC 9935 seed-only ML-KEM-1024 private key: this prefix, then the 64-byte seed.
+    const SEED_WRAPPER_PREFIX: [u8; 22] = [
+        0x30, 0x54, 0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03,
+        0x04, 0x04, 0x03, 0x04, 0x42, 0x80, 0x40,
+    ];
+    const SECRET_LINE_BYTES: usize = PKCS8_BACKUP_SECRET_BYTES + 1;
+    const SECRET_TIMEOUT_SECONDS: u64 = 30;
     const QVCS_MAGIC: &[u8; 4] = b"QVCS";
     const QVCT_MAGIC: &[u8; 4] = b"QVCT";
     const KEM_SUITE_ID: &str = "ML-KEM-1024-FIPS203-v1";
@@ -497,7 +502,6 @@ mod unix {
         }
     }
 
-    #[cfg(feature = "deterministic-test-vectors")]
     fn public_key_reference(bytes: &[u8]) -> Result<TypedReference> {
         let invalid = || refuse("key reference: not a canonical public-key reference");
         let decoded = decode_canonical_json(
@@ -556,17 +560,131 @@ mod unix {
         getrandom::fill(output).map_err(|_| SpoolOperationError)
     }
 
-    /// The unprotected opening key of a test run: its public reference and the
-    /// 86-byte seed-only wrapper. Never read from a file; absent in production builds.
+    /// The opening key as the candidate of a sealed recovery: its public reference
+    /// and the 86-byte seed-only wrapper, held only in memory.
     type KeyMaterial = Option<(TypedReference, Zeroizing<Vec<u8>>)>;
 
-    #[cfg(feature = "deterministic-test-vectors")]
-    fn key_material(args: &V3RestoreArgs) -> Result<KeyMaterial> {
-        match (&args.key_ref, args.unprotected_test_seed_stdin) {
-            (None, false) => Ok(None),
-            (Some(reference_path), true) => {
-                let reference =
-                    public_key_reference(&read_control(reference_path, "key reference")?)?;
+    /// Where the opening key comes from. Nothing is read until the capsule kind is
+    /// known, so transparent restores never touch a secret.
+    enum KeyInput<'a> {
+        None,
+        /// The protected backup, its public reference and the secret on fd 3.
+        Protected {
+            backup: &'a Path,
+            reference: &'a Path,
+        },
+        /// TEST ONLY: an unprotected seed on stdin; absent in production builds.
+        #[cfg(feature = "deterministic-test-vectors")]
+        TestSeedStdin {
+            reference: &'a Path,
+        },
+        /// Prepared in memory by the in-crate tests.
+        #[cfg(test)]
+        Prepared(TypedReference, Zeroizing<Vec<u8>>),
+    }
+
+    fn key_input(args: &V3RestoreArgs) -> Result<KeyInput<'_>> {
+        #[cfg(feature = "deterministic-test-vectors")]
+        if args.unprotected_test_seed_stdin {
+            return match (&args.key_backup, &args.key_ref) {
+                (None, Some(reference)) => Ok(KeyInput::TestSeedStdin { reference }),
+                _ => Err(refuse(
+                    "--unprotected-test-seed-stdin takes --key-ref and no --key-backup",
+                )),
+            };
+        }
+        match (&args.key_backup, &args.key_ref) {
+            (None, None) => Ok(KeyInput::None),
+            (Some(backup), Some(reference)) => Ok(KeyInput::Protected { backup, reference }),
+            _ => Err(refuse("--key-backup and --key-ref are used together")),
+        }
+    }
+
+    /// Exactly 64 lowercase hexadecimal characters and one line feed on fd 3, the
+    /// anonymous descriptor a calling supervisor or password manager opens. Never an
+    /// argument, an environment variable or a file path. The read is bounded in
+    /// size and time.
+    fn read_backup_secret() -> Result<Zeroizing<[u8; PKCS8_BACKUP_SECRET_BYTES]>> {
+        let unusable = || {
+            refuse("secret: 64 lowercase hexadecimal characters and a newline are required on fd 3")
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let read = (|| -> std::io::Result<Zeroizing<Vec<u8>>> {
+                let mut file = File::open("/dev/fd/3")?;
+                let mut bytes = Zeroizing::new(vec![0_u8; SECRET_LINE_BYTES + 1]);
+                let mut total = 0;
+                while total < bytes.len() {
+                    let count = file.read(&mut bytes[total..])?;
+                    if count == 0 {
+                        break;
+                    }
+                    total += count;
+                }
+                bytes.truncate(total);
+                Ok(bytes)
+            })();
+            let _ = sender.send(read);
+        });
+        let bytes = receiver
+            .recv_timeout(std::time::Duration::from_secs(SECRET_TIMEOUT_SECONDS))
+            .map_err(|_| unusable())?
+            .map_err(|_| unusable())?;
+        if bytes.len() != SECRET_LINE_BYTES
+            || bytes[PKCS8_BACKUP_SECRET_BYTES] != b'\n'
+            || !bytes[..PKCS8_BACKUP_SECRET_BYTES]
+                .iter()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+        {
+            return Err(unusable());
+        }
+        let mut secret = Zeroizing::new([0_u8; PKCS8_BACKUP_SECRET_BYTES]);
+        secret.copy_from_slice(&bytes[..PKCS8_BACKUP_SECRET_BYTES]);
+        Ok(secret)
+    }
+
+    fn protected_key(
+        backup: &Path,
+        reference: &Path,
+    ) -> Result<(TypedReference, Zeroizing<Vec<u8>>)> {
+        let reference = public_key_reference(&read_control(reference, "key reference")?)?;
+        let backup = read_control(backup, "key backup")?;
+        let secret = read_backup_secret()?;
+        let seed = open_ml_kem_1024_seed_backup(&backup, &secret).map_err(|error| match error {
+            Pkcs8BackupError::UnsupportedProfile => {
+                refuse("key backup: not the closed 198-byte container profile")
+            }
+            Pkcs8BackupError::AmbientConfiguration | Pkcs8BackupError::UnsupportedRuntime => {
+                refuse(format!("v3 restore refused: {error}"))
+            }
+            Pkcs8BackupError::DecryptionFailed | Pkcs8BackupError::UnexpectedKey => coded(
+                QvCode::RestoreFailed,
+                "v3 restore refused: locked-or-incomplete",
+            )
+            .into(),
+        })?;
+        let mut wrapper = Zeroizing::new(Vec::with_capacity(SEED_WRAPPER_BYTES));
+        wrapper.extend_from_slice(&SEED_WRAPPER_PREFIX);
+        wrapper.extend_from_slice(seed.as_slice());
+        Ok((reference, wrapper))
+    }
+
+    /// The seed reaches the candidate only through the checks of the recovery
+    /// itself: expansion, key checks, the pairwise test and the reference match.
+    fn resolve_key(kind: CapsuleKind, input: KeyInput<'_>) -> Result<(KeyMaterial, &'static str)> {
+        match (kind, input) {
+            (CapsuleKind::Transparent, KeyInput::None) => Ok((None, "none")),
+            (CapsuleKind::Transparent, _) => Err(refuse("transparent capsules take no key input")),
+            (CapsuleKind::Sealed, KeyInput::None) => Err(refuse(
+                "sealed capsules need --key-backup and --key-ref, with the secret on fd 3",
+            )),
+            (CapsuleKind::Sealed, KeyInput::Protected { backup, reference }) => Ok((
+                Some(protected_key(backup, reference)?),
+                "protected-key-backup",
+            )),
+            #[cfg(feature = "deterministic-test-vectors")]
+            (CapsuleKind::Sealed, KeyInput::TestSeedStdin { reference }) => {
+                let reference = public_key_reference(&read_control(reference, "key reference")?)?;
                 let mut wrapper = Zeroizing::new(vec![0_u8; SEED_WRAPPER_BYTES + 1]);
                 let read = std::io::stdin()
                     .lock()
@@ -578,21 +696,17 @@ mod unix {
                     ));
                 }
                 wrapper.truncate(SEED_WRAPPER_BYTES);
-                Ok(Some((reference, wrapper)))
+                Ok((Some((reference, wrapper)), "unprotected-test-seed"))
             }
-            _ => Err(refuse(
-                "--key-ref and --unprotected-test-seed-stdin are used together",
-            )),
+            #[cfg(test)]
+            (CapsuleKind::Sealed, KeyInput::Prepared(reference, wrapper)) => {
+                Ok((Some((reference, wrapper)), "prepared-test-key"))
+            }
         }
     }
 
-    #[cfg(not(feature = "deterministic-test-vectors"))]
-    fn key_material(_: &V3RestoreArgs) -> Result<KeyMaterial> {
-        Ok(None)
-    }
-
     pub(super) fn restore(args: V3RestoreArgs, ctx: CliContext) -> Result<()> {
-        let key = key_material(&args)?;
+        let key = key_input(&args)?;
         restore_with(&args.capsules, &args.intent, &args.output, key, ctx)
     }
 
@@ -600,7 +714,7 @@ mod unix {
         capsule_paths: &[PathBuf],
         intent_path: &Path,
         output_path: &Path,
-        key: KeyMaterial,
+        key: KeyInput<'_>,
         ctx: CliContext,
     ) -> Result<()> {
         let count = capsule_paths.len();
@@ -660,18 +774,7 @@ mod unix {
                 "capsules of different kinds cannot be restored together",
             ));
         }
-        match (kind, key.is_some()) {
-            (CapsuleKind::Transparent, false) | (CapsuleKind::Sealed, true) => {}
-            (CapsuleKind::Transparent, true) => {
-                return Err(refuse("transparent capsules take no key input"));
-            }
-            (CapsuleKind::Sealed, false) => {
-                return Err(refuse(
-                    "sealed capsules need a key input, which this build does not provide",
-                ));
-            }
-        }
-        let candidate_material = key;
+        let (candidate_material, key_label) = resolve_key(kind, key)?;
 
         let staging = Staging::create(&parent)?;
         let staging_metadata = fs::symlink_metadata(&staging.path)?;
@@ -776,7 +879,7 @@ mod unix {
             "productionEligible": false,
             "capsuleKind": kind.as_str(),
             "capsulesSupplied": count,
-            "keyInput": if candidate_material.is_some() { "unprotected-test-seed" } else { "none" },
+            "keyInput": key_label,
             "outputBytes": publication.entry_bytes,
             "cleanup": if cleanup_complete { "complete" } else { "incomplete" },
             "stateOrigin": result.state_origin(),
@@ -868,6 +971,15 @@ mod unix {
             (capsules, Some((reference, Zeroizing::new(wrapper))))
         }
 
+        fn prepared(key: &KeyMaterial) -> KeyInput<'static> {
+            match key {
+                Some((reference, wrapper)) => {
+                    KeyInput::Prepared(reference.clone(), wrapper.clone())
+                }
+                None => KeyInput::None,
+            }
+        }
+
         fn pin(name: &str) -> PathBuf {
             corpus().join(format!("recovery-intent/{name}.json"))
         }
@@ -892,7 +1004,7 @@ mod unix {
                     &chosen,
                     &pin("original-pin"),
                     &output,
-                    key.clone(),
+                    prepared(&key),
                     context(),
                 )
                 .expect("restore");
@@ -926,7 +1038,7 @@ mod unix {
                 two,
                 &pin("replacement-pin"),
                 &output,
-                key.clone(),
+                prepared(&key),
                 context()
             ))
             .contains("unanchored"));
@@ -937,8 +1049,8 @@ mod unix {
             let mut other_wrapper = wrapper.clone();
             other_wrapper[40] ^= 1;
             for candidate in [
-                Some((other_reference, wrapper.clone())),
-                Some((reference.clone(), other_wrapper)),
+                KeyInput::Prepared(other_reference, wrapper.clone()),
+                KeyInput::Prepared(reference.clone(), other_wrapper),
             ] {
                 let text = message(restore_with(
                     two,
@@ -955,10 +1067,32 @@ mod unix {
                 two,
                 &pin("original-pin"),
                 &output,
-                None,
+                KeyInput::None,
                 context()
             ))
-            .contains("does not provide"));
+            .contains("need --key-backup and --key-ref"));
+            // A transparent distribution takes no key input at all.
+            let inner = corpus().join("recovery-pipeline/positive-capsule-0.qvic");
+            let mut transparent = Vec::new();
+            for index in 0..2 {
+                let bytes = fs::read(&inner).expect("capsule");
+                let mut framed = b"QVCT".to_vec();
+                framed.extend_from_slice(&3_u16.to_be_bytes());
+                framed.extend_from_slice(&0_u16.to_be_bytes());
+                framed.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+                framed.extend_from_slice(&bytes);
+                let path = scratch.0.join(format!("t{index}.qvct"));
+                fs::write(&path, framed).expect("capsule");
+                transparent.push(path);
+            }
+            assert!(message(restore_with(
+                &transparent,
+                &pin("original-pin"),
+                &output,
+                prepared(&key),
+                context()
+            ))
+            .contains("take no key input"));
             let transparent_pin = pin("original-pin");
             let mixed = [
                 capsules[0].clone(),
@@ -968,12 +1102,21 @@ mod unix {
                 &mixed,
                 &transparent_pin,
                 &output,
-                key.clone(),
+                prepared(&key),
                 context()
             ))
             .contains("is not a V3 capsule"));
             assert!(!output.exists());
-            assert_eq!(fs::read_dir(&scratch.0).expect("listing").count(), 0);
+            let staging_left = fs::read_dir(&scratch.0)
+                .expect("listing")
+                .flatten()
+                .any(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(STAGING_PREFIX)
+                });
+            assert!(!staging_left);
         }
 
         struct Fixture {

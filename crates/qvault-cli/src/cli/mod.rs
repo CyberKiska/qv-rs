@@ -155,12 +155,15 @@ struct V3RestoreArgs {
         help = "New output file in a directory private to its owner; never replaced"
     )]
     output: PathBuf,
-    /// Sealed capsules need a key input; a production build offers none yet (the
-    /// protected key backup is a separate task), like the other test-only inputs.
-    #[cfg(feature = "deterministic-test-vectors")]
+    #[arg(
+        long = "key-backup",
+        help = "Sealed capsules: the protected key backup (198-byte RFC 5958 container); the \
+                secret is read from fd 3, 64 lowercase hexadecimal characters and a newline"
+    )]
+    key_backup: Option<PathBuf>,
     #[arg(
         long = "key-ref",
-        help = "TEST ONLY: canonical public-key reference of the test opening key"
+        help = "Sealed capsules: canonical public-key reference of the opening key"
     )]
     key_ref: Option<PathBuf>,
     #[cfg(feature = "deterministic-test-vectors")]

@@ -173,7 +173,7 @@ fn the_test_key_input_is_exact_and_all_or_nothing() {
     );
     assert!(
         error_text(&restore(&two, &set.pin, &output, None, Some(&set.seed)))
-            .contains("used together")
+            .contains("takes --key-ref")
     );
     for length in [0, 85, 87] {
         let mut seed = set.seed.clone();
