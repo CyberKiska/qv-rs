@@ -11,6 +11,7 @@ mod restore;
 mod signing;
 mod split;
 mod utility;
+mod v3_inspect;
 mod v3_restore;
 mod verify;
 
@@ -32,6 +33,7 @@ pub(super) fn run(command: Command, ctx: CliContext) -> Result<()> {
         Command::Selftest(args) => utility::run_selftest(args, ctx),
         Command::Version(args) => utility::run_version(args, ctx),
         Command::V3(args) => match args.command {
+            V3Command::Inspect(args) => v3_inspect::run_v3_inspect(args, ctx),
             V3Command::Restore(args) => v3_restore::run_v3_restore(args, ctx),
         },
     }

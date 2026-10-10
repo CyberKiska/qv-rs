@@ -225,6 +225,18 @@ pub fn read_qvct_source<S: ExploratoryImmutableByteSource + ?Sized>(
     })
 }
 
+/// Outer QVCT framing only, as the JavaScript `readExploratoryV3QvctStructure`: no inner parsing.
+pub fn read_qvct_structure(bytes: &[u8]) -> M2Result<u64> {
+    let header: &[u8; HEADER_BYTES] = bytes
+        .get(..HEADER_BYTES)
+        .and_then(|prefix| prefix.try_into().ok())
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    if bytes.len() > LOCAL_MAXIMUM_BYTES {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    parse_source_header(header, bytes.len() as u64)
+}
+
 pub(crate) fn with_revalidated_qvct_inner_source<
     T: Zeroize,
     S: ExploratoryImmutableByteSource + ?Sized,

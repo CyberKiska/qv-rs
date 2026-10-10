@@ -19,8 +19,8 @@ pub use qvcs::{
     SourceBackedQvcsCapsuleInfo,
 };
 pub use qvct::{
-    read_qvct, read_qvct_source, verify_qvct_source, QvctResult, QvctSourceResult,
-    VerifiedQvctSource, VerifiedQvctSourceInfo,
+    read_qvct, read_qvct_source, read_qvct_structure, verify_qvct_source, QvctResult,
+    QvctSourceResult, VerifiedQvctSource, VerifiedQvctSourceInfo,
 };
 pub use qvfr::{read_qvfr, QvfrResult};
 pub use qvic::{

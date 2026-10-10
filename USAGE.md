@@ -256,6 +256,21 @@ qvault-cli restore [<shard>...] [--shards <shard>...]
 - Write mode accepts `--output-qenc` (alias `--out-qenc`) and `--output-secret-key` (alias `--out-key`). `--out <base>` supplies defaults `<base>.qenc` and `<base>.qkey`; otherwise the base is derived from the first shard path.
 - `--accept-policy-warnings` is required only for specifically acknowledged non-policy warnings such as multiple embedded lifecycle-bundle digests in the selected cohort. It never overrides an unsatisfied policy or integrity failure.
 
+### `v3 inspect`
+
+```text
+qvault-cli v3 inspect --artifact <file>...
+```
+
+Exploratory, disabled V3 lane: it enables no conforming bytes and no production path. It classifies one to sixteen explicit files before anything is opened, from their clear outer framing only. No key, provider, digest or inner parsing is involved, so a sealed capsule shows an allowlist of outer facts and nothing about its content.
+
+- `--artifact` takes explicit files; there is no directory discovery. The kind comes from the clear four-byte framing (`QVCS` sealed, `QVCT` transparent). Results are in the order of the arguments, and the command succeeds whatever the classes are.
+- A sealed capsule is `{"kind":"sealed-capsule","carrier":"qvcs","formatGeneration":3,"suiteId":…,"paddedSizeClassId":…,"recordCount":…,"byteLength":…,"innerMetadata":"hidden-until-opened","recipientKeyPrivacy":"not-established"}`: the carrier does not show which key it was sealed to, and the padded size class is the only size information beyond its length.
+- A transparent capsule is `{"kind":"transparent-capsule","carrier":"qvct","formatGeneration":3,"innerCapsuleLength":…,"byteLength":…,"innerMetadata":"public"}`: its inner capsule is public by design.
+- Bytes that start like a carrier but fail its framing are `{"kind":"invalid","carrier":…,"reason":…}` with one of `format-invalid`, `resource-limit`, `unsupported-generation` and `unsupported-suite`; a declared length above the wire maximum is `resource-limit` before any other class. Any other bytes, including predecessor containers, are one `{"kind":"unsupported"}`; nothing is imported or guessed.
+- `{"kind":"unreadable"}` is a file that is missing, not a regular file, a symbolic link or behind one, or larger than 17 MiB. Paths follow the same rule as `v3 restore` (on macOS use `/private/tmp`, not `/tmp`).
+- The JSON report is `{"command":"v3 inspect","ok":true,"cliSchemaVersion":1,"status":"exploratory-disabled","conformingBytesEnabled":false,"productionEligible":false,"artifacts":[…]}`. Unix only.
+
 ### `v3 restore`
 
 ```text

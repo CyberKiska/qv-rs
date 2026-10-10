@@ -132,7 +132,21 @@ struct V3Args {
 /// Disabled V3 lane. Nothing here enables conforming bytes or production.
 #[derive(Subcommand)]
 enum V3Command {
+    Inspect(V3InspectArgs),
     Restore(V3RestoreArgs),
+}
+
+#[derive(Parser)]
+struct V3InspectArgs {
+    #[arg(
+        long = "artifact",
+        num_args = 1..,
+        required = true,
+        help = "Explicit files to classify from their clear outer framing, one to sixteen; no \
+                directory discovery or symbolic-link component (on macOS use /private/tmp, not \
+                /tmp)"
+    )]
+    artifacts: Vec<PathBuf>,
 }
 
 #[derive(Parser)]
