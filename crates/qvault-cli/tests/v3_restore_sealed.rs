@@ -2,6 +2,7 @@
 //! The test-only key input of `v3 restore`: an unprotected seed-only key on stdin.
 //! Production builds do not contain it (see `v3_restore.rs`). Run with
 //! `--features deterministic-test-vectors`.
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
 use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
@@ -280,6 +281,312 @@ fn opened_capsules_are_never_dropped_and_the_threshold_is_not_lowered() {
     assert!(error_text(&result).contains("unanchored"));
     assert_eq!(statuses(&result), ["opened", "opened"]);
     assert!(!output.exists());
+}
+
+// ---- several keys: one per custodian ------------------------------------------------------
+
+/// The custodian kit of `tests/data/v3-custodian`: capsule N is sealed to key N alone.
+struct Custodians {
+    capsules: [PathBuf; 3],
+    backups: [PathBuf; 3],
+    references: [PathBuf; 3],
+    pin: PathBuf,
+    entry: Vec<u8>,
+}
+
+fn custodians() -> Custodians {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/v3-custodian");
+    Custodians {
+        capsules: [0, 1, 2].map(|i| root.join(format!("capsule-{i}.qvcs"))),
+        backups: [0, 1, 2].map(|i| root.join(format!("key-{i}.p8"))),
+        references: [0, 1, 2].map(|i| root.join(format!("key-{i}.public-ref.json"))),
+        pin: root.join("pin.json"),
+        entry: fs::read(root.join("entry.txt")).expect("entry"),
+    }
+}
+
+const SYNTHETIC_SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn secret_lines(count: usize) -> Vec<u8> {
+    format!("{SYNTHETIC_SECRET}\n").repeat(count).into_bytes()
+}
+
+/// `restore` (with an output) or `verify` over several keys. The secrets reach the
+/// process on an anonymous pipe that it sees as descriptor 3; `None` leaves fd 3 closed.
+fn with_keys(
+    command: &str,
+    capsules: &[&Path],
+    keys: &[(&Path, &Path)],
+    pin: &Path,
+    output: Option<&Path>,
+    secrets: Option<&[u8]>,
+) -> Output {
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", r#"exec "$@" 3<&0 </dev/null"#, "sh", cli()]);
+    let mut direct = Command::new(cli());
+    let command_line = if secrets.is_some() {
+        &mut shell
+    } else {
+        &mut direct
+    };
+    command_line.args(["--json", "v3", command, "--capsule"]);
+    command_line.args(capsules);
+    command_line.arg("--intent").arg(pin);
+    if let Some(output) = output {
+        command_line.arg("--output").arg(output);
+    }
+    for (backup, _) in keys {
+        command_line.arg("--key-backup").arg(backup);
+    }
+    for (_, reference) in keys {
+        command_line.arg("--key-ref").arg(reference);
+    }
+    command_line
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command_line.spawn().expect("spawn qvault-cli");
+    let mut stdin = child.stdin.take().expect("stdin");
+    if let Some(secrets) = secrets {
+        let _ = stdin.write_all(secrets);
+    }
+    drop(stdin);
+    child.wait_with_output().expect("wait")
+}
+
+fn paths<'a>(items: &[&'a PathBuf]) -> Vec<&'a Path> {
+    items.iter().map(|path| path.as_path()).collect()
+}
+
+#[test]
+fn two_keys_open_their_own_capsules_and_restore_together() {
+    let scratch = Scratch::new("keys-restore");
+    let kit = custodians();
+    let run = |name: &str, capsules: &[&PathBuf], keys: &[usize]| {
+        let output = scratch.0.join(name);
+        let pairs: Vec<(&Path, &Path)> = keys
+            .iter()
+            .map(|i| (kit.backups[*i].as_path(), kit.references[*i].as_path()))
+            .collect();
+        let result = with_keys(
+            "restore",
+            &paths(capsules),
+            &pairs,
+            &kit.pin,
+            Some(&output),
+            Some(&secret_lines(keys.len())),
+        );
+        (result, output)
+    };
+    let [c0, c1, c2] = &kit.capsules;
+
+    // Keys 0 and 2 with their own two capsules, in either order.
+    for (name, capsules) in [("a", vec![c0, c2]), ("b", vec![c2, c0])] {
+        let (result, output) = run(name, &capsules, &[0, 2]);
+        assert!(result.status.success(), "{name}: {result:?}");
+        let value: Value = serde_json::from_slice(&result.stdout).expect("report");
+        assert_eq!(value["keyInput"], "protected-key-backup");
+        assert_eq!(statuses(&result), ["opened", "opened"]);
+        assert_eq!(fs::read(&output).expect("output"), kit.entry);
+    }
+    // The capsule that neither key opens is excluded and the others suffice.
+    let (result, output) = run("third", &[c0, c1, c2], &[0, 2]);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(statuses(&result), ["opened", "locked-or-corrupt", "opened"]);
+    assert_eq!(fs::read(&output).expect("output"), kit.entry);
+    // All three keys with all three capsules.
+    let (result, output) = run("all", &[c0, c1, c2], &[2, 0, 1]);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(statuses(&result), ["opened", "opened", "opened"]);
+    assert_eq!(fs::read(&output).expect("output"), kit.entry);
+    // No secret is printed.
+    assert!(!String::from_utf8_lossy(&result.stdout).contains(SYNTHETIC_SECRET));
+}
+
+#[test]
+fn one_key_cannot_recover_and_verify_lets_a_custodian_confirm() {
+    let scratch = Scratch::new("keys-one");
+    let kit = custodians();
+    let output = scratch.0.join("restored");
+    let [c0, c1, c2] = &kit.capsules;
+    let one = [(kit.backups[1].as_path(), kit.references[1].as_path())];
+    let result = with_keys(
+        "restore",
+        &paths(&[c0, c1, c2]),
+        &one,
+        &kit.pin,
+        Some(&output),
+        Some(&secret_lines(1)),
+    );
+    assert!(error_text(&result).contains("locked-or-incomplete"));
+    assert_eq!(
+        statuses(&result),
+        ["locked-or-corrupt", "opened", "locked-or-corrupt"]
+    );
+    assert!(!output.exists());
+
+    // The custodian's own capsule with their own key: opened, but below the threshold.
+    let result = with_keys(
+        "verify",
+        &paths(&[c1]),
+        &one,
+        &kit.pin,
+        None,
+        Some(&secret_lines(1)),
+    );
+    let value: Value = serde_json::from_slice(&result.stdout).expect("report");
+    assert_eq!(value["recoverable"], false);
+    assert_eq!(statuses(&result), ["opened"]);
+    // Two custodians together are recoverable.
+    let two = [
+        (kit.backups[0].as_path(), kit.references[0].as_path()),
+        (kit.backups[1].as_path(), kit.references[1].as_path()),
+    ];
+    let result = with_keys(
+        "verify",
+        &paths(&[c0, c1]),
+        &two,
+        &kit.pin,
+        None,
+        Some(&secret_lines(2)),
+    );
+    assert!(result.status.success(), "{result:?}");
+    let value: Value = serde_json::from_slice(&result.stdout).expect("report");
+    assert_eq!(value["recoverable"], true);
+    assert_eq!(statuses(&result), ["opened", "opened"]);
+}
+
+#[test]
+fn key_lists_are_counted_and_paired_before_any_secret_is_read() {
+    let scratch = Scratch::new("keys-lists");
+    let kit = custodians();
+    let output = scratch.0.join("restored");
+    let capsules = paths(&[&kit.capsules[0], &kit.capsules[2]]);
+    let pair = |i: usize| (kit.backups[i].as_path(), kit.references[i].as_path());
+    // None of these reads fd 3 (it is not open), so none can fail as a secret fault.
+    let refused = |keys: &[(&Path, &Path)], extra: Option<&OsStr>, fragment: &str| {
+        let mut command = Command::new(cli());
+        command.args(["--json", "v3", "restore", "--capsule"]);
+        command.args(&capsules);
+        command
+            .arg("--intent")
+            .arg(&kit.pin)
+            .arg("--output")
+            .arg(&output);
+        for (backup, _) in keys {
+            command.arg("--key-backup").arg(backup);
+        }
+        for (_, reference) in keys {
+            command.arg("--key-ref").arg(reference);
+        }
+        if let Some(extra) = extra {
+            command.arg("--key-ref").arg(extra);
+        }
+        let result = command.output().expect("run");
+        let text = error_text(&result);
+        assert!(text.contains(fragment), "{text}");
+        assert!(!text.contains("secret"), "{text}");
+    };
+    // More references than backups.
+    refused(
+        &[pair(0), pair(2)],
+        Some(kit.references[1].as_os_str()),
+        "used together",
+    );
+    // Four keys.
+    refused(&[pair(0), pair(1), pair(2), pair(0)], None, "used together");
+    // The same key twice.
+    refused(&[pair(0), pair(0)], None, "supplied twice");
+    assert!(!output.exists());
+
+    // Backups and references pair by order: key 0's backup with key 2's reference opens nothing.
+    let crossed = [
+        (kit.backups[0].as_path(), kit.references[2].as_path()),
+        (kit.backups[2].as_path(), kit.references[0].as_path()),
+    ];
+    let result = with_keys(
+        "restore",
+        &capsules,
+        &crossed,
+        &kit.pin,
+        Some(&output),
+        Some(&secret_lines(2)),
+    );
+    assert!(error_text(&result).contains("locked-or-incomplete"));
+    assert!(!output.exists());
+}
+
+#[test]
+fn the_secrets_are_one_line_per_key_and_checked_before_any_decryption() {
+    let scratch = Scratch::new("keys-secrets");
+    let kit = custodians();
+    let output = scratch.0.join("restored");
+    let capsules = paths(&[&kit.capsules[0], &kit.capsules[2]]);
+    let keys = [
+        (kit.backups[0].as_path(), kit.references[0].as_path()),
+        (kit.backups[2].as_path(), kit.references[2].as_path()),
+    ];
+    let line = format!("{SYNTHETIC_SECRET}\n");
+    let mut crlf = format!("{SYNTHETIC_SECRET}\r\n").into_bytes();
+    crlf.extend_from_slice(line.as_bytes());
+    for (name, bytes) in [
+        ("one line", secret_lines(1)),
+        ("three lines", secret_lines(3)),
+        ("no final newline", line.trim_end().repeat(2).into_bytes()),
+        (
+            "missing separator",
+            format!("{SYNTHETIC_SECRET}{SYNTHETIC_SECRET}\n").into_bytes(),
+        ),
+        ("uppercase second line", {
+            let mut bytes = secret_lines(1);
+            bytes.extend_from_slice(format!("{}\n", SYNTHETIC_SECRET.to_uppercase()).as_bytes());
+            bytes
+        }),
+        ("carriage return", crlf),
+        ("empty", Vec::new()),
+    ] {
+        let result = with_keys(
+            "restore",
+            &capsules,
+            &keys,
+            &kit.pin,
+            Some(&output),
+            Some(&bytes),
+        );
+        let text = error_text(&result);
+        assert!(text.contains("secret-input-invalid"), "{name}: {text}");
+        assert!(!output.exists(), "{name}");
+    }
+    // fd 3 not open at all.
+    let result = with_keys("restore", &capsules, &keys, &kit.pin, Some(&output), None);
+    assert!(error_text(&result).contains("secret-input-invalid"));
+
+    // A well-formed wrong second secret fails the whole command as one coarse class.
+    let mut wrong = secret_lines(1);
+    wrong.extend_from_slice(format!("{}\n", "f".repeat(64)).as_bytes());
+    let result = with_keys(
+        "restore",
+        &capsules,
+        &keys,
+        &kit.pin,
+        Some(&output),
+        Some(&wrong),
+    );
+    let text = error_text(&result);
+    assert!(text.contains("locked-or-incomplete"), "{text}");
+    assert!(!text.contains(SYNTHETIC_SECRET) && !text.contains(&"f".repeat(64)));
+    assert!(!output.exists());
+    let leftovers = fs::read_dir(&scratch.0)
+        .expect("listing")
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".qv-v3-restore-")
+        })
+        .count();
+    assert_eq!(leftovers, 0);
 }
 
 fn hex_of(bytes: &[u8]) -> String {

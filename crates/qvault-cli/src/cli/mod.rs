@@ -172,15 +172,17 @@ struct V3RestoreArgs {
     output: PathBuf,
     #[arg(
         long = "key-backup",
-        help = "Sealed capsules: the protected key backup (198-byte RFC 5958 container); the \
-                secret is read from fd 3, 64 lowercase hexadecimal characters and a newline"
+        help = "Sealed capsules: a protected key backup (198-byte RFC 5958 container), one to \
+                three times, paired by order with --key-ref; fd 3 carries one secret line per \
+                key, 64 lowercase hexadecimal characters and a newline"
     )]
-    key_backup: Option<PathBuf>,
+    key_backup: Vec<PathBuf>,
     #[arg(
         long = "key-ref",
-        help = "Sealed capsules: canonical public-key reference of the opening key"
+        help = "Sealed capsules: canonical public-key reference of an opening key, as many \
+                times as --key-backup"
     )]
-    key_ref: Option<PathBuf>,
+    key_ref: Vec<PathBuf>,
     #[cfg(feature = "deterministic-test-vectors")]
     #[arg(
         long = "unprotected-test-seed-stdin",
@@ -208,15 +210,17 @@ struct V3VerifyArgs {
     intent: PathBuf,
     #[arg(
         long = "key-backup",
-        help = "Sealed capsules: the protected key backup (198-byte RFC 5958 container); the \
-                secret is read from fd 3, 64 lowercase hexadecimal characters and a newline"
+        help = "Sealed capsules: a protected key backup (198-byte RFC 5958 container), one to \
+                three times, paired by order with --key-ref; fd 3 carries one secret line per \
+                key, 64 lowercase hexadecimal characters and a newline"
     )]
-    key_backup: Option<PathBuf>,
+    key_backup: Vec<PathBuf>,
     #[arg(
         long = "key-ref",
-        help = "Sealed capsules: canonical public-key reference of the opening key"
+        help = "Sealed capsules: canonical public-key reference of an opening key, as many \
+                times as --key-backup"
     )]
-    key_ref: Option<PathBuf>,
+    key_ref: Vec<PathBuf>,
     #[cfg(feature = "deterministic-test-vectors")]
     #[arg(
         long = "unprotected-test-seed-stdin",
