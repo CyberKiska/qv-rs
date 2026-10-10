@@ -2,7 +2,9 @@
 //! operations file is byte-identical to the JavaScript repository's `tests/data/v3-mutation-operations.json` and
 //! pinned by the same SHA3-512; every operation names the result classes the contract allows for it, never taken
 //! from either reader. A mutant is accepted only where `allowed` contains `accepted`, and is otherwise refused with
-//! a class in `allowed`. Nothing here changes a reader: a disagreement is a finding for the owner.
+//! a class in `allowed`. Nothing here changes a reader: a disagreement is a finding for the owner. The outcomes file
+//! (also byte-identical to the JavaScript repository's, and pinned) is only a parity record: it freezes what the
+//! JavaScript reader does with every operation, and the Rust readers must do exactly the same.
 use std::collections::BTreeMap;
 use std::fs;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -17,6 +19,9 @@ use serde_json::Value;
 
 /// SHA3-512 of the operations file; the JavaScript test pins the same constant.
 const OPERATIONS_SHA3_512: &str = "a8123819f1c5fca7591f904004ec0b13ca0fc42d2c4adf56690b57a25382e0253bf6b073185e1a9768273c25e7a779c051c20403fbb9a826caac60b50966ebbe";
+
+/// SHA3-512 of the outcomes file; the JavaScript test pins the same constant.
+const OUTCOMES_SHA3_512: &str = "a3336835781d0ffa9739622252ff44b2c2d38f98ee4f5e6b1f7045493d9a647aa7ad9fb53636d0daa13cd2ebf207ae237c5707a371ac8ad59e9ccef86b456df5";
 
 /// Operations per source file, as the JavaScript test counts them.
 const OPERATION_COUNTS: [(&str, usize); 8] = [
@@ -97,6 +102,61 @@ fn the_operations_file_is_the_pinned_shared_test_data() {
     assert_eq!(file["seed"], 2_654_435_769_u64);
 }
 
+/// The pinned outcome of every operation, by id.
+fn pinned_outcomes() -> BTreeMap<String, String> {
+    let file: Value = serde_json::from_slice(
+        &fs::read(data().join("v3-mutation-outcomes.json")).expect("outcomes file"),
+    )
+    .expect("outcomes JSON");
+    file["outcomes"]
+        .as_object()
+        .expect("outcomes")
+        .iter()
+        .map(|(id, outcome)| (id.clone(), outcome.as_str().expect("outcome").to_owned()))
+        .collect()
+}
+
+#[test]
+fn the_outcomes_file_is_the_pinned_parity_record_of_these_operations_and_this_corpus() {
+    let bytes = fs::read(data().join("v3-mutation-outcomes.json")).expect("outcomes file");
+    assert_eq!(sha3_512_hex(&bytes), OUTCOMES_SHA3_512);
+    let file: Value = serde_json::from_slice(&bytes).expect("outcomes JSON");
+    let mut keys: Vec<&String> = file.as_object().expect("object").keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["format", "operations", "outcomes", "sources"]);
+    assert_eq!(file["format"], "quantum-vault-v3-mutation-outcomes/v1");
+    assert_eq!(file["operations"], OPERATIONS_SHA3_512);
+    let operations = fs::read(data().join("v3-mutation-operations.json")).expect("operations file");
+    assert_eq!(file["operations"], sha3_512_hex(&operations));
+    let corpus = data().join("corpus/v3/m2/structural-readers");
+    let sources = file["sources"].as_object().expect("sources");
+    let mut names: Vec<&str> = sources.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    let mut expected: Vec<&str> = OPERATION_COUNTS.iter().map(|(name, _)| *name).collect();
+    expected.sort_unstable();
+    assert_eq!(names, expected);
+    for (name, digest) in sources {
+        let original = fs::read(corpus.join(name)).expect("corpus file");
+        assert_eq!(
+            digest.as_str(),
+            Some(sha3_512_hex(&original).as_str()),
+            "{name}"
+        );
+    }
+    let operations: Value = serde_json::from_slice(&operations).expect("operations JSON");
+    let ids: Vec<&str> = operations["operations"]
+        .as_array()
+        .expect("operations")
+        .iter()
+        .map(|operation| text(operation, "id"))
+        .collect();
+    let mut pinned: Vec<String> = pinned_outcomes().into_keys().collect();
+    let mut wanted: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+    pinned.sort_unstable();
+    wanted.sort_unstable();
+    assert_eq!(pinned, wanted, "one pinned outcome per operation");
+}
+
 #[test]
 fn every_shared_mutant_is_accepted_only_where_the_contract_leaves_bytes_free() {
     let file: Value = serde_json::from_slice(
@@ -105,6 +165,7 @@ fn every_shared_mutant_is_accepted_only_where_the_contract_leaves_bytes_free() {
     .expect("operations JSON");
     let operations = file["operations"].as_array().expect("operations");
     let corpus = data().join("corpus/v3/m2/structural-readers");
+    let pinned = pinned_outcomes();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut rejected: BTreeMap<String, usize> = BTreeMap::new();
     let mut disagreements = Vec::new();
@@ -126,18 +187,29 @@ fn every_shared_mutant_is_accepted_only_where_the_contract_leaves_bytes_free() {
             .iter()
             .map(|class| class.as_str().expect("class"))
             .collect();
-        match catch_unwind(AssertUnwindSafe(|| refusal(source, &mutant))) {
-            Err(_) => disagreements.push(format!("{id}: the reader panicked")),
-            Ok(None) if !allowed.contains(&"accepted") => {
-                disagreements.push(format!("{id}: accepted, the contract allows {allowed:?}"));
+        let outcome = match catch_unwind(AssertUnwindSafe(|| refusal(source, &mutant))) {
+            Err(_) => {
+                disagreements.push(format!("{id}: the reader panicked"));
+                continue;
             }
-            Ok(Some(class)) if !allowed.contains(&class) => {
-                disagreements.push(format!(
-                    "{id}: gave {class}, the contract allows {allowed:?}"
-                ));
-            }
-            Ok(Some(_)) => *rejected.entry(source.to_owned()).or_default() += 1,
-            Ok(None) => {}
+            Ok(outcome) => outcome.unwrap_or("accepted"),
+        };
+        if !allowed.contains(&outcome) {
+            let what = if outcome == "accepted" {
+                "accepted".to_owned()
+            } else {
+                format!("gave {outcome}")
+            };
+            disagreements.push(format!("{id}: {what}, the contract allows {allowed:?}"));
+        } else if outcome != "accepted" {
+            *rejected.entry(source.to_owned()).or_default() += 1;
+        }
+        match pinned.get(id) {
+            Some(expected) if expected == outcome => {}
+            Some(expected) => disagreements.push(format!(
+                "{id}: gave {outcome}, the pinned outcome is {expected}"
+            )),
+            None => disagreements.push(format!("{id}: no pinned outcome")),
         }
     }
     assert!(
