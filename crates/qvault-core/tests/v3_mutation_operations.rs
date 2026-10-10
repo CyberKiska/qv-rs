@@ -1,0 +1,160 @@
+//! The shared, contract-derived mutation operations (contract 9.4) against the Rust structural readers. The
+//! operations file is byte-identical to the JavaScript repository's `tests/data/v3-mutation-operations.json` and
+//! pinned by the same SHA3-512; every operation names the result classes the contract allows for it, never taken
+//! from either reader. A mutant is accepted only where `allowed` contains `accepted`, and is otherwise refused with
+//! a class in `allowed`. Nothing here changes a reader: a disagreement is a finding for the owner.
+use std::collections::BTreeMap;
+use std::fs;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+
+use qvault_core::bytes::from_hex;
+use qvault_core::hash::sha3_512_hex;
+use qvault_core::v3::m2::{
+    read_qvcl, read_qvcs_structure, read_qvct, read_qvfr, read_qvic, read_qvrp, read_qvsh,
+};
+use serde_json::Value;
+
+/// SHA3-512 of the operations file; the JavaScript test pins the same constant.
+const OPERATIONS_SHA3_512: &str = "a8123819f1c5fca7591f904004ec0b13ca0fc42d2c4adf56690b57a25382e0253bf6b073185e1a9768273c25e7a779c051c20403fbb9a826caac60b50966ebbe";
+
+/// Operations per source file, as the JavaScript test counts them.
+const OPERATION_COUNTS: [(&str, usize); 8] = [
+    ("qvsh-positive.qvsh", 159),
+    ("qvfr-positive.qvfr", 226),
+    ("qvrp-positive.qvrp", 208),
+    ("qvrp-stream-multi-positive.qvrp", 209),
+    ("qvcl-positive.qvcl", 227),
+    ("qvic-positive.qvic", 230),
+    ("qvct-positive.qvct", 176),
+    ("qvcs-positive.qvcs", 297),
+];
+
+fn data() -> &'static Path {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data"))
+}
+
+fn text<'a>(operation: &'a Value, field: &str) -> &'a str {
+    operation[field]
+        .as_str()
+        .unwrap_or_else(|| panic!("{field}"))
+}
+
+fn number(operation: &Value, field: &str) -> usize {
+    usize::try_from(
+        operation[field]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{field}")),
+    )
+    .expect("operation number")
+}
+
+/// One operation applied to the original bytes: `flip` xors `mask` into the byte at `offset`; `set` overwrites
+/// bytes at `offset` with `hex`; `truncate` keeps the first `length` bytes; `append` adds `hex`.
+fn apply(operation: &Value, original: &[u8]) -> Vec<u8> {
+    let mut bytes = original.to_vec();
+    match text(operation, "op") {
+        "flip" => {
+            bytes[number(operation, "offset")] ^=
+                u8::try_from(number(operation, "mask")).expect("mask");
+        }
+        "set" => {
+            let value = from_hex(text(operation, "hex")).expect("hexadecimal value");
+            let offset = number(operation, "offset");
+            bytes[offset..offset + value.len()].copy_from_slice(&value);
+        }
+        "truncate" => bytes.truncate(number(operation, "length")),
+        "append" => bytes.extend(from_hex(text(operation, "hex")).expect("hexadecimal value")),
+        other => panic!("unknown mutation operation {other}"),
+    }
+    bytes
+}
+
+/// The class of a refusal, or `None` when the reader accepted the bytes.
+fn refusal(source: &str, bytes: &[u8]) -> Option<&'static str> {
+    let code = |error: qvault_core::v3::m2::M2Error| error.code().as_str();
+    match source.rsplit('.').next().expect("extension") {
+        "qvsh" => read_qvsh(bytes).err().map(code),
+        "qvfr" => read_qvfr(bytes).err().map(code),
+        "qvrp" => read_qvrp(bytes).err().map(code),
+        "qvcl" => read_qvcl(bytes).err().map(code),
+        "qvic" => read_qvic(bytes).err().map(code),
+        "qvct" => read_qvct(bytes).err().map(code),
+        "qvcs" => read_qvcs_structure(bytes).err().map(code),
+        other => panic!("no reader for .{other}"),
+    }
+}
+
+#[test]
+fn the_operations_file_is_the_pinned_shared_test_data() {
+    let bytes = fs::read(data().join("v3-mutation-operations.json")).expect("operations file");
+    assert_eq!(sha3_512_hex(&bytes), OPERATIONS_SHA3_512);
+    let file: Value = serde_json::from_slice(&bytes).expect("operations JSON");
+    let mut keys: Vec<&String> = file.as_object().expect("object").keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["format", "operations", "seed"]);
+    assert_eq!(file["format"], "quantum-vault-v3-mutation-operations/v1");
+    assert_eq!(file["seed"], 2_654_435_769_u64);
+}
+
+#[test]
+fn every_shared_mutant_is_accepted_only_where_the_contract_leaves_bytes_free() {
+    let file: Value = serde_json::from_slice(
+        &fs::read(data().join("v3-mutation-operations.json")).expect("operations file"),
+    )
+    .expect("operations JSON");
+    let operations = file["operations"].as_array().expect("operations");
+    let corpus = data().join("corpus/v3/m2/structural-readers");
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut rejected: BTreeMap<String, usize> = BTreeMap::new();
+    let mut disagreements = Vec::new();
+    for operation in operations {
+        let source = text(operation, "source");
+        let id = text(operation, "id");
+        let original = fs::read(corpus.join(source)).expect("corpus file");
+        assert_eq!(
+            refusal(source, &original),
+            None,
+            "{source}: the positive vector parses"
+        );
+        *counts.entry(source.to_owned()).or_default() += 1;
+        let mutant = apply(operation, &original);
+        assert_ne!(mutant, original, "{id} changes nothing");
+        let allowed: Vec<&str> = operation["allowed"]
+            .as_array()
+            .expect("allowed")
+            .iter()
+            .map(|class| class.as_str().expect("class"))
+            .collect();
+        match catch_unwind(AssertUnwindSafe(|| refusal(source, &mutant))) {
+            Err(_) => disagreements.push(format!("{id}: the reader panicked")),
+            Ok(None) if !allowed.contains(&"accepted") => {
+                disagreements.push(format!("{id}: accepted, the contract allows {allowed:?}"));
+            }
+            Ok(Some(class)) if !allowed.contains(&class) => {
+                disagreements.push(format!(
+                    "{id}: gave {class}, the contract allows {allowed:?}"
+                ));
+            }
+            Ok(Some(_)) => *rejected.entry(source.to_owned()).or_default() += 1,
+            Ok(None) => {}
+        }
+    }
+    assert!(
+        disagreements.is_empty(),
+        "{} disagreements: {disagreements:#?}",
+        disagreements.len()
+    );
+    for (source, expected) in OPERATION_COUNTS {
+        assert_eq!(
+            counts.get(source),
+            Some(&expected),
+            "{source}: the number of operations"
+        );
+        assert!(
+            rejected.get(source).copied().unwrap_or(0) > 40,
+            "{source}: too few rejections"
+        );
+    }
+    assert_eq!(counts.len(), OPERATION_COUNTS.len());
+}
