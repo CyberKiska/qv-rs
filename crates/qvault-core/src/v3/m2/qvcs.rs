@@ -1357,6 +1357,13 @@ impl<S: ExploratoryTransactionalStore> SourceBackedQvcsCapsule<S> {
     pub fn rollback(&mut self) -> M2Result<()> {
         self.spool.rollback()
     }
+
+    /// The SHA3-512 of the authenticated descriptor. Its Merkle leaf commits to
+    /// cohort, position, share and fragment, so two carriers of one inner
+    /// capsule have one identity and two different inner capsules never do.
+    pub fn counting_identity(&self) -> [u8; 64] {
+        Sha3_512::digest(self.control.descriptor_bytes.as_slice()).into()
+    }
 }
 
 pub(crate) struct PreparedQvcsSourceOpen {

@@ -156,6 +156,132 @@ fn sealed_capsules_restore_through_the_binary_from_every_threshold_subset() {
     }
 }
 
+/// The per-position input statuses of a report, success or refusal.
+fn statuses(output: &Output) -> Vec<String> {
+    let value: Value = serde_json::from_slice(&output.stdout).expect("JSON report");
+    value["inputs"]
+        .as_array()
+        .expect("inputs")
+        .iter()
+        .map(|status| status.as_str().expect("status").to_owned())
+        .collect()
+}
+
+/// A copy of a corpus capsule with one bit flipped inside its first record.
+fn damaged_copy(scratch: &Scratch, source: &Path, name: &str) -> PathBuf {
+    let mut bytes = fs::read(source).expect("capsule");
+    // The 1,668-byte header, the 8-byte record header, then ciphertext.
+    bytes[1_668 + 8 + 100] ^= 1;
+    let path = scratch.0.join(name);
+    fs::write(&path, bytes).expect("damaged capsule");
+    path
+}
+
+#[test]
+fn capsules_that_no_key_opens_or_that_repeat_are_excluded_and_reported_by_position() {
+    let scratch = Scratch::new("exclusion");
+    let set = sealed(&scratch);
+    let [first, second, third] = &set.capsules;
+    let run = |capsules: &[&PathBuf], name: &str| {
+        let output = scratch.0.join(name);
+        (
+            restore(
+                capsules,
+                &set.pin,
+                &output,
+                Some(&set.key_ref),
+                Some(&set.seed),
+            ),
+            output,
+        )
+    };
+
+    // A flipped byte in the record area: it does not open, the other two suffice.
+    let damaged = damaged_copy(&scratch, third, "damaged.qvcs");
+    let (result, output) = run(&[first, second, &damaged], "damaged-out");
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(statuses(&result), ["opened", "opened", "locked-or-corrupt"]);
+    assert_eq!(fs::read(&output).expect("output"), EXPECTED);
+
+    // The position is the caller's own.
+    let (result, _) = run(&[&damaged, first, second], "damaged-first-out");
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(statuses(&result), ["locked-or-corrupt", "opened", "opened"]);
+
+    // A capsule whose key check fails is a capsule no supplied key opens.
+    let tampered = corpus().join("qvcs-open/key-check-tamper.qvcs");
+    let (result, _) = run(&[first, second, &tampered], "tampered-out");
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(statuses(&result), ["opened", "opened", "locked-or-corrupt"]);
+
+    // Truncated framing is its own public class.
+    let mut bytes = fs::read(third).expect("capsule");
+    bytes.pop();
+    let truncated = scratch.0.join("truncated.qvcs");
+    fs::write(&truncated, bytes).expect("truncated");
+    let (result, _) = run(&[first, second, &truncated], "truncated-out");
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(statuses(&result), ["opened", "opened", "format-invalid"]);
+
+    // A byte-identical copy of an earlier input contributes nothing new.
+    let copy = scratch.0.join("copy.qvcs");
+    fs::copy(first, &copy).expect("copy");
+    let (result, _) = run(&[first, second, third, &copy], "copy-out");
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        statuses(&result),
+        ["opened", "opened", "opened", "duplicate"]
+    );
+}
+
+#[test]
+fn opened_capsules_are_never_dropped_and_the_threshold_is_not_lowered() {
+    let scratch = Scratch::new("never-dropped");
+    let set = sealed(&scratch);
+    let [first, second, _] = &set.capsules;
+    let output = scratch.0.join("restored");
+    let run = |capsules: &[&PathBuf], pin: &Path| {
+        restore(capsules, pin, &output, Some(&set.key_ref), Some(&set.seed))
+    };
+
+    // One intact capsule plus two that do not open is below the threshold.
+    let damaged = damaged_copy(&scratch, &set.capsules[2], "damaged.qvcs");
+    let tampered = corpus().join("qvcs-open/key-check-tamper.qvcs");
+    let result = run(&[first, &damaged, &tampered], &set.pin);
+    assert!(error_text(&result).contains("locked-or-incomplete"));
+    assert_eq!(
+        statuses(&result),
+        ["opened", "locked-or-corrupt", "locked-or-corrupt"]
+    );
+
+    // No capsule opens at all.
+    let result = run(&[&damaged, &tampered], &set.pin);
+    assert!(error_text(&result).contains("locked-or-incomplete"));
+    assert_eq!(
+        statuses(&result),
+        ["locked-or-corrupt", "locked-or-corrupt"]
+    );
+
+    // A capsule of another cohort opens with the key, so it is never discarded: the attempt fails whole.
+    let foreign = corpus().join("qvcs-open/positive.qvcs");
+    let result = run(&[first, second, &foreign], &set.pin);
+    let text = error_text(&result);
+    assert!(
+        text.contains("unanchored") || text.contains("locked-or-incomplete"),
+        "{text}"
+    );
+    assert_eq!(statuses(&result), ["opened", "opened", "opened"]);
+
+    // A pin for another cohort is still unanchored after every input opened.
+    let result = run(
+        &[first, second],
+        &corpus().join("recovery-intent/replacement-pin.json"),
+    );
+    assert!(error_text(&result).contains("unanchored"));
+    assert_eq!(statuses(&result), ["opened", "opened"]);
+    assert!(!output.exists());
+}
+
 fn hex_of(bytes: &[u8]) -> String {
     qvault_core::bytes::to_hex(bytes)
 }

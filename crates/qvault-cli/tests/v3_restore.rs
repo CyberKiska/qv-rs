@@ -143,6 +143,16 @@ fn report(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).expect("JSON report")
 }
 
+/// The per-position input statuses of a report, success or refusal.
+fn statuses(output: &Output) -> Vec<String> {
+    report(output)["inputs"]
+        .as_array()
+        .expect("inputs")
+        .iter()
+        .map(|status| status.as_str().expect("status").to_owned())
+        .collect()
+}
+
 fn refused(output: &Output, fragment: &str) {
     assert!(!output.status.success(), "unexpected success: {output:?}");
     let value = report(output);
@@ -151,8 +161,9 @@ fn refused(output: &Output, fragment: &str) {
     assert!(text.contains(fragment), "{text:?} lacks {fragment:?}");
 }
 
-/// Damage to a capsule changes the cohort it presents, so the Rust core reports
-/// either public class; neither publishes anything.
+/// A damaged capsule is excluded, so what remains is below the threshold or
+/// presents another cohort; the Rust core reports either public class, and
+/// neither publishes anything.
 fn refused_as_damaged(output: &Output) {
     assert!(!output.status.success(), "unexpected success: {output:?}");
     let text = report(output)["error"]
@@ -251,6 +262,108 @@ fn below_threshold_damaged_or_foreign_inputs_are_refused_without_output() {
     let bytes = fs::read(&set.capsules[2]).expect("capsule");
     fs::write(&truncated, &bytes[..bytes.len() - 1]).expect("truncated");
     refused_as_damaged(&restore(&[&set.capsules[0], &truncated], &set.pin, &output));
+    assert!(!output.exists());
+    assert!(scratch.leftovers().is_empty());
+}
+
+#[test]
+fn inputs_that_are_not_authenticated_material_are_excluded_and_reported_by_position() {
+    let scratch = Scratch::new("exclusion");
+    let set = distribution(&scratch);
+    let out_dir = scratch.private_dir("out");
+    let intact = fs::read(&set.capsules[2]).expect("capsule");
+    let [first, second, third] = &set.capsules;
+
+    // A truncated capsule has invalid framing: excluded, and the others suffice.
+    let truncated = scratch.path("truncated.qvct");
+    fs::write(&truncated, &intact[..intact.len() - 1]).expect("truncated");
+    let output = out_dir.join("truncated");
+    let result = restore(&[first, second, &truncated], &set.pin, &output);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(statuses(&result), ["opened", "opened", "format-invalid"]);
+    assert_eq!(fs::read(&output).expect("output"), EXPECTED);
+
+    // The position is the caller's own, wherever the excluded input stands.
+    let output = out_dir.join("first");
+    let result = restore(&[&truncated, first, second], &set.pin, &output);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(statuses(&result), ["format-invalid", "opened", "opened"]);
+
+    // A damaged body is excluded too, as one of the contract's public classes.
+    let mut flipped = intact.clone();
+    let middle = flipped.len() / 2;
+    flipped[middle] ^= 1;
+    let damaged = scratch.path("damaged.qvct");
+    fs::write(&damaged, flipped).expect("damaged");
+    let output = out_dir.join("damaged");
+    let result = restore(&[first, second, &damaged], &set.pin, &output);
+    assert!(result.status.success(), "{result:?}");
+    let found = statuses(&result);
+    assert_eq!(found[..2], ["opened", "opened"]);
+    assert!(
+        ["locked-or-corrupt", "format-invalid"].contains(&found[2].as_str()),
+        "{found:?}"
+    );
+    assert_eq!(fs::read(&output).expect("output"), EXPECTED);
+
+    // A byte-identical copy of an earlier input contributes nothing new.
+    let copy = scratch.path("copy.qvct");
+    fs::copy(first, &copy).expect("copy");
+    let output = out_dir.join("copy");
+    let result = restore(&[first, second, third, &copy], &set.pin, &output);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        statuses(&result),
+        ["opened", "opened", "opened", "duplicate"]
+    );
+    assert_eq!(fs::read(&output).expect("output"), EXPECTED);
+    assert!(scratch.leftovers().is_empty());
+}
+
+#[test]
+fn inputs_that_open_are_never_dropped_and_the_threshold_is_not_lowered() {
+    let scratch = Scratch::new("never-dropped");
+    let set = distribution(&scratch);
+    let out_dir = scratch.private_dir("out");
+    let output = out_dir.join("restored");
+    let intact = fs::read(&set.capsules[2]).expect("capsule");
+
+    // One intact capsule plus two damaged ones is below the threshold.
+    let truncated = scratch.path("truncated.qvct");
+    fs::write(&truncated, &intact[..intact.len() - 1]).expect("truncated");
+    let mut flipped = intact.clone();
+    let middle = flipped.len() / 2;
+    flipped[middle] ^= 1;
+    let damaged = scratch.path("damaged.qvct");
+    fs::write(&damaged, flipped).expect("damaged");
+    let result = restore(&[&set.capsules[0], &truncated, &damaged], &set.pin, &output);
+    refused(&result, "locked-or-incomplete");
+    assert_eq!(statuses(&result)[..2], ["opened", "format-invalid"]);
+
+    // Nothing opens: refused, with every position named.
+    let shorter = scratch.path("shorter.qvct");
+    fs::write(&shorter, &intact[..intact.len() - 2]).expect("shorter");
+    let result = restore(&[&truncated, &shorter], &set.pin, &output);
+    refused(&result, "locked-or-incomplete");
+    assert_eq!(statuses(&result), ["format-invalid", "format-invalid"]);
+
+    // A capsule of another cohort opens, so it is never discarded; the attempt fails as a whole.
+    let foreign_inner =
+        fs::read(corpus().join("recovery-intent/replacement-capsule-0.qvic")).expect("capsule");
+    let foreign = scratch.path("foreign.qvct");
+    fs::write(&foreign, qvct(&foreign_inner)).expect("foreign");
+    let result = restore(
+        &[&set.capsules[0], &set.capsules[1], &foreign],
+        &set.pin,
+        &output,
+    );
+    refused_as_damaged(&result);
+    assert_eq!(statuses(&result), ["opened", "opened", "opened"]);
+
+    // A pin for another cohort is still unanchored after every input opened.
+    let result = restore(&set.capsules[..2], &set.other_pin, &output);
+    refused(&result, "unanchored");
+    assert_eq!(statuses(&result), ["opened", "opened"]);
     assert!(!output.exists());
     assert!(scratch.leftovers().is_empty());
 }
@@ -653,6 +766,57 @@ fn sealed_capsules_restore_with_the_protected_key_backup_and_a_secret_on_fd_3() 
                 && !printed.contains(&qvault_core::bytes::to_hex(&backup_vector("fixture")))
         );
     }
+    assert!(scratch.leftovers().is_empty());
+}
+
+#[test]
+fn sealed_capsules_that_no_key_opens_are_excluded_through_the_production_key_input() {
+    let scratch = Scratch::new("protected-exclusion");
+    let set = sealed(&scratch);
+    let out_dir = scratch.private_dir("out");
+    let [first, second, third] = &set.capsules;
+    let mut flipped = fs::read(third).expect("capsule");
+    // The 1,668-byte header, the 8-byte record header, then ciphertext.
+    flipped[1_668 + 8 + 100] ^= 1;
+    let damaged = scratch.path("damaged.qvcs");
+    fs::write(&damaged, flipped).expect("damaged");
+    let tampered = corpus().join("qvcs-open/key-check-tamper.qvcs");
+    let run = |capsules: &[&PathBuf], name: &str| {
+        let output = out_dir.join(name);
+        let result = restore_protected(
+            &set,
+            capsules,
+            &set.backup,
+            &set.key_ref,
+            &output,
+            Some(&secret_line()),
+            &[],
+        );
+        (result, output)
+    };
+
+    let (result, output) = run(&[first, &damaged, second], "damaged");
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(statuses(&result), ["opened", "locked-or-corrupt", "opened"]);
+    assert_eq!(fs::read(&output).expect("output"), EXPECTED);
+
+    let copy = scratch.path("copy.qvcs");
+    fs::copy(second, &copy).expect("copy");
+    let (result, _) = run(&[first, second, &copy, &tampered], "copy");
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        statuses(&result),
+        ["opened", "opened", "duplicate", "locked-or-corrupt"]
+    );
+
+    // One intact capsule and two that do not open: below the threshold, nothing published.
+    let (result, output) = run(&[first, &damaged, &tampered], "below");
+    refused(&result, "locked-or-incomplete");
+    assert_eq!(
+        statuses(&result),
+        ["opened", "locked-or-corrupt", "locked-or-corrupt"]
+    );
+    assert!(!output.exists());
     assert!(scratch.leftovers().is_empty());
 }
 

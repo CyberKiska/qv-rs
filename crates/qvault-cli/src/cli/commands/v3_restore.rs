@@ -28,13 +28,15 @@ mod unix {
     use anyhow::{bail, Context, Result};
     use qvault_core::bytes::to_hex;
     use qvault_core::error::{coded, QvCode};
+    use qvault_core::hash::sha3_512;
     use qvault_core::v3::archive_objects::TypedReference;
     use qvault_core::v3::format::{decode_canonical_json, JsonDecoderLimits};
     use qvault_core::v3::m2::{
+        open_qvcs_source, read_qvcs_structure_source, read_qvct_source,
         recover_qvcs_sources_to_transactional_publication,
-        recover_qvct_sources_to_transactional_publication, ByteSourceError,
+        recover_qvct_sources_to_transactional_publication, verify_qvct_source, ByteSourceError,
         ExploratoryImmutableByteSource, ExploratoryQvrpStagedPublication,
-        ExploratoryTransactionalStore, M2Error, M2ErrorCode, QvcsCandidate,
+        ExploratoryTransactionalStore, M2Error, M2ErrorCode, QvcsCandidate, QvcsOpenCounters,
         QvrpEntryPublicationContext, QvrpPublicationAuthorization, RecoveryIntent,
         RecoveryPublicationCounters, SpoolOperationError, SpoolOperationResult, SpoolPurpose,
         Stage11Limits,
@@ -46,7 +48,10 @@ mod unix {
     use serde_json::Value;
     use zeroize::Zeroizing;
 
-    use super::super::super::{CliContext, V3RestoreArgs};
+    use super::super::super::errors::qv_code_string;
+    use super::super::super::{
+        command_name_from_args, exit_code, reported_exit, CliContext, V3RestoreArgs,
+    };
 
     const MINIMUM_CAPSULES: usize = 2;
     const MAXIMUM_CAPSULES: usize = 16;
@@ -84,6 +89,48 @@ mod unix {
             match self {
                 Self::Sealed => "sealed",
                 Self::Transparent => "transparent",
+            }
+        }
+    }
+
+    /// What one supplied input contributed, by the caller's own position. Nothing
+    /// here is secret: a wrong key and damage are deliberately not distinguished.
+    #[derive(Clone, Copy, Eq, PartialEq)]
+    enum InputStatus {
+        NotEvaluated,
+        Opened,
+        LockedOrCorrupt,
+        Duplicate,
+        FormatInvalid,
+        ResourceLimit,
+        UnsupportedGeneration,
+        UnsupportedSuite,
+    }
+
+    impl InputStatus {
+        fn as_str(self) -> &'static str {
+            match self {
+                Self::NotEvaluated => "not-evaluated",
+                Self::Opened => "opened",
+                Self::LockedOrCorrupt => "locked-or-corrupt",
+                Self::Duplicate => "duplicate",
+                Self::FormatInvalid => "format-invalid",
+                Self::ResourceLimit => "resource-limit",
+                Self::UnsupportedGeneration => "unsupported-generation",
+                Self::UnsupportedSuite => "unsupported-suite",
+            }
+        }
+
+        /// The public class of an input's own failure. Any other failure is not a
+        /// fact about this input, and is not turned into one.
+        fn of_failure(error: M2Error, authentication: &[M2ErrorCode]) -> Option<Self> {
+            match error.code() {
+                M2ErrorCode::FormatInvalid => Some(Self::FormatInvalid),
+                M2ErrorCode::ResourceLimit => Some(Self::ResourceLimit),
+                M2ErrorCode::UnsupportedGeneration => Some(Self::UnsupportedGeneration),
+                M2ErrorCode::UnsupportedSuite => Some(Self::UnsupportedSuite),
+                code if authentication.contains(&code) => Some(Self::LockedOrCorrupt),
+                _ => None,
             }
         }
     }
@@ -502,6 +549,157 @@ mod unix {
         }
     }
 
+    /// A sealed carrier that no supplied key opens fails closed to this one class.
+    const SEALED_NOT_OPENED: [M2ErrorCode; 1] = [M2ErrorCode::LockedOrCorrupt];
+    /// A transparent carrier has no key: its inner capsule simply fails to authenticate.
+    const TRANSPARENT_NOT_AUTHENTICATED: [M2ErrorCode; 3] = [
+        M2ErrorCode::LockedOrCorrupt,
+        M2ErrorCode::FixityFailed,
+        M2ErrorCode::ContextMismatch,
+    ];
+
+    fn whole_file_digest(source: &mut FileSource) -> Result<[u8; 64]> {
+        let unreadable = || refuse("capsule: input is unreadable");
+        let mut bytes = vec![0_u8; usize::try_from(source.length).map_err(|_| unreadable())?];
+        let mut offset = 0_usize;
+        while offset < bytes.len() {
+            let end = bytes.len().min(offset + CHUNK);
+            let count = source
+                .read_at(offset as u64, &mut bytes[offset..end])
+                .map_err(|_| unreadable())?;
+            if count != end - offset {
+                return Err(unreadable());
+            }
+            offset = end;
+        }
+        Ok(sha3_512(&bytes))
+    }
+
+    /// One input opened alone: its counting identity, or the status that excludes it.
+    enum Probe {
+        Identity([u8; 64]),
+        Excluded(InputStatus),
+    }
+
+    fn probe_sealed(
+        source: &mut FileSource,
+        candidates: &[QvcsCandidate<'_>],
+        spool_directory: &Path,
+        position: usize,
+    ) -> Result<Probe> {
+        let path = spool_directory.join(format!("probe-{position}.spool"));
+        let create_store = || -> SpoolOperationResult<FileStore> {
+            let file = private_file(&path).map_err(|_| SpoolOperationError)?;
+            Ok(FileStore {
+                file: Some(file),
+                length: 0,
+                path: path.clone(),
+            })
+        };
+        let mut counters = QvcsOpenCounters::default();
+        match open_qvcs_source(
+            source,
+            candidates,
+            AUTHENTICATED_QVFR_MAXIMUM_BYTES,
+            |_| true,
+            create_store,
+            random_into,
+            &mut counters,
+            || false,
+        ) {
+            Ok(mut capsule) => {
+                let identity = capsule.counting_identity();
+                // The probe's spool must be gone before the recovery runs.
+                capsule.rollback().map_err(recovery_failure)?;
+                Ok(Probe::Identity(identity))
+            }
+            Err(error) => InputStatus::of_failure(error, &SEALED_NOT_OPENED)
+                .map(Probe::Excluded)
+                .ok_or_else(|| recovery_failure(error)),
+        }
+    }
+
+    fn probe_transparent(source: &mut FileSource) -> Result<Probe> {
+        match verify_qvct_source(source, AUTHENTICATED_QVFR_MAXIMUM_BYTES, || false) {
+            Ok(verified) => Ok(Probe::Identity(verified.counting_identity())),
+            Err(error) => InputStatus::of_failure(error, &TRANSPARENT_NOT_AUTHENTICATED)
+                .map(Probe::Excluded)
+                .ok_or_else(|| recovery_failure(error)),
+        }
+    }
+
+    /// Every input alone, in the caller's order: its framing, then whether it is a
+    /// byte-identical copy of an earlier input, then whether it opens and is not a
+    /// second carrier of an inner capsule already opened. This lowers no threshold
+    /// and searches no subset: what opens is all that the recovery is given.
+    /// Each surviving input is therefore opened twice, once here and once in the
+    /// recovery; that is acceptable at 16 inputs or fewer.
+    fn classify_inputs(
+        kind: CapsuleKind,
+        sources: &mut [FileSource],
+        candidates: &[QvcsCandidate<'_>],
+        spool_directory: &Path,
+        statuses: &mut [InputStatus],
+    ) -> Result<()> {
+        let mut copies: Vec<[u8; 64]> = Vec::new();
+        let mut identities: Vec<[u8; 64]> = Vec::new();
+        for (position, source) in sources.iter_mut().enumerate() {
+            let framing = match kind {
+                CapsuleKind::Sealed => read_qvcs_structure_source(source, || false).map(|_| ()),
+                CapsuleKind::Transparent => read_qvct_source(source, || false).map(|_| ()),
+            };
+            if let Err(error) = framing {
+                statuses[position] =
+                    InputStatus::of_failure(error, &[]).ok_or_else(|| recovery_failure(error))?;
+                continue;
+            }
+            let digest = whole_file_digest(source)?;
+            if copies.contains(&digest) {
+                statuses[position] = InputStatus::Duplicate;
+                continue;
+            }
+            copies.push(digest);
+            let probe = match kind {
+                CapsuleKind::Sealed => probe_sealed(source, candidates, spool_directory, position)?,
+                CapsuleKind::Transparent => probe_transparent(source)?,
+            };
+            statuses[position] = match probe {
+                Probe::Excluded(status) => status,
+                Probe::Identity(identity) if identities.contains(&identity) => {
+                    InputStatus::Duplicate
+                }
+                Probe::Identity(identity) => {
+                    identities.push(identity);
+                    InputStatus::Opened
+                }
+            };
+        }
+        Ok(())
+    }
+
+    /// A refusal that also names what every input contributed. In JSON mode the
+    /// whole report is printed here, with the envelope of any other refusal.
+    fn refusal(error: anyhow::Error, statuses: &[InputStatus], ctx: CliContext) -> anyhow::Error {
+        let names: Vec<&str> = statuses.iter().map(|status| status.as_str()).collect();
+        if ctx.json {
+            let report = json!({
+                "command": command_name_from_args(),
+                "ok": false,
+                "cliSchemaVersion": 1,
+                "qvCode": qv_code_string(&error),
+                "error": format!("{error:#}"),
+                "inputs": names,
+            });
+            if let Ok(text) = serde_json::to_string_pretty(&report) {
+                println!("{text}");
+                return reported_exit(exit_code(&error));
+            }
+        } else if !ctx.quiet {
+            eprintln!("Inputs: {}", names.join(", "));
+        }
+        error
+    }
+
     fn public_key_reference(bytes: &[u8]) -> Result<TypedReference> {
         let invalid = || refuse("key reference: not a canonical public-key reference");
         let decoded = decode_canonical_json(
@@ -785,6 +983,44 @@ mod unix {
         }
         let spool_directory = staging.path.join("spools");
         DirBuilder::new().mode(0o700).create(&spool_directory)?;
+
+        let candidates: Vec<QvcsCandidate<'_>> = match &candidate_material {
+            None => Vec::new(),
+            Some((reference, wrapper)) => {
+                let digest: [u8; 64] = qvault_core::bytes::from_hex(&reference.digest_value)
+                    .ok()
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .ok_or_else(|| refuse("key reference: not a canonical public-key reference"))?;
+                vec![QvcsCandidate {
+                    claimed_public_key_digest: digest,
+                    kem_suite_id: KEM_SUITE_ID,
+                    key_object_generation: KEY_OBJECT_GENERATION,
+                    private_key_der: wrapper,
+                    private_key_encoding_id: KEY_ENCODING_ID,
+                }]
+            }
+        };
+        let mut statuses = vec![InputStatus::NotEvaluated; count];
+        if let Err(error) = classify_inputs(
+            kind,
+            &mut sources,
+            &candidates,
+            &spool_directory,
+            &mut statuses,
+        ) {
+            return Err(refusal(error, &statuses, ctx));
+        }
+        if !statuses.contains(&InputStatus::Opened) {
+            return Err(refusal(
+                coded(
+                    QvCode::RestoreFailed,
+                    "v3 restore refused: locked-or-incomplete",
+                )
+                .into(),
+                &statuses,
+                ctx,
+            ));
+        }
         let mut publication = SingleFilePublication {
             output: output.clone(),
             parent: parent.clone(),
@@ -795,9 +1031,12 @@ mod unix {
             cleanup_incomplete: false,
             entry_bytes: 0,
         };
+        // Only what opened is given to the recovery, in the caller's order.
         let mut source_refs: Vec<&mut dyn ExploratoryImmutableByteSource> = sources
             .iter_mut()
-            .map(|source| source as &mut dyn ExploratoryImmutableByteSource)
+            .zip(&statuses)
+            .filter(|(_, status)| **status == InputStatus::Opened)
+            .map(|(source, _)| source as &mut dyn ExploratoryImmutableByteSource)
             .collect();
         let limits = Stage11Limits {
             maximum_rs_work_units: RS_WORK_UNITS,
@@ -818,8 +1057,8 @@ mod unix {
                 && authorization.aggregate_entry_bytes <= MAXIMUM_ENTRY_BYTES
         };
         let mut counters = RecoveryPublicationCounters::default();
-        let result = match &candidate_material {
-            None => recover_qvct_sources_to_transactional_publication(
+        let result = match candidates.is_empty() {
+            true => recover_qvct_sources_to_transactional_publication(
                 &mut source_refs,
                 AUTHENTICATED_QVFR_MAXIMUM_BYTES,
                 &intent,
@@ -833,42 +1072,33 @@ mod unix {
                 &mut counters,
                 || false,
             ),
-            Some((reference, wrapper)) => {
-                let digest: [u8; 64] = qvault_core::bytes::from_hex(&reference.digest_value)
-                    .ok()
-                    .and_then(|bytes| bytes.try_into().ok())
-                    .ok_or_else(|| refuse("key reference: not a canonical public-key reference"))?;
-                let candidate = QvcsCandidate {
-                    claimed_public_key_digest: digest,
-                    kem_suite_id: KEM_SUITE_ID,
-                    key_object_generation: KEY_OBJECT_GENERATION,
-                    private_key_der: wrapper,
-                    private_key_encoding_id: KEY_ENCODING_ID,
-                };
-                recover_qvcs_sources_to_transactional_publication(
-                    &mut source_refs,
-                    &[candidate],
-                    AUTHENTICATED_QVFR_MAXIMUM_BYTES,
-                    &intent,
-                    limits,
-                    |_| true,
-                    || true,
-                    |_| true,
-                    create_store,
-                    random_bytes,
-                    &mut publication,
-                    authorize_publication,
-                    &mut counters,
-                    || false,
-                )
-            }
+            false => recover_qvcs_sources_to_transactional_publication(
+                &mut source_refs,
+                &candidates,
+                AUTHENTICATED_QVFR_MAXIMUM_BYTES,
+                &intent,
+                limits,
+                |_| true,
+                || true,
+                |_| true,
+                create_store,
+                random_bytes,
+                &mut publication,
+                authorize_publication,
+                &mut counters,
+                || false,
+            ),
         };
-        let result = result.map_err(recovery_failure)?;
+        let result = result.map_err(|error| refusal(recovery_failure(error), &statuses, ctx))?;
         let _ = fs::remove_dir(&spool_directory);
         let cleanup_complete =
             !publication.cleanup_incomplete && !staging.path.join("output.stage").exists();
         if !result.publication.committed || !publication.committed {
-            bail!("v3 restore refused: locked-or-incomplete");
+            return Err(refusal(
+                anyhow::anyhow!("v3 restore refused: locked-or-incomplete"),
+                &statuses,
+                ctx,
+            ));
         }
         let report = json!({
             "command": "v3 restore",
@@ -879,6 +1109,7 @@ mod unix {
             "productionEligible": false,
             "capsuleKind": kind.as_str(),
             "capsulesSupplied": count,
+            "inputs": statuses.iter().map(|status| status.as_str()).collect::<Vec<_>>(),
             "keyInput": key_label,
             "outputBytes": publication.entry_bytes,
             "cleanup": if cleanup_complete { "complete" } else { "incomplete" },

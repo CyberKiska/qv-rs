@@ -284,7 +284,20 @@ Exploratory, disabled V3 lane: it enables no conforming bytes and no production 
 - `--output` must not exist and is never replaced. It is committed by a no-replace hard link from a private stage, and its directory must already exist, be owned by the current user and private to it (mode 0700). Authenticated entry names never select the destination. Inputs are re-checked immediately before the commit.
 - Every path must be absolute-resolvable with no symbolic-link component and no `..` segment (on macOS use `/private/tmp`, not `/tmp`). Control inputs are at most 4,096 bytes; capsules at most 17 MiB.
 - Transparent capsules need no key and refuse key inputs. Sealed capsules need `--key-backup <file>` (the protected key backup: a standard RFC 5958 `EncryptedPrivateKeyInfo`, PBES2 with PBKDF2-HMAC-SHA256 and AES-256-CBC, exactly 198 bytes and nothing else), `--key-ref <file>` (its canonical public-key reference) and the backup secret on **file descriptor 3**: exactly 64 lowercase hexadecimal characters and one newline, from an anonymous pipe opened by the caller, never an argument, an environment variable or a path. The container profile is checked before any decryption; OpenSSL (the vendored 3.6.3) decrypts it, and only the 64-byte seed is taken, after an exact check of the re-exported key, into the existing seed-expansion, pairwise and reference checks. A wrong secret, damage, another key and another ML-KEM parameter set are one coarse `locked-or-incomplete`. The command refuses to run with `OPENSSL_CONF` or `OPENSSL_CONF_INCLUDE` set. A `deterministic-test-vectors` build also offers `--unprotected-test-seed-stdin` (an unprotected 86-byte seed-only key on stdin, with `--key-ref`) for tests; production builds do not contain it.
-- Unix only. Recovery runs without cancellation signals, ACLs are not inspected, and durability is not claimed. Unlike the JavaScript reader, a damaged capsule is not excluded: it changes the cohort the capsules present and the attempt is refused.
+- An input that is not authenticated material contributes nothing and does not abort the attempt when the inputs that open suffice. Every input is first opened alone, in the caller's order, and the report names each position in `inputs`; a refusal prints the same array. Inputs that open are never searched or dropped: the recovery still refuses any inconsistency among them, and no threshold is lowered. Each surviving input is opened twice (once alone, once in the recovery), which is acceptable at 16 inputs or fewer.
+
+  | Status | Meaning |
+  | --- | --- |
+  | `opened` | the input opened (a sealed capsule with the supplied key, a transparent capsule by authentication) and was given to the recovery |
+  | `locked-or-corrupt` | it did not open; a wrong key and damage are deliberately not distinguished |
+  | `duplicate` | a byte-identical copy of an earlier input, or a second carrier of an inner capsule that an earlier input already opened; it is counted once |
+  | `format-invalid` | the outer framing is invalid (truncated, extended, wrong field) |
+  | `resource-limit` | a declared length is above the wire maximum or the 17 MiB local bound |
+  | `unsupported-generation`, `unsupported-suite` | a sealed capsule of another format generation or suite |
+  | `not-evaluated` | the attempt stopped before this input was evaluated |
+
+  An input that is not a V3 capsule at all (other magic bytes), is unreadable, is a symbolic link, or is the same file as another input still refuses the command; so does a mix of sealed and transparent capsules. If no input opens, the command is refused as `locked-or-incomplete`.
+- Unix only. Recovery runs without cancellation signals, ACLs are not inspected, and durability is not claimed.
 
 ### `selftest`
 
