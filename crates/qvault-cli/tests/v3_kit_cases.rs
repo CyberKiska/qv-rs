@@ -1,0 +1,309 @@
+#![cfg(unix)]
+//! `qvault-cli v3 restore|verify` over the shared kit cases that the JavaScript reader
+//! created (`tests/data/v3-kit-cases`, see its README) and that its own test runs too.
+//! Every expectation comes from the contract, never from running either reader.
+use std::fs::{self, DirBuilder};
+use std::io::Write;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+
+const SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn cli() -> &'static str {
+    env!("CARGO_BIN_EXE_qvault-cli")
+}
+
+fn cases() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/v3-kit-cases")
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let base = fs::canonicalize(std::env::temp_dir()).expect("temporary directory");
+        let path = base.join(format!("qv-v3-cases-{name}-{}-{nonce}", std::process::id()));
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .expect("scratch");
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One kit of the shared cases.
+struct Kit {
+    capsules: [PathBuf; 3],
+    keys: Vec<(PathBuf, PathBuf)>,
+    pin: PathBuf,
+}
+
+fn owner() -> Kit {
+    let root = cases().join("owner");
+    Kit {
+        capsules: [1, 2, 3].map(|i| root.join(format!("capsule-{i}.qvcs"))),
+        keys: vec![(root.join("key.p8"), root.join("key.p8.public-ref.json"))],
+        pin: root.join("pin.json"),
+    }
+}
+
+fn custodian() -> Kit {
+    let root = cases().join("custodian");
+    Kit {
+        capsules: [1, 2, 3].map(|i| root.join(format!("capsule-{i}.qvcs"))),
+        keys: [1, 2, 3]
+            .map(|i| {
+                (
+                    root.join(format!("key-{i}.p8")),
+                    root.join(format!("key-{i}.p8.public-ref.json")),
+                )
+            })
+            .to_vec(),
+        pin: root.join("pin.json"),
+    }
+}
+
+fn transparent() -> Kit {
+    let root = cases().join("transparent");
+    Kit {
+        capsules: [1, 2, 3].map(|i| root.join(format!("capsule-{i}.qvct"))),
+        keys: Vec::new(),
+        pin: root.join("pin.json"),
+    }
+}
+
+fn entry() -> Vec<u8> {
+    let bytes = fs::read(cases().join("entry.bin")).expect("entry");
+    assert_eq!(bytes, vec![0x5a; 4096]);
+    bytes
+}
+
+/// `restore` (with an output) or `verify`, with one secret line per key on fd 3.
+fn run(
+    command: &str,
+    capsules: &[&Path],
+    keys: &[&(PathBuf, PathBuf)],
+    pin: &Path,
+    output: Option<&Path>,
+) -> Output {
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", r#"exec "$@" 3<&0 </dev/null"#, "sh", cli()]);
+    let mut direct = Command::new(cli());
+    let process = if keys.is_empty() {
+        &mut direct
+    } else {
+        &mut shell
+    };
+    process.args(["--json", "v3", command, "--capsule"]);
+    process.args(capsules);
+    process.arg("--intent").arg(pin);
+    if let Some(output) = output {
+        process.arg("--output").arg(output);
+    }
+    for (backup, _) in keys {
+        process.arg("--key-backup").arg(backup);
+    }
+    for (_, reference) in keys {
+        process.arg("--key-ref").arg(reference);
+    }
+    process
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = process.spawn().expect("spawn qvault-cli");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let _ = stdin.write_all(format!("{SECRET}\n").repeat(keys.len()).as_bytes());
+    drop(stdin);
+    child.wait_with_output().expect("wait")
+}
+
+fn report(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout).expect("JSON report")
+}
+
+fn statuses(output: &Output) -> Vec<String> {
+    report(output)["inputs"]
+        .as_array()
+        .expect("inputs")
+        .iter()
+        .map(|status| status.as_str().expect("status").to_owned())
+        .collect()
+}
+
+fn restored(
+    scratch: &Scratch,
+    name: &str,
+    capsules: &[&Path],
+    keys: &[&(PathBuf, PathBuf)],
+    pin: &Path,
+) -> Output {
+    let result = run("restore", capsules, keys, pin, Some(&scratch.0.join(name)));
+    assert!(result.status.success(), "{name}: {result:?}");
+    assert_eq!(
+        fs::read(scratch.0.join(name)).expect("output"),
+        entry(),
+        "{name}"
+    );
+    result
+}
+
+fn paths<'a>(kit: &'a Kit, picks: &[usize]) -> Vec<&'a Path> {
+    picks.iter().map(|i| kit.capsules[*i].as_path()).collect()
+}
+
+#[test]
+fn any_two_capsules_of_the_owner_kit_restore_the_entry() {
+    let scratch = Scratch::new("owner");
+    let kit = owner();
+    let key = [&kit.keys[0]];
+    for (name, picks) in [
+        ("12", vec![0, 1]),
+        ("13", vec![0, 2]),
+        ("23", vec![1, 2]),
+        ("21", vec![1, 0]),
+        ("123", vec![0, 1, 2]),
+    ] {
+        let result = restored(&scratch, name, &paths(&kit, &picks), &key, &kit.pin);
+        assert_eq!(statuses(&result), vec!["opened"; picks.len()], "{name}");
+        let drill = run("verify", &paths(&kit, &picks), &key, &kit.pin, None);
+        assert!(drill.status.success(), "{name}: {drill:?}");
+        assert_eq!(report(&drill)["recoverable"], true);
+    }
+}
+
+#[test]
+fn a_flipped_capsule_is_excluded_and_a_copy_counts_once() {
+    let scratch = Scratch::new("owner-damage");
+    let kit = owner();
+    let key = [&kit.keys[0]];
+    let flipped = cases().join("owner/capsule-3-flipped.qvcs");
+    let result = restored(
+        &scratch,
+        "flipped",
+        &[&kit.capsules[0], &kit.capsules[1], &flipped],
+        &key,
+        &kit.pin,
+    );
+    assert_eq!(statuses(&result), ["opened", "opened", "locked-or-corrupt"]);
+
+    // A byte-identical copy of capsule 1 is `duplicate`, wherever it stands.
+    let copy = scratch.0.join("copy-of-1.qvcs");
+    fs::copy(&kit.capsules[0], &copy).expect("copy");
+    let result = restored(
+        &scratch,
+        "copy",
+        &[&kit.capsules[0], &copy, &kit.capsules[1]],
+        &key,
+        &kit.pin,
+    );
+    assert_eq!(statuses(&result), ["opened", "duplicate", "opened"]);
+    // Counted once, capsule 1 and its copy are one capsule: below the threshold.
+    let drill = run("verify", &[&kit.capsules[0], &copy], &key, &kit.pin, None);
+    assert!(!drill.status.success());
+    assert_eq!(report(&drill)["recoverable"], false);
+    assert_eq!(report(&drill)["error"], "locked-or-incomplete");
+    assert_eq!(statuses(&drill), ["opened", "duplicate"]);
+}
+
+#[test]
+fn custodian_capsules_recover_with_their_own_keys_and_one_alone_does_not() {
+    let scratch = Scratch::new("custodian");
+    let kit = custodian();
+    for (name, picks) in [("12", vec![0, 1]), ("13", vec![0, 2]), ("23", vec![1, 2])] {
+        let keys: Vec<&(PathBuf, PathBuf)> = picks.iter().map(|i| &kit.keys[*i]).collect();
+        let result = restored(&scratch, name, &paths(&kit, &picks), &keys, &kit.pin);
+        assert_eq!(statuses(&result), ["opened", "opened"], "{name}");
+    }
+    // The third capsule is not opened by keys 1 and 2, and is excluded.
+    let two = [&kit.keys[0], &kit.keys[1]];
+    let result = restored(
+        &scratch,
+        "all-capsules",
+        &paths(&kit, &[0, 1, 2]),
+        &two,
+        &kit.pin,
+    );
+    assert_eq!(statuses(&result), ["opened", "opened", "locked-or-corrupt"]);
+    // A custodian confirms their own capsule: opened, below the threshold.
+    let drill = run(
+        "verify",
+        &paths(&kit, &[0]),
+        &[&kit.keys[0]],
+        &kit.pin,
+        None,
+    );
+    assert!(!drill.status.success());
+    assert_eq!(report(&drill)["recoverable"], false);
+    assert_eq!(statuses(&drill), ["opened"]);
+    // Their key does not open another custodian's capsule.
+    let drill = run(
+        "verify",
+        &paths(&kit, &[1]),
+        &[&kit.keys[0]],
+        &kit.pin,
+        None,
+    );
+    assert_eq!(statuses(&drill), ["locked-or-corrupt"]);
+}
+
+#[test]
+fn any_two_transparent_capsules_restore_the_entry_without_a_key() {
+    let scratch = Scratch::new("transparent");
+    let kit = transparent();
+    for (name, picks) in [
+        ("12", vec![0, 1]),
+        ("13", vec![0, 2]),
+        ("23", vec![1, 2]),
+        ("123", vec![0, 1, 2]),
+    ] {
+        let result = restored(&scratch, name, &paths(&kit, &picks), &[], &kit.pin);
+        assert_eq!(statuses(&result), vec!["opened"; picks.len()], "{name}");
+    }
+    let drill = run("verify", &paths(&kit, &[0, 2]), &[], &kit.pin, None);
+    assert!(drill.status.success(), "{drill:?}");
+}
+
+#[test]
+fn the_pin_of_another_kit_is_unanchored_for_every_case() {
+    let (owner, custodian, transparent) = (owner(), custodian(), transparent());
+    let owner_key = [&owner.keys[0]];
+    let custodian_keys = [&custodian.keys[0], &custodian.keys[1]];
+    for (name, kit, keys, pin) in [
+        ("owner", &owner, owner_key.to_vec(), &custodian.pin),
+        ("custodian", &custodian, custodian_keys.to_vec(), &owner.pin),
+        ("transparent", &transparent, Vec::new(), &owner.pin),
+    ] {
+        let drill = run("verify", &paths(kit, &[0, 1]), &keys, pin, None);
+        assert!(!drill.status.success(), "{name}: {drill:?}");
+        assert_eq!(report(&drill)["error"], "unanchored", "{name}");
+        assert_eq!(statuses(&drill), ["opened", "opened"], "{name}");
+    }
+    let scratch = Scratch::new("pin");
+    let result = run(
+        "restore",
+        &paths(&owner, &[0, 1]),
+        &owner_key,
+        &custodian.pin,
+        Some(&scratch.0.join("restored")),
+    );
+    assert!(!result.status.success());
+    assert!(report(&result)["error"]
+        .as_str()
+        .expect("error")
+        .contains("unanchored"));
+    assert!(!scratch.0.join("restored").exists());
+}
