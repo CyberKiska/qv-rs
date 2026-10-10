@@ -4,7 +4,7 @@
 //! imported or converted, and nothing is ever replaced.
 use anyhow::Result;
 
-use super::super::{CliContext, V3RestoreArgs};
+use super::super::{CliContext, V3RestoreArgs, V3VerifyArgs};
 
 pub(super) fn run_v3_restore(args: V3RestoreArgs, ctx: CliContext) -> Result<()> {
     #[cfg(unix)]
@@ -18,12 +18,26 @@ pub(super) fn run_v3_restore(args: V3RestoreArgs, ctx: CliContext) -> Result<()>
     }
 }
 
+pub(super) fn run_v3_verify(args: V3VerifyArgs, ctx: CliContext) -> Result<()> {
+    #[cfg(unix)]
+    {
+        unix::verify(args, ctx)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (args, ctx);
+        anyhow::bail!("v3 verify requires a Unix platform with positional file reads")
+    }
+}
+
 #[cfg(unix)]
 mod unix {
+    use std::cell::Cell;
     use std::fs::{self, DirBuilder, File, OpenOptions};
     use std::io::{Read, Write};
     use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
     use std::path::{Component, Path, PathBuf};
+    use std::rc::Rc;
 
     use anyhow::{bail, Context, Result};
     use qvault_core::bytes::to_hex;
@@ -36,10 +50,10 @@ mod unix {
         recover_qvcs_sources_to_transactional_publication,
         recover_qvct_sources_to_transactional_publication, verify_qvct_source, ByteSourceError,
         ExploratoryImmutableByteSource, ExploratoryQvrpStagedPublication,
-        ExploratoryTransactionalStore, M2Error, M2ErrorCode, QvcsCandidate, QvcsOpenCounters,
-        QvrpEntryPublicationContext, QvrpPublicationAuthorization, RecoveryIntent,
-        RecoveryPublicationCounters, SpoolOperationError, SpoolOperationResult, SpoolPurpose,
-        Stage11Limits,
+        ExploratoryTransactionalStore, M2Error, M2ErrorCode, M2Result, QvcsCandidate,
+        QvcsOpenCounters, QvrpEntryPublicationContext, QvrpPublicationAuthorization,
+        RecoveryIntent, RecoveryPublicationCounters, RecoveryPublicationResult,
+        SpoolOperationError, SpoolOperationResult, SpoolPurpose, Stage11Limits,
     };
     use qvault_openssl_provider::{
         open_ml_kem_1024_seed_backup, Pkcs8BackupError, PKCS8_BACKUP_SECRET_BYTES,
@@ -50,11 +64,15 @@ mod unix {
 
     use super::super::super::errors::qv_code_string;
     use super::super::super::{
-        command_name_from_args, exit_code, reported_exit, CliContext, V3RestoreArgs,
+        command_name_from_args, exit_code, reported_exit, CliContext, V3RestoreArgs, V3VerifyArgs,
     };
 
     const MINIMUM_CAPSULES: usize = 2;
+    /// A custodian confirms their own capsule alone, so a drill may take one.
+    const MINIMUM_DRILL_CAPSULES: usize = 1;
     const MAXIMUM_CAPSULES: usize = 16;
+    /// Everything the drill's in-memory spools may hold at once (ciphertext only).
+    const DRILL_MEMORY_BYTES: usize = 512 * 1024 * 1024;
     const MAXIMUM_CAPSULE_BYTES: u64 = 17 * 1024 * 1024;
     const MAXIMUM_ENTRY_BYTES: u64 = 17 * 1024 * 1024;
     const MAXIMUM_CONTROL_BYTES: u64 = 4_096;
@@ -345,13 +363,17 @@ mod unix {
         entry_bytes: u64,
     }
 
+    fn inputs_unchanged(inputs: &[(File, FileIdentity)]) -> bool {
+        inputs.iter().all(|(file, identity)| {
+            file.metadata()
+                .map(|metadata| FileIdentity::of(&metadata) == *identity)
+                .unwrap_or(false)
+        })
+    }
+
     impl SingleFilePublication {
         fn inputs_unchanged(&self) -> bool {
-            self.inputs.iter().all(|(file, identity)| {
-                file.metadata()
-                    .map(|metadata| FileIdentity::of(&metadata) == *identity)
-                    .unwrap_or(false)
-            })
+            inputs_unchanged(&self.inputs)
         }
     }
 
@@ -491,6 +513,188 @@ mod unix {
         }
     }
 
+    /// A spool that lives in memory, for the drill: ciphertext only, and the
+    /// bytes held by all of a run's stores together stay within one shared budget.
+    struct MemoryStore {
+        bytes: Vec<u8>,
+        remaining: Rc<Cell<usize>>,
+    }
+
+    impl MemoryStore {
+        fn new(remaining: &Rc<Cell<usize>>) -> Self {
+            Self {
+                bytes: Vec::new(),
+                remaining: Rc::clone(remaining),
+            }
+        }
+
+        fn release(&mut self) {
+            self.remaining.set(self.remaining.get() + self.bytes.len());
+            self.bytes = Vec::new();
+        }
+    }
+
+    impl Drop for MemoryStore {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    impl ExploratoryTransactionalStore for MemoryStore {
+        fn append(&mut self, bytes: &[u8]) -> SpoolOperationResult<bool> {
+            if bytes.len() > CHUNK || bytes.len() > self.remaining.get() {
+                return Err(SpoolOperationError);
+            }
+            self.remaining.set(self.remaining.get() - bytes.len());
+            self.bytes.extend_from_slice(bytes);
+            Ok(true)
+        }
+
+        fn finish(&mut self, expected_byte_length: u64) -> SpoolOperationResult<bool> {
+            Ok(self.bytes.len() as u64 == expected_byte_length)
+        }
+
+        fn quarantine(&mut self) -> SpoolOperationResult<bool> {
+            self.release();
+            Ok(true)
+        }
+
+        fn read_at(&mut self, offset: u64, output: &mut [u8]) -> SpoolOperationResult<usize> {
+            let length = self.bytes.len() as u64;
+            if output.len() > CHUNK || offset > length {
+                return Err(SpoolOperationError);
+            }
+            let wanted = output.len().min((length - offset) as usize);
+            let start = offset as usize;
+            output[..wanted].copy_from_slice(&self.bytes[start..start + wanted]);
+            Ok(wanted)
+        }
+
+        fn remove(&mut self) -> SpoolOperationResult<bool> {
+            self.release();
+            Ok(true)
+        }
+    }
+
+    /// The drill's publication: the whole authenticated restore runs against the
+    /// same single-entry bounds, nothing is stored, and the commit boundary only
+    /// records that it was reached with every input unchanged.
+    struct DiscardPublication {
+        inputs: Vec<(File, FileIdentity)>,
+        committed: bool,
+    }
+
+    struct DiscardEntry {
+        expected: u64,
+        written: u64,
+    }
+
+    struct DiscardTotals {
+        aggregate: u64,
+        entries: u32,
+    }
+
+    impl ExploratoryQvrpStagedPublication for DiscardPublication {
+        type EntryTransaction = DiscardEntry;
+        type Transaction = DiscardTotals;
+
+        fn begin(
+            &mut self,
+            authorization: QvrpPublicationAuthorization,
+        ) -> SpoolOperationResult<DiscardTotals> {
+            if authorization.entry_count != 1
+                || authorization.aggregate_entry_bytes > MAXIMUM_ENTRY_BYTES
+            {
+                return Err(SpoolOperationError);
+            }
+            Ok(DiscardTotals {
+                aggregate: 0,
+                entries: 0,
+            })
+        }
+
+        fn begin_entry(
+            &mut self,
+            _transaction: &mut DiscardTotals,
+            context: QvrpEntryPublicationContext<'_>,
+        ) -> SpoolOperationResult<DiscardEntry> {
+            if context.index != 0 || context.expected_byte_length > MAXIMUM_ENTRY_BYTES {
+                return Err(SpoolOperationError);
+            }
+            Ok(DiscardEntry {
+                expected: context.expected_byte_length,
+                written: 0,
+            })
+        }
+
+        fn rollback_entry(
+            &mut self,
+            _transaction: &mut DiscardTotals,
+            _entry: &mut DiscardEntry,
+        ) -> SpoolOperationResult<bool> {
+            Ok(true)
+        }
+
+        fn commit(&mut self, _transaction: &mut DiscardTotals) -> SpoolOperationResult<bool> {
+            if self.committed || !inputs_unchanged(&self.inputs) {
+                return Ok(false);
+            }
+            self.committed = true;
+            Ok(true)
+        }
+
+        fn finish(
+            &mut self,
+            transaction: &mut DiscardTotals,
+            authorization: QvrpPublicationAuthorization,
+        ) -> SpoolOperationResult<bool> {
+            Ok(transaction.aggregate == authorization.aggregate_entry_bytes
+                && transaction.entries == authorization.entry_count)
+        }
+
+        fn finish_entry(
+            &mut self,
+            transaction: &mut DiscardTotals,
+            entry: &mut DiscardEntry,
+            context: QvrpEntryPublicationContext<'_>,
+        ) -> SpoolOperationResult<bool> {
+            if entry.written != entry.expected || entry.expected != context.expected_byte_length {
+                return Ok(false);
+            }
+            transaction.aggregate = transaction
+                .aggregate
+                .checked_add(entry.written)
+                .ok_or(SpoolOperationError)?;
+            transaction.entries = transaction
+                .entries
+                .checked_add(1)
+                .ok_or(SpoolOperationError)?;
+            Ok(true)
+        }
+
+        fn rollback(&mut self, _transaction: &mut DiscardTotals) -> SpoolOperationResult<bool> {
+            Ok(true)
+        }
+
+        fn write_entry(
+            &mut self,
+            _transaction: &mut DiscardTotals,
+            entry: &mut DiscardEntry,
+            bytes: &[u8],
+            offset: u64,
+            _context: QvrpEntryPublicationContext<'_>,
+        ) -> SpoolOperationResult<bool> {
+            if bytes.len() > CHUNK || offset != entry.written {
+                return Ok(false);
+            }
+            entry.written = entry
+                .written
+                .checked_add(bytes.len() as u64)
+                .ok_or(SpoolOperationError)?;
+            Ok(entry.written <= entry.expected)
+        }
+    }
+
     fn remove_if_present(path: &Path) -> SpoolOperationResult<bool> {
         match fs::remove_file(path) {
             Ok(()) => Ok(true),
@@ -581,21 +785,11 @@ mod unix {
         Excluded(InputStatus),
     }
 
-    fn probe_sealed(
+    fn probe_sealed<S: ExploratoryTransactionalStore>(
         source: &mut FileSource,
         candidates: &[QvcsCandidate<'_>],
-        spool_directory: &Path,
-        position: usize,
+        create_store: impl FnOnce() -> SpoolOperationResult<S>,
     ) -> Result<Probe> {
-        let path = spool_directory.join(format!("probe-{position}.spool"));
-        let create_store = || -> SpoolOperationResult<FileStore> {
-            let file = private_file(&path).map_err(|_| SpoolOperationError)?;
-            Ok(FileStore {
-                file: Some(file),
-                length: 0,
-                path: path.clone(),
-            })
-        };
         let mut counters = QvcsOpenCounters::default();
         match open_qvcs_source(
             source,
@@ -634,11 +828,11 @@ mod unix {
     /// and searches no subset: what opens is all that the recovery is given.
     /// Each surviving input is therefore opened twice, once here and once in the
     /// recovery; that is acceptable at 16 inputs or fewer.
-    fn classify_inputs(
+    fn classify_inputs<S: ExploratoryTransactionalStore>(
         kind: CapsuleKind,
         sources: &mut [FileSource],
         candidates: &[QvcsCandidate<'_>],
-        spool_directory: &Path,
+        mut probe_store: impl FnMut(usize) -> SpoolOperationResult<S>,
         statuses: &mut [InputStatus],
     ) -> Result<()> {
         let mut copies: Vec<[u8; 64]> = Vec::new();
@@ -660,7 +854,7 @@ mod unix {
             }
             copies.push(digest);
             let probe = match kind {
-                CapsuleKind::Sealed => probe_sealed(source, candidates, spool_directory, position)?,
+                CapsuleKind::Sealed => probe_sealed(source, candidates, || probe_store(position))?,
                 CapsuleKind::Transparent => probe_transparent(source)?,
             };
             statuses[position] = match probe {
@@ -781,17 +975,23 @@ mod unix {
         Prepared(TypedReference, Zeroizing<Vec<u8>>),
     }
 
-    fn key_input(args: &V3RestoreArgs) -> Result<KeyInput<'_>> {
+    fn key_input<'a>(
+        key_backup: &'a Option<PathBuf>,
+        key_ref: &'a Option<PathBuf>,
+        test_seed_stdin: bool,
+    ) -> Result<KeyInput<'a>> {
         #[cfg(feature = "deterministic-test-vectors")]
-        if args.unprotected_test_seed_stdin {
-            return match (&args.key_backup, &args.key_ref) {
+        if test_seed_stdin {
+            return match (key_backup, key_ref) {
                 (None, Some(reference)) => Ok(KeyInput::TestSeedStdin { reference }),
                 _ => Err(refuse(
                     "--unprotected-test-seed-stdin takes --key-ref and no --key-backup",
                 )),
             };
         }
-        match (&args.key_backup, &args.key_ref) {
+        #[cfg(not(feature = "deterministic-test-vectors"))]
+        let _ = test_seed_stdin;
+        match (key_backup, key_ref) {
             (None, None) => Ok(KeyInput::None),
             (Some(backup), Some(reference)) => Ok(KeyInput::Protected { backup, reference }),
             _ => Err(refuse("--key-backup and --key-ref are used together")),
@@ -904,46 +1104,42 @@ mod unix {
     }
 
     pub(super) fn restore(args: V3RestoreArgs, ctx: CliContext) -> Result<()> {
-        let key = key_input(&args)?;
+        #[cfg(feature = "deterministic-test-vectors")]
+        let test_seed = args.unprotected_test_seed_stdin;
+        #[cfg(not(feature = "deterministic-test-vectors"))]
+        let test_seed = false;
+        let key = key_input(&args.key_backup, &args.key_ref, test_seed)?;
         restore_with(&args.capsules, &args.intent, &args.output, key, ctx)
     }
 
-    fn restore_with(
-        capsule_paths: &[PathBuf],
-        intent_path: &Path,
-        output_path: &Path,
-        key: KeyInput<'_>,
-        ctx: CliContext,
-    ) -> Result<()> {
-        let count = capsule_paths.len();
-        if !(MINIMUM_CAPSULES..=MAXIMUM_CAPSULES).contains(&count) {
+    pub(super) fn verify(args: V3VerifyArgs, ctx: CliContext) -> Result<()> {
+        #[cfg(feature = "deterministic-test-vectors")]
+        let test_seed = args.unprotected_test_seed_stdin;
+        #[cfg(not(feature = "deterministic-test-vectors"))]
+        let test_seed = false;
+        let key = key_input(&args.key_backup, &args.key_ref, test_seed)?;
+        verify_with(&args.capsules, &args.intent, key, ctx)
+    }
+
+    fn check_count(count: usize, minimum: usize) -> Result<()> {
+        if !(minimum..=MAXIMUM_CAPSULES).contains(&count) {
             return Err(refuse(format!(
-                "supply between {MINIMUM_CAPSULES} and {MAXIMUM_CAPSULES} explicit capsules"
+                "supply between {minimum} and {MAXIMUM_CAPSULES} explicit capsules"
             )));
         }
-        let output = explicit_path(output_path, "output")?;
-        let parent = output
-            .parent()
-            .ok_or_else(|| refuse("output: a file path is required"))?
-            .to_path_buf();
-        match fs::symlink_metadata(&output) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Ok(_) => {
-                return Err(refuse(
-                    "output: the destination exists and is never replaced",
-                ))
-            }
-            Err(error) => return Err(error).context("output: destination unusable"),
-        }
-        let parent_metadata = fs::symlink_metadata(&parent)
-            .context("output: the parent directory must already exist")?;
-        if !parent_metadata.file_type().is_dir() || parent_metadata.mode() & 0o077 != 0 {
-            return Err(refuse(
-                "output: the parent must be a directory private to its owner (mode 0700)",
-            ));
-        }
+        Ok(())
+    }
 
-        // Control inputs and capsules are read and classified before any key or stage.
+    /// The pin and the capsules, read and classified before any key or stage.
+    struct Loaded {
+        intent: RecoveryIntent,
+        sources: Vec<FileSource>,
+        inputs: Vec<(File, FileIdentity)>,
+        kind: CapsuleKind,
+    }
+
+    fn load_inputs(capsule_paths: &[PathBuf], intent_path: &Path) -> Result<Loaded> {
+        let count = capsule_paths.len();
         let intent_bytes = read_control(intent_path, "intent")?;
         let intent = RecoveryIntent::from_canonical_json(&intent_bytes, || false)
             .map_err(|_| refuse("intent: not a canonical RecoveryIntent"))?;
@@ -972,6 +1168,134 @@ mod unix {
                 "capsules of different kinds cannot be restored together",
             ));
         }
+        Ok(Loaded {
+            intent,
+            sources,
+            inputs,
+            kind,
+        })
+    }
+
+    /// The opening key as the candidates of a sealed recovery; none for transparent capsules.
+    fn candidates_of(material: &KeyMaterial) -> Result<Vec<QvcsCandidate<'_>>> {
+        let Some((reference, wrapper)) = material else {
+            return Ok(Vec::new());
+        };
+        let digest: [u8; 64] = qvault_core::bytes::from_hex(&reference.digest_value)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| refuse("key reference: not a canonical public-key reference"))?;
+        Ok(vec![QvcsCandidate {
+            claimed_public_key_digest: digest,
+            kem_suite_id: KEM_SUITE_ID,
+            key_object_generation: KEY_OBJECT_GENERATION,
+            private_key_der: wrapper,
+            private_key_encoding_id: KEY_ENCODING_ID,
+        }])
+    }
+
+    /// The existing M2 recovery over what opened, into any single-entry publication.
+    fn run_recovery<S: ExploratoryTransactionalStore, P: ExploratoryQvrpStagedPublication>(
+        sources: &mut [&mut dyn ExploratoryImmutableByteSource],
+        candidates: &[QvcsCandidate<'_>],
+        intent: &RecoveryIntent,
+        create_store: impl FnMut(SpoolPurpose, usize) -> SpoolOperationResult<S>,
+        publication: &mut P,
+    ) -> M2Result<RecoveryPublicationResult> {
+        let limits = Stage11Limits {
+            maximum_rs_work_units: RS_WORK_UNITS,
+        };
+        let random_bytes = |_: SpoolPurpose, _: usize, output: &mut [u8]| random_into(output);
+        let authorize_publication = |authorization: QvrpPublicationAuthorization| {
+            authorization.entry_count == 1
+                && authorization.aggregate_entry_bytes <= MAXIMUM_ENTRY_BYTES
+        };
+        let mut counters = RecoveryPublicationCounters::default();
+        if candidates.is_empty() {
+            recover_qvct_sources_to_transactional_publication(
+                sources,
+                AUTHENTICATED_QVFR_MAXIMUM_BYTES,
+                intent,
+                limits,
+                || true,
+                |_| true,
+                create_store,
+                random_bytes,
+                publication,
+                authorize_publication,
+                &mut counters,
+                || false,
+            )
+        } else {
+            recover_qvcs_sources_to_transactional_publication(
+                sources,
+                candidates,
+                AUTHENTICATED_QVFR_MAXIMUM_BYTES,
+                intent,
+                limits,
+                |_| true,
+                || true,
+                |_| true,
+                create_store,
+                random_bytes,
+                publication,
+                authorize_publication,
+                &mut counters,
+                || false,
+            )
+        }
+    }
+
+    /// Only what opened is given to the recovery, in the caller's order.
+    fn opened_sources<'a>(
+        sources: &'a mut [FileSource],
+        statuses: &[InputStatus],
+    ) -> Vec<&'a mut dyn ExploratoryImmutableByteSource> {
+        sources
+            .iter_mut()
+            .zip(statuses)
+            .filter(|(_, status)| **status == InputStatus::Opened)
+            .map(|(source, _)| source as &mut dyn ExploratoryImmutableByteSource)
+            .collect()
+    }
+
+    fn restore_with(
+        capsule_paths: &[PathBuf],
+        intent_path: &Path,
+        output_path: &Path,
+        key: KeyInput<'_>,
+        ctx: CliContext,
+    ) -> Result<()> {
+        let count = capsule_paths.len();
+        check_count(count, MINIMUM_CAPSULES)?;
+        let output = explicit_path(output_path, "output")?;
+        let parent = output
+            .parent()
+            .ok_or_else(|| refuse("output: a file path is required"))?
+            .to_path_buf();
+        match fs::symlink_metadata(&output) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(refuse(
+                    "output: the destination exists and is never replaced",
+                ))
+            }
+            Err(error) => return Err(error).context("output: destination unusable"),
+        }
+        let parent_metadata = fs::symlink_metadata(&parent)
+            .context("output: the parent directory must already exist")?;
+        if !parent_metadata.file_type().is_dir() || parent_metadata.mode() & 0o077 != 0 {
+            return Err(refuse(
+                "output: the parent must be a directory private to its owner (mode 0700)",
+            ));
+        }
+
+        let Loaded {
+            intent,
+            mut sources,
+            inputs,
+            kind,
+        } = load_inputs(capsule_paths, intent_path)?;
         let (candidate_material, key_label) = resolve_key(kind, key)?;
 
         let staging = Staging::create(&parent)?;
@@ -984,28 +1308,21 @@ mod unix {
         let spool_directory = staging.path.join("spools");
         DirBuilder::new().mode(0o700).create(&spool_directory)?;
 
-        let candidates: Vec<QvcsCandidate<'_>> = match &candidate_material {
-            None => Vec::new(),
-            Some((reference, wrapper)) => {
-                let digest: [u8; 64] = qvault_core::bytes::from_hex(&reference.digest_value)
-                    .ok()
-                    .and_then(|bytes| bytes.try_into().ok())
-                    .ok_or_else(|| refuse("key reference: not a canonical public-key reference"))?;
-                vec![QvcsCandidate {
-                    claimed_public_key_digest: digest,
-                    kem_suite_id: KEM_SUITE_ID,
-                    key_object_generation: KEY_OBJECT_GENERATION,
-                    private_key_der: wrapper,
-                    private_key_encoding_id: KEY_ENCODING_ID,
-                }]
-            }
+        let candidates = candidates_of(&candidate_material)?;
+        let file_store = |path: PathBuf| -> SpoolOperationResult<FileStore> {
+            let file = private_file(&path).map_err(|_| SpoolOperationError)?;
+            Ok(FileStore {
+                file: Some(file),
+                length: 0,
+                path,
+            })
         };
         let mut statuses = vec![InputStatus::NotEvaluated; count];
         if let Err(error) = classify_inputs(
             kind,
             &mut sources,
             &candidates,
-            &spool_directory,
+            |position| file_store(spool_directory.join(format!("probe-{position}.spool"))),
             &mut statuses,
         ) {
             return Err(refusal(error, &statuses, ctx));
@@ -1031,65 +1348,18 @@ mod unix {
             cleanup_incomplete: false,
             entry_bytes: 0,
         };
-        // Only what opened is given to the recovery, in the caller's order.
-        let mut source_refs: Vec<&mut dyn ExploratoryImmutableByteSource> = sources
-            .iter_mut()
-            .zip(&statuses)
-            .filter(|(_, status)| **status == InputStatus::Opened)
-            .map(|(source, _)| source as &mut dyn ExploratoryImmutableByteSource)
-            .collect();
-        let limits = Stage11Limits {
-            maximum_rs_work_units: RS_WORK_UNITS,
+        let mut source_refs = opened_sources(&mut sources, &statuses);
+        let create_store = |purpose: SpoolPurpose, index: usize| {
+            file_store(spool_directory.join(format!("{}-{index}.spool", purpose.as_str())))
         };
-        let create_store =
-            |purpose: SpoolPurpose, index: usize| -> SpoolOperationResult<FileStore> {
-                let path = spool_directory.join(format!("{}-{index}.spool", purpose.as_str()));
-                let file = private_file(&path).map_err(|_| SpoolOperationError)?;
-                Ok(FileStore {
-                    file: Some(file),
-                    length: 0,
-                    path,
-                })
-            };
-        let random_bytes = |_: SpoolPurpose, _: usize, output: &mut [u8]| random_into(output);
-        let authorize_publication = |authorization: QvrpPublicationAuthorization| {
-            authorization.entry_count == 1
-                && authorization.aggregate_entry_bytes <= MAXIMUM_ENTRY_BYTES
-        };
-        let mut counters = RecoveryPublicationCounters::default();
-        let result = match candidates.is_empty() {
-            true => recover_qvct_sources_to_transactional_publication(
-                &mut source_refs,
-                AUTHENTICATED_QVFR_MAXIMUM_BYTES,
-                &intent,
-                limits,
-                || true,
-                |_| true,
-                create_store,
-                random_bytes,
-                &mut publication,
-                authorize_publication,
-                &mut counters,
-                || false,
-            ),
-            false => recover_qvcs_sources_to_transactional_publication(
-                &mut source_refs,
-                &candidates,
-                AUTHENTICATED_QVFR_MAXIMUM_BYTES,
-                &intent,
-                limits,
-                |_| true,
-                || true,
-                |_| true,
-                create_store,
-                random_bytes,
-                &mut publication,
-                authorize_publication,
-                &mut counters,
-                || false,
-            ),
-        };
-        let result = result.map_err(|error| refusal(recovery_failure(error), &statuses, ctx))?;
+        let result = run_recovery(
+            &mut source_refs,
+            &candidates,
+            &intent,
+            create_store,
+            &mut publication,
+        )
+        .map_err(|error| refusal(recovery_failure(error), &statuses, ctx))?;
         let _ = fs::remove_dir(&spool_directory);
         let cleanup_complete =
             !publication.cleanup_incomplete && !staging.path.join("output.stage").exists();
@@ -1128,6 +1398,110 @@ mod unix {
         }
         Ok(())
     }
+
+    /// The public class of a failed attempt, for the drill's report.
+    fn failure_class(error: M2Error) -> &'static str {
+        match error.code() {
+            M2ErrorCode::Unanchored => "unanchored",
+            M2ErrorCode::Cancelled => "cancelled",
+            _ => "locked-or-incomplete",
+        }
+    }
+
+    /// The recovery drill: the complete authenticated restore into a publication
+    /// that keeps nothing, with in-memory spools. No stage directory and no output
+    /// exist, and plaintext is never released. One capsule is enough to try, so a
+    /// custodian can confirm their own: it reports `opened` and is not recoverable.
+    fn verify_with(
+        capsule_paths: &[PathBuf],
+        intent_path: &Path,
+        key: KeyInput<'_>,
+        ctx: CliContext,
+    ) -> Result<()> {
+        let count = capsule_paths.len();
+        check_count(count, MINIMUM_DRILL_CAPSULES)?;
+        let Loaded {
+            intent,
+            mut sources,
+            inputs,
+            kind,
+        } = load_inputs(capsule_paths, intent_path)?;
+        let (candidate_material, _) = resolve_key(kind, key)?;
+        let candidates = candidates_of(&candidate_material)?;
+        let memory = Rc::new(Cell::new(DRILL_MEMORY_BYTES));
+        let mut statuses = vec![InputStatus::NotEvaluated; count];
+        if let Err(error) = classify_inputs(
+            kind,
+            &mut sources,
+            &candidates,
+            |_| Ok(MemoryStore::new(&memory)),
+            &mut statuses,
+        ) {
+            return Err(refusal(error, &statuses, ctx));
+        }
+        let mut publication = DiscardPublication {
+            inputs,
+            committed: false,
+        };
+        let mut cause = None;
+        if statuses.contains(&InputStatus::Opened) {
+            let mut source_refs = opened_sources(&mut sources, &statuses);
+            let recovered = run_recovery(
+                &mut source_refs,
+                &candidates,
+                &intent,
+                |_, _| Ok(MemoryStore::new(&memory)),
+                &mut publication,
+            );
+            match recovered {
+                Ok(result) if result.publication.committed && publication.committed => {}
+                Ok(_) => cause = Some("locked-or-incomplete"),
+                Err(error) => cause = Some(failure_class(error)),
+            }
+        } else {
+            cause = Some("locked-or-incomplete");
+        }
+        let recoverable = cause.is_none();
+        let names: Vec<&str> = statuses.iter().map(|status| status.as_str()).collect();
+        let mut report = json!({
+            "command": "v3 verify",
+            "ok": recoverable,
+            "cliSchemaVersion": 1,
+            "status": "exploratory-disabled",
+            "conformingBytesEnabled": false,
+            "productionEligible": false,
+            "recoverable": recoverable,
+            "inputs": names,
+        });
+        if let Some(cause) = cause {
+            report["error"] = json!(cause);
+        }
+        if ctx.json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else if !ctx.quiet {
+            let opened = statuses
+                .iter()
+                .filter(|status| **status == InputStatus::Opened)
+                .count();
+            match cause {
+                None => println!(
+                    "Recoverable from {opened} of {count} {} capsules; nothing was written",
+                    kind.as_str()
+                ),
+                Some(cause) => println!(
+                    "Not recoverable ({cause}): {opened} of {count} {} capsules opened; inputs: {}",
+                    kind.as_str(),
+                    names.join(", ")
+                ),
+            }
+        }
+        if recoverable {
+            Ok(())
+        } else {
+            Err(reported_exit(1))
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;

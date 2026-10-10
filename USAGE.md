@@ -299,6 +299,19 @@ Exploratory, disabled V3 lane: it enables no conforming bytes and no production 
   An input that is not a V3 capsule at all (other magic bytes), is unreadable, is a symbolic link, or is the same file as another input still refuses the command; so does a mix of sealed and transparent capsules. If no input opens, the command is refused as `locked-or-incomplete`.
 - Unix only. Recovery runs without cancellation signals, ACLs are not inspected, and durability is not claimed.
 
+### `v3 verify`
+
+```text
+qvault-cli v3 verify --capsule <file>... --intent <file>
+  [--key-backup <file> --key-ref <file>]
+```
+
+Exploratory, disabled V3 lane: the recovery drill. It takes the arguments of `v3 restore` without `--output`, runs the complete authenticated restore into a publication that keeps nothing, and reports only whether the capsules are recoverable and what each input contributed. No plaintext is released; no stage directory and no output exist, and the working spools are in memory (ciphertext only, at most 512 MiB together). Use it to practise a recovery and to confirm that a kit still works.
+
+- Capsules, the pin, the key backup, the reference and the secret on **file descriptor 3** follow the same rules as `v3 restore`, including the exclusion of inputs that are not authenticated material and the `inputs` statuses. One to sixteen capsules are accepted: a custodian can run `v3 verify` on their own single capsule with their own key and read `opened`; one capsule is below the threshold, so `recoverable` is `false`.
+- The report is `{"command":"v3 verify","ok":<recoverable>,"cliSchemaVersion":1,"status":"exploratory-disabled","conformingBytesEnabled":false,"productionEligible":false,"recoverable":<bool>,"inputs":[…]}`. When not recoverable it also carries `"error"`: `unanchored` (the pin does not match the opened capsules) or `locked-or-incomplete` (every other cause that depends on a key or on capsule content is one coarse class). The exit code is 0 only when recoverable. Arguments that cannot be used at all (bad count, mixed kinds, unreadable or symbolic-link inputs, a missing key or secret) are refused like any other command, before a drill is attempted.
+- The drill applies the same single-entry bounds as the restore and checks that no input changed while it ran. It shows that recovery works with these files, this key and this pin on this machine; it does not show that the output could be written, nor anything about durability.
+
 ### `selftest`
 
 ```text

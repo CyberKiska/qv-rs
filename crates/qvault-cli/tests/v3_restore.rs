@@ -820,6 +820,228 @@ fn sealed_capsules_that_no_key_opens_are_excluded_through_the_production_key_inp
     assert!(scratch.leftovers().is_empty());
 }
 
+// ---- the recovery drill: verify ------------------------------------------------------
+
+fn verify<A: AsRef<OsStr>>(capsules: &[A], intent: &Path, directory: &Path) -> Output {
+    let mut command = Command::new(cli());
+    command.current_dir(directory);
+    command.args(["--json", "v3", "verify", "--capsule"]);
+    command.args(capsules);
+    command.arg("--intent").arg(intent);
+    command.output().expect("run qvault-cli")
+}
+
+/// Every file and directory below a path, so that a run can be shown to add nothing.
+fn tree(root: &Path) -> Vec<String> {
+    fn walk(path: &Path, found: &mut Vec<String>) {
+        for entry in fs::read_dir(path).expect("listing").flatten() {
+            found.push(entry.path().display().to_string());
+            if entry.path().is_dir() {
+                walk(&entry.path(), found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(root, &mut found);
+    found.sort();
+    found
+}
+
+fn drill_report(output: &Output, recoverable: bool) -> Value {
+    let value = report(output);
+    assert_eq!(value["command"], "v3 verify");
+    assert_eq!(value["cliSchemaVersion"], 1);
+    assert_eq!(value["status"], "exploratory-disabled");
+    assert_eq!(value["conformingBytesEnabled"], false);
+    assert_eq!(value["productionEligible"], false);
+    assert_eq!(value["ok"], recoverable);
+    assert_eq!(value["recoverable"], recoverable);
+    assert_eq!(output.status.success(), recoverable, "{output:?}");
+    value
+}
+
+#[test]
+fn verify_runs_the_whole_restore_and_writes_nothing() {
+    let scratch = Scratch::new("drill");
+    let set = distribution(&scratch);
+    let before = tree(&scratch.0);
+    for picks in [vec![0, 1], vec![1, 2], vec![0, 1, 2]] {
+        let capsules: Vec<&PathBuf> = picks.iter().map(|index| &set.capsules[*index]).collect();
+        let result = verify(&capsules, &set.pin, &scratch.0);
+        let value = drill_report(&result, true);
+        assert!(value.get("error").is_none());
+        assert_eq!(statuses(&result), vec!["opened"; picks.len()]);
+        // The report names no output, plaintext, size or origin.
+        assert_eq!(value.as_object().expect("report").len(), 8);
+    }
+    assert_eq!(tree(&scratch.0), before, "nothing was created anywhere");
+    assert!(scratch.leftovers().is_empty());
+
+    // The drill takes no output and the restore arguments are otherwise the same.
+    let with_output = Command::new(cli())
+        .args(["--json", "v3", "verify", "--capsule"])
+        .args(&set.capsules[..2])
+        .arg("--intent")
+        .arg(&set.pin)
+        .arg("--output")
+        .arg(scratch.path("restored"))
+        .output()
+        .expect("run");
+    assert!(!with_output.status.success());
+    assert_eq!(report(&with_output)["qvCode"], "USAGE");
+    assert!(!scratch.path("restored").exists());
+}
+
+#[test]
+fn a_damaged_spare_still_verifies_and_a_shortfall_does_not() {
+    let scratch = Scratch::new("drill-spare");
+    let set = distribution(&scratch);
+    let intact = fs::read(&set.capsules[2]).expect("capsule");
+    let truncated = scratch.path("truncated.qvct");
+    fs::write(&truncated, &intact[..intact.len() - 1]).expect("truncated");
+    let copy = scratch.path("copy.qvct");
+    fs::copy(&set.capsules[0], &copy).expect("copy");
+
+    let result = verify(
+        &[&set.capsules[0], &set.capsules[1], &truncated, &copy],
+        &set.pin,
+        &scratch.0,
+    );
+    drill_report(&result, true);
+    assert_eq!(
+        statuses(&result),
+        ["opened", "opened", "format-invalid", "duplicate"]
+    );
+
+    // One capsule confirms itself but is below the threshold.
+    let result = verify(&set.capsules[..1], &set.pin, &scratch.0);
+    let value = drill_report(&result, false);
+    assert_eq!(value["error"], "locked-or-incomplete");
+    assert_eq!(statuses(&result), ["opened"]);
+
+    // Nothing opens at all.
+    let result = verify(&[&truncated], &set.pin, &scratch.0);
+    let value = drill_report(&result, false);
+    assert_eq!(value["error"], "locked-or-incomplete");
+    assert_eq!(statuses(&result), ["format-invalid"]);
+    assert!(scratch.leftovers().is_empty());
+}
+
+#[test]
+fn a_pin_for_another_cohort_is_unanchored_in_the_drill() {
+    let scratch = Scratch::new("drill-pin");
+    let set = distribution(&scratch);
+    let result = verify(&set.capsules[..2], &set.other_pin, &scratch.0);
+    let value = drill_report(&result, false);
+    assert_eq!(value["error"], "unanchored");
+    assert_eq!(statuses(&result), ["opened", "opened"]);
+}
+
+#[test]
+fn the_drill_refuses_unusable_arguments_like_the_restore() {
+    let scratch = Scratch::new("drill-refusals");
+    let set = distribution(&scratch);
+    let too_many: Vec<&PathBuf> = (0..17).map(|_| &set.capsules[0]).collect();
+    refused(&verify(&too_many, &set.pin, &scratch.0), "between 1 and 16");
+    refused(
+        &verify(&[&set.capsules[0], &set.capsules[0]], &set.pin, &scratch.0),
+        "same file was supplied twice",
+    );
+    let sealed = corpus().join("sealed-recovery/capsule-0.qvcs");
+    refused(
+        &verify(&[&set.capsules[0], &sealed], &set.pin, &scratch.0),
+        "different kinds",
+    );
+    refused(
+        &verify(&[&sealed], &set.pin, &scratch.0),
+        "need --key-backup",
+    );
+    let alias = scratch.path("alias.qvct");
+    symlink(&set.capsules[0], &alias).expect("link");
+    refused(&verify(&[&alias], &set.pin, &scratch.0), "symbolic-link");
+    refused(
+        &verify(&set.capsules[..1], &scratch.path("absent.json"), &scratch.0),
+        "intent",
+    );
+    assert!(scratch.leftovers().is_empty());
+}
+
+#[test]
+fn verify_text_output_is_short_and_quiet_prints_nothing() {
+    let scratch = Scratch::new("drill-text");
+    let set = distribution(&scratch);
+    let run = |extra: &[&str], capsules: &[PathBuf]| {
+        Command::new(cli())
+            .args(extra)
+            .args(["v3", "verify", "--capsule"])
+            .args(capsules)
+            .arg("--intent")
+            .arg(&set.pin)
+            .output()
+            .expect("run")
+    };
+    let plain = run(&[], &set.capsules[..2]);
+    assert!(plain.status.success());
+    let text = String::from_utf8(plain.stdout).expect("text");
+    assert!(text.contains("Recoverable from 2 of 2 transparent capsules; nothing was written"));
+    let quiet = run(&["--quiet"], &set.capsules[..2]);
+    assert!(quiet.status.success() && quiet.stdout.is_empty());
+    let short = run(&[], &set.capsules[..1]);
+    assert_eq!(short.status.code(), Some(1));
+    let text = String::from_utf8(short.stdout).expect("text");
+    assert!(
+        text.contains("Not recoverable (locked-or-incomplete)"),
+        "{text}"
+    );
+    assert!(String::from_utf8_lossy(&short.stderr).is_empty());
+}
+
+#[test]
+fn sealed_capsules_verify_with_the_protected_key_and_a_single_one_is_a_confirmation() {
+    let scratch = Scratch::new("drill-sealed");
+    let set = sealed(&scratch);
+    let before = tree(&scratch.0);
+    let run = |capsules: &[&PathBuf], secret: &[u8]| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", r#"exec "$@" 3<&0 </dev/null"#, "sh", cli()]);
+        command.current_dir(&scratch.0);
+        command.args(["--json", "v3", "verify", "--capsule"]);
+        command.args(capsules);
+        command
+            .arg("--intent")
+            .arg(&set.pin)
+            .arg("--key-backup")
+            .arg(&set.backup)
+            .arg("--key-ref")
+            .arg(&set.key_ref);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().expect("spawn");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let _ = stdin.write_all(secret);
+        drop(stdin);
+        child.wait_with_output().expect("wait")
+    };
+    let result = run(&[&set.capsules[0], &set.capsules[2]], &secret_line());
+    let value = drill_report(&result, true);
+    assert_eq!(statuses(&result), ["opened", "opened"]);
+    let printed = String::from_utf8_lossy(&result.stdout).into_owned();
+    assert!(!printed.contains(SECRET) && value.get("outputBytes").is_none());
+    // A custodian confirms a single capsule: it opens, and one is below the threshold.
+    let result = run(&[&set.capsules[1]], &secret_line());
+    let value = drill_report(&result, false);
+    assert_eq!(value["error"], "locked-or-incomplete");
+    assert_eq!(statuses(&result), ["opened"]);
+    // A wrong secret opens nothing: one coarse class, no output of any kind.
+    let wrong = format!("{}\n", "f".repeat(64));
+    let result = run(&[&set.capsules[0], &set.capsules[1]], wrong.as_bytes());
+    assert!(!result.status.success());
+    assert!(!String::from_utf8_lossy(&result.stdout).contains(SECRET));
+    assert_eq!(tree(&scratch.0), before, "nothing was created anywhere");
+}
+
 #[test]
 fn the_secret_is_exact_and_checked_before_any_key_work() {
     let scratch = Scratch::new("secret");
