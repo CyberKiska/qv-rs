@@ -1,21 +1,38 @@
 use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
 
-const EXPECTED_OPENSSL_SOURCE_CRATE_VERSION: &str = "300.6.1+3.6.3";
-const EXPECTED_OPENSSL_BUILD_VERSION_NUMBER: &str = "30600030";
+// The reviewed upstream release, built by third_party/openssl/build.sh into the install that
+// .cargo/config.toml names. Changing the release changes all three and that directory name.
+const EXPECTED_OPENSSL_RELEASE: &str = "3.5.9";
+const EXPECTED_OPENSSL_SOURCE_SHA256: &str =
+    "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a";
+const EXPECTED_OPENSSL_BUILD_VERSION_NUMBER: &str = "30500090";
 
 fn main() {
-    reject_non_vendored_build();
-
-    let source_version = openssl_src::version();
-    assert_eq!(
-        source_version, EXPECTED_OPENSSL_SOURCE_CRATE_VERSION,
-        "qvault-openssl-provider requires the reviewed vendored OpenSSL source release"
-    );
+    let install = require_reviewed_static_install();
+    let provenance = install.join("qv-provenance.txt");
+    println!("cargo:rerun-if-changed={}", provenance.display());
+    let text = fs::read_to_string(&provenance).unwrap_or_else(|_| {
+        panic!(
+            "{} is missing: build the reviewed OpenSSL with third_party/openssl/build.sh",
+            provenance.display()
+        )
+    });
+    for line in [
+        format!("version {EXPECTED_OPENSSL_RELEASE}"),
+        format!("source-sha256 {EXPECTED_OPENSSL_SOURCE_SHA256}"),
+    ] {
+        assert!(
+            text.lines().any(|candidate| candidate == line),
+            "the OpenSSL install was not built from the reviewed release ({line})"
+        );
+    }
 
     // `openssl-sys` declares `links = "openssl"` and emits `version_number`,
     // so Cargo exposes this metadata to this dependent build script. This
-    // attests the OpenSSL headers/library configuration selected by that exact
-    // build dependency. The runtime check in the adapter remains independent.
+    // attests the OpenSSL headers the build selected. The runtime check in
+    // the adapter remains independent.
     let build_version = env::var("DEP_OPENSSL_VERSION_NUMBER")
         .expect("openssl-sys did not expose its links metadata version_number");
     assert!(
@@ -23,30 +40,77 @@ fn main() {
         "qvault-openssl-provider requires OpenSSL build version {EXPECTED_OPENSSL_BUILD_VERSION_NUMBER}, got {build_version}"
     );
 
-    println!("cargo:rustc-env=QV_OPENSSL_SOURCE_CRATE_VERSION={source_version}");
+    println!("cargo:rustc-env=QV_OPENSSL_SOURCE_SHA256={EXPECTED_OPENSSL_SOURCE_SHA256}");
     println!("cargo:rustc-env=QV_OPENSSL_BUILD_VERSION_NUMBER={build_version}");
 }
 
-fn reject_non_vendored_build() {
-    let target = env::var("TARGET").expect("Cargo did not expose TARGET to build.rs");
-    let target_override = format!(
-        "{}_OPENSSL_NO_VENDOR",
-        target.to_ascii_uppercase().replace('-', "_")
-    );
-
-    println!("cargo:rerun-if-env-changed={target_override}");
-    println!("cargo:rerun-if-env-changed=OPENSSL_NO_VENDOR");
-
-    // Match openssl-sys's precedence: the target-specific value shadows the
-    // unprefixed value. Any effective value other than the documented "0"
-    // would allow a system OpenSSL and is therefore rejected fail closed.
-    let effective = env::var_os(&target_override)
-        .map(|value| (target_override.as_str(), value))
-        .or_else(|| env::var_os("OPENSSL_NO_VENDOR").map(|value| ("OPENSSL_NO_VENDOR", value)));
-    if let Some((name, value)) = effective {
+/// The effective `openssl-sys` configuration must be exactly the static,
+/// library-only install of the reviewed release: no system OpenSSL, no other
+/// directory, no dynamic library. `openssl-sys` reads a target-prefixed name
+/// before the plain one, so those must be unset for the forced plain values
+/// of .cargo/config.toml to be the effective ones.
+fn require_reviewed_static_install() -> PathBuf {
+    let target = env::var("TARGET")
+        .expect("Cargo did not expose TARGET to build.rs")
+        .to_ascii_uppercase()
+        .replace('-', "_");
+    let read = |name: &str| {
+        println!("cargo:rerun-if-env-changed={name}");
+        env::var_os(name)
+    };
+    for name in [
+        "OPENSSL_LIB_DIR",
+        "OPENSSL_INCLUDE_DIR",
+        "OPENSSL_LIBS",
+        "OPENSSL_DIR",
+        "OPENSSL_STATIC",
+    ] {
         assert!(
-            value == "0",
-            "{name} must be unset or exactly 0; system OpenSSL is outside the reviewed provider profile"
+            read(&format!("{target}_{name}")).is_none(),
+            "{target}_{name} must be unset: only the reviewed static OpenSSL is linked"
         );
     }
+    for name in ["OPENSSL_LIB_DIR", "OPENSSL_INCLUDE_DIR", "OPENSSL_LIBS"] {
+        assert!(
+            read(name).is_none(),
+            "{name} must be unset: only the reviewed static OpenSSL is linked"
+        );
+    }
+    assert!(
+        read("OPENSSL_STATIC").is_some_and(|value| value == "1"),
+        "OPENSSL_STATIC must be 1 (set by .cargo/config.toml)"
+    );
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let expected = canonical(&manifest.join(format!(
+        "../../third_party/openssl/{EXPECTED_OPENSSL_RELEASE}"
+    )));
+    let configured = canonical(Path::new(
+        &read("OPENSSL_DIR").expect("OPENSSL_DIR must be set (by .cargo/config.toml)"),
+    ));
+    assert_eq!(
+        configured, expected,
+        "OPENSSL_DIR must name the reviewed install built by third_party/openssl/build.sh"
+    );
+    let lib = expected.join("lib");
+    assert!(
+        lib.join("libcrypto.a").is_file(),
+        "the reviewed install has no static libcrypto"
+    );
+    for entry in fs::read_dir(&lib).expect("the reviewed install has no lib directory") {
+        let name = entry.expect("lib directory entry").file_name();
+        assert!(
+            !name.to_string_lossy().ends_with(".dylib"),
+            "the reviewed install must be static only"
+        );
+    }
+    expected
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| {
+        panic!(
+            "{} is missing: build the reviewed OpenSSL with third_party/openssl/build.sh",
+            path.display()
+        )
+    })
 }

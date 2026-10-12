@@ -107,8 +107,8 @@ mod tests {
     #[test]
     fn kmac_provider_build_and_runtime_pins_match() {
         assert_eq!(
-            qvault_openssl_provider::vendored_source_crate_version(),
-            qvault_openssl_provider::EXPECTED_OPENSSL_SOURCE_CRATE_VERSION
+            qvault_openssl_provider::reviewed_source_sha256(),
+            qvault_openssl_provider::EXPECTED_OPENSSL_SOURCE_SHA256
         );
         assert_eq!(
             qvault_openssl_provider::configured_openssl_version_number(),
@@ -121,6 +121,14 @@ mod tests {
     }
 
     #[test]
+    fn no_vendored_openssl_source_is_in_the_build() {
+        // The reviewed OpenSSL is linked from third_party/openssl; a vendored
+        // build enabled anywhere in the graph would put openssl-src here.
+        let lock = include_str!("../../../Cargo.lock");
+        assert!(!lock.contains("name = \"openssl-src\""));
+    }
+
+    #[test]
     fn reviewed_m2_crypto_dependencies_are_exact_pinned_with_required_features() {
         let manifest = include_str!("../../../Cargo.toml");
         for required in [
@@ -128,8 +136,7 @@ mod tests {
             r#"aes-gcm = { version = "=0.11.0", default-features = false, features = ["aes", "alloc", "zeroize"] }"#,
             r#"fips203 = { version = "=0.4.3", default-features = false, features = ["ml-kem-1024"] }"#,
             r#"ghash = { version = "=0.6.0", default-features = false, features = ["zeroize"] }"#,
-            r#"openssl-src = "=300.6.1""#,
-            r#"openssl-sys = { version = "=0.9.117", features = ["vendored"] }"#,
+            r#"openssl-sys = { version = "=0.9.117" }"#,
             r#"openssl = { version = "=0.10.81", default-features = false }"#,
             r#"sha3 = { version = "=0.12.0", default-features = false, features = ["zeroize"] }"#,
             r#"qvault-openssl-provider = { path = "crates/qvault-openssl-provider", version = "=0.3.0" }"#,

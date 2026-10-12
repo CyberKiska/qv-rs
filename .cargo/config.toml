@@ -1,0 +1,6 @@
+# qvault-openssl-provider links the reviewed OpenSSL release statically from the install that
+# third_party/openssl/build.sh makes (third_party/openssl/README.md). The values are forced, so an
+# ambient OPENSSL_DIR cannot select another OpenSSL; the provider's build script checks the rest.
+[env]
+OPENSSL_DIR = { value = "third_party/openssl/3.5.9", relative = true, force = true }
+OPENSSL_STATIC = { value = "1", force = true }

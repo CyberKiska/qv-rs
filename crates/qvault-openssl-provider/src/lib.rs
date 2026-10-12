@@ -23,12 +23,15 @@ pub use pkcs8_backup::{
     open_ml_kem_1024_seed_backup, Pkcs8BackupError, PKCS8_BACKUP_BYTES, PKCS8_BACKUP_SECRET_BYTES,
 };
 
-/// Exact vendored OpenSSL source package reviewed for this adapter.
-pub const EXPECTED_OPENSSL_SOURCE_CRATE_VERSION: &str = "300.6.1+3.6.3";
+/// The reviewed upstream OpenSSL release, linked statically (third_party/openssl).
+pub const EXPECTED_OPENSSL_RELEASE: &str = "3.5.9";
+/// SHA-256 of the upstream release archive that third_party/openssl/build.sh builds.
+pub const EXPECTED_OPENSSL_SOURCE_SHA256: &str =
+    "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a";
 /// OpenSSL version reported by the exact-pinned `openssl-sys` build script.
-pub const EXPECTED_OPENSSL_BUILD_VERSION_NUMBER: &str = "30600030";
-/// OpenSSL's encoded numeric form for the reviewed OpenSSL 3.6.3 release.
-pub const EXPECTED_OPENSSL_RUNTIME_VERSION: u64 = 0x3060_0030;
+pub const EXPECTED_OPENSSL_BUILD_VERSION_NUMBER: &str = "30500090";
+/// OpenSSL's encoded numeric form for the reviewed OpenSSL 3.5.9 release.
+pub const EXPECTED_OPENSSL_RUNTIME_VERSION: u64 = 0x3050_0090;
 /// Minimum OpenSSL branch whose EVP_MAC semantics are accepted by this adapter.
 pub const MINIMUM_OPENSSL_RUNTIME_VERSION: u64 = 0x3050_0000;
 /// KMAC's Keccak-p[1600] rate for KMAC256/cSHAKE256, in bytes.
@@ -124,9 +127,10 @@ impl fmt::Display for AesKwError {
 
 impl std::error::Error for AesKwError {}
 
-/// Return the exact `openssl-src` package version selected by Cargo.
-pub fn vendored_source_crate_version() -> &'static str {
-    env!("QV_OPENSSL_SOURCE_CRATE_VERSION")
+/// Return the SHA-256 of the upstream release archive that the linked
+/// OpenSSL was built from, as the build script verified it.
+pub fn reviewed_source_sha256() -> &'static str {
+    env!("QV_OPENSSL_SOURCE_SHA256")
 }
 
 /// Return the version reported through `openssl-sys`'s Cargo `links` metadata.
@@ -231,7 +235,7 @@ pub fn kmac256(
 /// Incremental fixed-length KMAC256 context.
 ///
 /// The type deliberately has no clone operation. Dropping it invokes the
-/// reviewed OpenSSL 3.6.3 cleanup for its persistent provider-owned encoded key,
+/// reviewed OpenSSL 3.5.9 cleanup for its persistent provider-owned encoded key,
 /// customization, and Keccak state. This makes no claim about compiler copies,
 /// registers, or provider stack temporaries.
 pub struct Kmac256 {
@@ -571,10 +575,9 @@ mod tests {
 
     #[test]
     fn build_configuration_and_runtime_match_reviewed_openssl() {
-        assert_eq!(
-            vendored_source_crate_version(),
-            EXPECTED_OPENSSL_SOURCE_CRATE_VERSION
-        );
+        assert_eq!(reviewed_source_sha256(), EXPECTED_OPENSSL_SOURCE_SHA256);
+        assert!(openssl::version::version()
+            .starts_with(&format!("OpenSSL {EXPECTED_OPENSSL_RELEASE} ")));
         assert_eq!(
             configured_openssl_version_number(),
             EXPECTED_OPENSSL_BUILD_VERSION_NUMBER
