@@ -341,7 +341,6 @@ fn provider_work(counters: &RecoveryPublicationCounters) -> u64 {
         + outer.pairwise_encapsulation_calls
         + outer.preflight_calls
         + outer.seed_expand_calls
-        + outer.sha3_256_calls
         + counters.stage11.provider_work_count
 }
 
@@ -430,7 +429,7 @@ fn source_native_sealed_vector_reaches_the_same_transactional_stage12_boundary()
     assert!(final_store.borrow().bytes.is_empty());
     assert!(qvpl_store.borrow().removed);
     assert!(qvpl_store.borrow().bytes.is_empty());
-    assert_eq!(provider_work(&counters), 60);
+    assert_eq!(provider_work(&counters), 59);
     assert_eq!(counters.stage11.plaintext_callback_count, 0);
     assert_eq!(counters.source_qvfr_spool.encrypt_calls, 3);
     assert_eq!(counters.source_qvfr_spool.decrypt_calls, 3);

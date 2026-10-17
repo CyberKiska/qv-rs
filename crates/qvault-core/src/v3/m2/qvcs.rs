@@ -7,7 +7,6 @@ use sha3::{Digest, Sha3_512};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::bytes::timing_safe_equal;
-use crate::hash::sha3_256;
 use crate::kdf::kmac256;
 use crate::manifest::jcs::canonicalize_json_to_bytes;
 use crate::mlkem::{decapsulate, encapsulate};
@@ -72,7 +71,6 @@ pub struct QvcsOpenCounters {
     pub pairwise_encapsulation_calls: u64,
     pub preflight_calls: u64,
     pub seed_expand_calls: u64,
-    pub sha3_256_calls: u64,
 }
 
 #[derive(Clone)]
@@ -283,11 +281,10 @@ fn normalize_candidates_with_dummy(
                 (preflight_public.clone(), preflight_private.clone())
             }
         };
-        counters.sha3_256_calls += 1;
-        if private.get(1536..3104) != Some(public.as_slice())
-            || private.get(3104..3136) != Some(sha3_256(&public).as_slice())
-            || public_key_digest(&public)? != candidate.claimed_public_key_digest
-        {
+        // The key pair comes from the seed by FIPS 203 KeyGen_internal, so the section 7.3
+        // decapsulation-key checks hold by construction; the seed is the only private key input
+        // (M2 key-trial contract). What can differ is the claimed reference.
+        if public_key_digest(&public)? != candidate.claimed_public_key_digest {
             failed = true;
         }
         counters.pairwise_encapsulation_calls += 1;

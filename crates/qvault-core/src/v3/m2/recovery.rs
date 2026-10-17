@@ -1496,7 +1496,6 @@ fn accumulate_qvcs_counters(
     add!(pairwise_encapsulation_calls);
     add!(preflight_calls);
     add!(seed_expand_calls);
-    add!(sha3_256_calls);
     Ok(())
 }
 

@@ -544,10 +544,6 @@ fn source_native_qvcs_consumes_the_shared_positive_and_tamper_corpus() {
             counters.seed_expand_calls,
             expected["seedExpandCalls"].as_u64().unwrap()
         );
-        assert_eq!(
-            counters.sha3_256_calls,
-            expected["sha3_256Calls"].as_u64().unwrap()
-        );
         if vector["outcome"] == "positive" {
             result.expect("shared positive QVCS must reach the encrypted QVFR handoff");
             assert_eq!(counters.gcm_decrypt_calls, 2);

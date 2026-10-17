@@ -725,7 +725,6 @@ fn physically_recovers_and_transactionally_publishes_the_advertised_8_mib_maximu
             "pairwiseEncapsulationCalls": counters.qvcs_open.pairwise_encapsulation_calls,
             "preflightCalls": counters.qvcs_open.preflight_calls,
             "seedExpandCalls": counters.qvcs_open.seed_expand_calls,
-            "sha3256Calls": counters.qvcs_open.sha3_256_calls,
         },
         "qvfrSpool": {
             "decryptCalls": counters.source_qvfr_spool.decrypt_calls,
