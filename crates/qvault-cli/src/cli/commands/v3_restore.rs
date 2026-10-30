@@ -125,6 +125,8 @@ mod unix {
         ResourceLimit,
         UnsupportedGeneration,
         UnsupportedSuite,
+        Unreadable,
+        Unsupported,
     }
 
     impl InputStatus {
@@ -138,6 +140,8 @@ mod unix {
                 Self::ResourceLimit => "resource-limit",
                 Self::UnsupportedGeneration => "unsupported-generation",
                 Self::UnsupportedSuite => "unsupported-suite",
+                Self::Unreadable => "unreadable",
+                Self::Unsupported => "unsupported",
             }
         }
 
@@ -739,20 +743,15 @@ mod unix {
         }
     }
 
-    fn classify(source: &mut FileSource, position: usize) -> Result<CapsuleKind> {
+    /// The kind from the clear four-byte framing; `None` is not a V3 capsule.
+    fn classify(source: &mut FileSource) -> Result<Option<CapsuleKind>, ByteSourceError> {
         let mut magic = [0_u8; 4];
-        let count = source
-            .read_at(0, &mut magic)
-            .map_err(|_| refuse(format!("capsule {position}: input is unreadable")))?;
-        match (count, &magic) {
-            (4, magic) if magic == QVCS_MAGIC => Ok(CapsuleKind::Sealed),
-            (4, magic) if magic == QVCT_MAGIC => Ok(CapsuleKind::Transparent),
-            _ => Err(coded(
-                QvCode::UnsupportedFormat,
-                format!("capsule {position} is not a V3 capsule"),
-            )
-            .into()),
-        }
+        let count = source.read_at(0, &mut magic)?;
+        Ok(match (count, &magic) {
+            (4, magic) if magic == QVCS_MAGIC => Some(CapsuleKind::Sealed),
+            (4, magic) if magic == QVCT_MAGIC => Some(CapsuleKind::Transparent),
+            _ => None,
+        })
     }
 
     /// A sealed carrier that no supplied key opens fails closed to this one class.
@@ -824,7 +823,7 @@ mod unix {
         }
     }
 
-    /// Every input alone, in the caller's order: its framing, then whether it is a
+    /// Every held input alone, in the caller's order: its framing, then whether it is a
     /// byte-identical copy of an earlier input, then whether it opens and is not a
     /// second carrier of an inner capsule already opened. This lowers no threshold
     /// and searches no subset: what opens is all that the recovery is given.
@@ -833,13 +832,14 @@ mod unix {
     fn classify_inputs<S: ExploratoryTransactionalStore>(
         kind: CapsuleKind,
         sources: &mut [FileSource],
+        positions: &[usize],
         candidates: &[QvcsCandidate<'_>],
         mut probe_store: impl FnMut(usize) -> SpoolOperationResult<S>,
         statuses: &mut [InputStatus],
     ) -> Result<()> {
         let mut copies: Vec<[u8; 64]> = Vec::new();
         let mut identities: Vec<[u8; 64]> = Vec::new();
-        for (position, source) in sources.iter_mut().enumerate() {
+        for (source, &position) in sources.iter_mut().zip(positions) {
             let framing = match kind {
                 CapsuleKind::Sealed => read_qvcs_structure_source(source, || false).map(|_| ()),
                 CapsuleKind::Transparent => read_qvct_source(source, || false).map(|_| ()),
@@ -1170,47 +1170,86 @@ mod unix {
     }
 
     /// The pin and the capsules, read and classified before any key or stage.
+    /// `sources` and `inputs` hold only the capsules that can be used at all;
+    /// `positions` maps each to the caller's own position, and `statuses` already
+    /// names every other position.
     struct Loaded {
         intent: RecoveryIntent,
         sources: Vec<FileSource>,
         inputs: Vec<(File, FileIdentity)>,
+        positions: Vec<usize>,
+        statuses: Vec<InputStatus>,
         kind: CapsuleKind,
     }
 
-    fn load_inputs(capsule_paths: &[PathBuf], intent_path: &Path) -> Result<Loaded> {
+    /// A capsule that cannot be used on its own is a status, never a refusal of
+    /// the whole command. A mix of kinds and a run with nothing usable still are.
+    fn load_inputs(
+        capsule_paths: &[PathBuf],
+        intent_path: &Path,
+        ctx: CliContext,
+    ) -> Result<Loaded> {
         let count = capsule_paths.len();
         let intent_bytes = read_control(intent_path, "intent")?;
         let intent = RecoveryIntent::from_canonical_json(&intent_bytes, || false)
             .map_err(|_| refuse("intent: not a canonical RecoveryIntent"))?;
+        let mut statuses = vec![InputStatus::NotEvaluated; count];
         let mut sources = Vec::with_capacity(count);
         let mut inputs = Vec::with_capacity(count);
+        let mut positions = Vec::with_capacity(count);
         let mut kinds = Vec::with_capacity(count);
-        for (index, path) in capsule_paths.iter().enumerate() {
-            let role = format!("capsule {}", index + 1);
-            let (file, identity) = open_regular(path, &role, MAXIMUM_CAPSULE_BYTES)?;
+        for (position, path) in capsule_paths.iter().enumerate() {
+            let role = format!("capsule {}", position + 1);
+            let Ok((file, identity)) = open_regular(path, &role, MAXIMUM_CAPSULE_BYTES) else {
+                statuses[position] = InputStatus::Unreadable;
+                continue;
+            };
             if inputs.iter().any(|(_, seen): &(File, FileIdentity)| {
                 seen.device == identity.device && seen.inode == identity.inode
             }) {
-                return Err(refuse(format!("{role}: the same file was supplied twice")));
+                statuses[position] = InputStatus::Duplicate;
+                continue;
             }
-            inputs.push((file.try_clone().context("input cannot be held")?, identity));
+            let held = file.try_clone().context("input cannot be held")?;
             let mut source = FileSource {
                 length: identity.length,
                 file,
             };
-            kinds.push(classify(&mut source, index + 1)?);
-            sources.push(source);
+            match classify(&mut source) {
+                Err(_) => statuses[position] = InputStatus::Unreadable,
+                Ok(None) => statuses[position] = InputStatus::Unsupported,
+                Ok(Some(kind)) => {
+                    inputs.push((held, identity));
+                    sources.push(source);
+                    positions.push(position);
+                    kinds.push(kind);
+                }
+            }
         }
-        let kind = kinds[0];
+        let Some(&kind) = kinds.first() else {
+            return Err(refusal(
+                coded(
+                    QvCode::RestoreFailed,
+                    "v3 restore refused: locked-or-incomplete",
+                )
+                .into(),
+                &statuses,
+                ctx,
+            ));
+        };
         if kinds.iter().any(|candidate| *candidate != kind) {
-            return Err(refuse(
-                "capsules of different kinds cannot be restored together",
+            return Err(refusal(
+                refuse("capsules of different kinds cannot be restored together"),
+                &statuses,
+                ctx,
             ));
         }
         Ok(Loaded {
             intent,
             sources,
             inputs,
+            positions,
+            statuses,
             kind,
         })
     }
@@ -1290,12 +1329,13 @@ mod unix {
     /// Only what opened is given to the recovery, in the caller's order.
     fn opened_sources<'a>(
         sources: &'a mut [FileSource],
+        positions: &[usize],
         statuses: &[InputStatus],
     ) -> Vec<&'a mut dyn ExploratoryImmutableByteSource> {
         sources
             .iter_mut()
-            .zip(statuses)
-            .filter(|(_, status)| **status == InputStatus::Opened)
+            .zip(positions)
+            .filter(|(_, position)| statuses[**position] == InputStatus::Opened)
             .map(|(source, _)| source as &mut dyn ExploratoryImmutableByteSource)
             .collect()
     }
@@ -1335,8 +1375,10 @@ mod unix {
             intent,
             mut sources,
             inputs,
+            positions,
+            mut statuses,
             kind,
-        } = load_inputs(capsule_paths, intent_path)?;
+        } = load_inputs(capsule_paths, intent_path, ctx)?;
         let (candidate_material, key_label) = resolve_key(kind, key)?;
 
         let staging = Staging::create(&parent)?;
@@ -1358,10 +1400,10 @@ mod unix {
                 path,
             })
         };
-        let mut statuses = vec![InputStatus::NotEvaluated; count];
         if let Err(error) = classify_inputs(
             kind,
             &mut sources,
+            &positions,
             &candidates,
             |position| file_store(spool_directory.join(format!("probe-{position}.spool"))),
             &mut statuses,
@@ -1389,7 +1431,7 @@ mod unix {
             cleanup_incomplete: false,
             entry_bytes: 0,
         };
-        let mut source_refs = opened_sources(&mut sources, &statuses);
+        let mut source_refs = opened_sources(&mut sources, &positions, &statuses);
         let create_store = |purpose: SpoolPurpose, index: usize| {
             file_store(spool_directory.join(format!("{}-{index}.spool", purpose.as_str())))
         };
@@ -1465,15 +1507,17 @@ mod unix {
             intent,
             mut sources,
             inputs,
+            positions,
+            mut statuses,
             kind,
-        } = load_inputs(capsule_paths, intent_path)?;
+        } = load_inputs(capsule_paths, intent_path, ctx)?;
         let (candidate_material, _) = resolve_key(kind, key)?;
         let candidates = candidates_of(&candidate_material)?;
         let memory = Rc::new(Cell::new(DRILL_MEMORY_BYTES));
-        let mut statuses = vec![InputStatus::NotEvaluated; count];
         if let Err(error) = classify_inputs(
             kind,
             &mut sources,
+            &positions,
             &candidates,
             |_| Ok(MemoryStore::new(&memory)),
             &mut statuses,
@@ -1486,7 +1530,7 @@ mod unix {
         };
         let mut cause = None;
         if statuses.contains(&InputStatus::Opened) {
-            let mut source_refs = opened_sources(&mut sources, &statuses);
+            let mut source_refs = opened_sources(&mut sources, &positions, &statuses);
             let recovered = run_recovery(
                 &mut source_refs,
                 &candidates,
@@ -1746,6 +1790,8 @@ mod unix {
                 capsules[0].clone(),
                 corpus().join("recovery-pipeline/positive-capsule-1.qvic"),
             ];
+            // A bare inner capsule is `unsupported` and excluded; the one sealed capsule
+            // left is below the threshold.
             assert!(message(restore_with(
                 &mixed,
                 &transparent_pin,
@@ -1753,7 +1799,7 @@ mod unix {
                 prepared(&key),
                 context()
             ))
-            .contains("is not a V3 capsule"));
+            .contains("locked-or-incomplete"));
             assert!(!output.exists());
             let staging_left = fs::read_dir(&scratch.0)
                 .expect("listing")

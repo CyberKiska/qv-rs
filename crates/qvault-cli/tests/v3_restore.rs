@@ -409,17 +409,27 @@ fn an_existing_destination_is_never_replaced() {
 }
 
 #[test]
-fn symbolic_links_and_dot_segments_are_refused_for_every_input_and_the_output() {
+fn symbolic_links_and_dot_segments_refuse_the_pin_and_the_output_and_exclude_a_capsule() {
     let scratch = Scratch::new("links");
     let set = distribution(&scratch);
     let out_dir = scratch.private_dir("out");
     let output = out_dir.join("restored");
+    // A capsule that is, or lies behind, a symbolic link or has a dot segment is
+    // `unreadable`: the others suffice, or the run has nothing usable left.
     let alias_capsule = scratch.path("alias.qvct");
     symlink(&set.capsules[0], &alias_capsule).expect("link");
-    refused(
-        &restore(&[&alias_capsule, &set.capsules[1]], &set.pin, &output),
-        "symbolic-link",
+    let linked = out_dir.join("linked");
+    let result = restore(
+        &[&alias_capsule, &set.capsules[1], &set.capsules[2]],
+        &set.pin,
+        &linked,
     );
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(statuses(&result), ["unreadable", "opened", "opened"]);
+    assert_eq!(fs::read(&linked).expect("output"), EXPECTED);
+    let result = restore(&[&alias_capsule, &set.capsules[1]], &set.pin, &output);
+    refused(&result, "locked-or-incomplete");
+    assert_eq!(statuses(&result), ["unreadable", "opened"]);
     let alias_pin = scratch.path("alias-pin.json");
     symlink(&set.pin, &alias_pin).expect("link");
     refused(
@@ -438,17 +448,26 @@ fn symbolic_links_and_dot_segments_are_refused_for_every_input_and_the_output() 
     );
     let alias_ancestor = scratch.path("alias-ancestor");
     symlink(&scratch.0, &alias_ancestor).expect("link");
-    refused(
-        &restore(
-            &[
-                alias_ancestor.join("capsule-0.qvct"),
-                alias_ancestor.join("capsule-1.qvct"),
-            ],
-            &set.pin,
-            &output,
-        ),
-        "symbolic-link",
+    let result = restore(
+        &[
+            alias_ancestor.join("capsule-0.qvct"),
+            alias_ancestor.join("capsule-1.qvct"),
+        ],
+        &set.pin,
+        &output,
     );
+    refused(&result, "locked-or-incomplete");
+    assert_eq!(statuses(&result), ["unreadable", "unreadable"]);
+    let dotted_capsule = PathBuf::from(format!("{}/out/../capsule-0.qvct", scratch.0.display()));
+    let dotted_output = out_dir.join("dotted");
+    let result = restore(
+        &[&dotted_capsule, &set.capsules[1], &set.capsules[2]],
+        &set.pin,
+        &dotted_output,
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(statuses(&result), ["unreadable", "opened", "opened"]);
+    assert_eq!(fs::read(&dotted_output).expect("output"), EXPECTED);
     let dotted = format!("{}/out/../out/restored", scratch.0.display());
     refused(
         &restore(&set.capsules[..2], &set.pin, Path::new(&dotted)),
@@ -503,7 +522,9 @@ fn capsule_kind_comes_from_clear_framing_and_nothing_is_guessed() {
     let output = out_dir.join("restored");
     let inner =
         fs::read(corpus().join("recovery-pipeline/positive-capsule-0.qvic")).expect("capsule");
-    // A bare inner capsule, an arbitrary file and an empty file are not V3 capsules.
+    // A bare inner capsule, an arbitrary file and an empty file are not V3 capsules:
+    // `unsupported`. One capsule alone is below the threshold; with enough left, the
+    // input changes nothing.
     for (name, bytes) in [
         ("bare.qvic", inner.clone()),
         ("text.bin", b"not a capsule at all".to_vec()),
@@ -511,10 +532,22 @@ fn capsule_kind_comes_from_clear_framing_and_nothing_is_guessed() {
     ] {
         let path = scratch.path(name);
         fs::write(&path, bytes).expect("input");
-        refused(
-            &restore(&[&set.capsules[0], &path], &set.pin, &output),
-            "is not a V3 capsule",
+        let result = restore(&[&set.capsules[0], &path], &set.pin, &output);
+        refused(&result, "locked-or-incomplete");
+        assert_eq!(statuses(&result), ["opened", "unsupported"], "{name}");
+        let restored = out_dir.join(format!("with-{name}"));
+        let result = restore(
+            &[&set.capsules[0], &set.capsules[1], &path],
+            &set.pin,
+            &restored,
         );
+        assert!(result.status.success(), "{name}: {result:?}");
+        assert_eq!(
+            statuses(&result),
+            ["opened", "opened", "unsupported"],
+            "{name}"
+        );
+        assert_eq!(fs::read(&restored).expect("output"), EXPECTED, "{name}");
     }
     // Sealed and transparent capsules cannot be mixed.
     let sealed = corpus().join("sealed-recovery/capsule-0.qvcs");
@@ -525,10 +558,9 @@ fn capsule_kind_comes_from_clear_framing_and_nothing_is_guessed() {
     // The old (V2) container family is simply unsupported.
     let predecessor = scratch.path("old.qcont");
     fs::write(&predecessor, b"QVqcont-7 predecessor bytes").expect("input");
-    refused(
-        &restore(&[&set.capsules[0], &predecessor], &set.pin, &output),
-        "is not a V3 capsule",
-    );
+    let result = restore(&[&set.capsules[0], &predecessor], &set.pin, &output);
+    refused(&result, "locked-or-incomplete");
+    assert_eq!(statuses(&result), ["opened", "unsupported"]);
     assert!(!output.exists());
     assert!(scratch.leftovers().is_empty());
 }
@@ -590,19 +622,27 @@ fn control_inputs_are_bounded_and_strictly_canonical() {
         &restore(&set.capsules[..2], &scratch.path("absent.json"), &output),
         "intent",
     );
+    // The same file twice, also by hard link, is one capsule: the second is `duplicate`.
     let capsules: Vec<&PathBuf> = std::iter::repeat_n(&set.capsules[0], 2).collect();
-    refused(
-        &restore(&capsules, &set.pin, &output),
-        "same file was supplied twice",
-    );
+    let result = restore(&capsules, &set.pin, &output);
+    refused(&result, "locked-or-incomplete");
+    assert_eq!(statuses(&result), ["opened", "duplicate"]);
     let too_many: Vec<&PathBuf> = (0..17).map(|_| &set.capsules[0]).collect();
     refused(&restore(&too_many, &set.pin, &output), "between 2 and 16");
     let hard_link = scratch.path("hard-link.qvct");
     fs::hard_link(&set.capsules[0], &hard_link).expect("hard link");
-    refused(
-        &restore(&[&set.capsules[0], &hard_link], &set.pin, &output),
-        "same file was supplied twice",
+    let result = restore(&[&set.capsules[0], &hard_link], &set.pin, &output);
+    refused(&result, "locked-or-incomplete");
+    assert_eq!(statuses(&result), ["opened", "duplicate"]);
+    let restored = out_dir.join("with-hard-link");
+    let result = restore(
+        &[&set.capsules[0], &hard_link, &set.capsules[1]],
+        &set.pin,
+        &restored,
     );
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(statuses(&result), ["opened", "duplicate", "opened"]);
+    assert_eq!(fs::read(&restored).expect("output"), EXPECTED);
     assert!(!output.exists());
     assert!(scratch.leftovers().is_empty());
 }
@@ -943,10 +983,11 @@ fn the_drill_refuses_unusable_arguments_like_the_restore() {
     let set = distribution(&scratch);
     let too_many: Vec<&PathBuf> = (0..17).map(|_| &set.capsules[0]).collect();
     refused(&verify(&too_many, &set.pin, &scratch.0), "between 1 and 16");
-    refused(
-        &verify(&[&set.capsules[0], &set.capsules[0]], &set.pin, &scratch.0),
-        "same file was supplied twice",
-    );
+    // The same file twice is one capsule: the second is `duplicate`, and one is below the threshold.
+    let result = verify(&[&set.capsules[0], &set.capsules[0]], &set.pin, &scratch.0);
+    let value = drill_report(&result, false);
+    assert_eq!(value["error"], "locked-or-incomplete");
+    assert_eq!(statuses(&result), ["opened", "duplicate"]);
     let sealed = corpus().join("sealed-recovery/capsule-0.qvcs");
     refused(
         &verify(&[&set.capsules[0], &sealed], &set.pin, &scratch.0),
@@ -958,7 +999,10 @@ fn the_drill_refuses_unusable_arguments_like_the_restore() {
     );
     let alias = scratch.path("alias.qvct");
     symlink(&set.capsules[0], &alias).expect("link");
-    refused(&verify(&[&alias], &set.pin, &scratch.0), "symbolic-link");
+    // A symbolic-link capsule is `unreadable`; with nothing usable left the run is refused.
+    let result = verify(&[&alias], &set.pin, &scratch.0);
+    refused(&result, "locked-or-incomplete");
+    assert_eq!(statuses(&result), ["unreadable"]);
     refused(
         &verify(&set.capsules[..1], &scratch.path("absent.json"), &scratch.0),
         "intent",

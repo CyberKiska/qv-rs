@@ -4,7 +4,7 @@
 //! Every expectation comes from the contract, never from running either reader.
 use std::fs::{self, DirBuilder};
 use std::io::Write;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -306,4 +306,108 @@ fn the_pin_of_another_kit_is_unanchored_for_every_case() {
         .expect("error")
         .contains("unanchored"));
     assert!(!scratch.0.join("restored").exists());
+}
+
+/// A copy of owner capsule 3 inside `scratch`, changed by `edit`.
+fn damaged_copy(scratch: &Scratch, name: &str, edit: impl FnOnce(&mut Vec<u8>)) -> PathBuf {
+    let mut bytes = fs::read(&owner().capsules[2]).expect("capsule 3");
+    edit(&mut bytes);
+    let path = scratch.0.join(name);
+    fs::write(&path, bytes).expect("copy");
+    path
+}
+
+#[test]
+fn unreadable_non_v3_and_repeated_inputs_are_excluded_not_refused() {
+    let scratch = Scratch::new("exclusion");
+    let kit = owner();
+    let key = [&kit.keys[0]];
+    let (one, two) = (kit.capsules[0].as_path(), kit.capsules[1].as_path());
+    let restore =
+        |name: &str, capsules: &[&Path]| restored(&scratch, name, capsules, &key, &kit.pin);
+
+    let damaged_magic = damaged_copy(&scratch, "magic.qvcs", |bytes| bytes[0] ^= 0x01);
+    let result = restore("magic", &[one, two, &damaged_magic]);
+    assert_eq!(statuses(&result), ["opened", "opened", "unsupported"]);
+
+    let empty = damaged_copy(&scratch, "empty.qvcs", |bytes| bytes.clear());
+    let result = restore("empty", &[one, two, &empty]);
+    assert_eq!(statuses(&result), ["opened", "opened", "unsupported"]);
+
+    let missing = scratch.0.join("missing.qvcs");
+    let result = restore("missing", &[one, two, &missing]);
+    assert_eq!(statuses(&result), ["opened", "opened", "unreadable"]);
+
+    let locked = damaged_copy(&scratch, "locked.qvcs", |_| {});
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
+    // The superuser reads a mode 000 file; there is then nothing to show.
+    if fs::File::open(&locked).is_err() {
+        let result = restore("locked", &[one, two, &locked]);
+        assert_eq!(statuses(&result), ["opened", "opened", "unreadable"]);
+    }
+
+    // The same file supplied twice is one capsule, whatever the position.
+    let result = restore("same-file", &[one, one, two]);
+    assert_eq!(statuses(&result), ["opened", "duplicate", "opened"]);
+
+    let truncated = damaged_copy(&scratch, "short.qvcs", |bytes| bytes.truncate(100));
+    let drill = run(
+        "verify",
+        &[one, &damaged_magic, &truncated],
+        &key,
+        &kit.pin,
+        None,
+    );
+    assert_eq!(drill.status.code(), Some(1), "{drill:?}");
+    assert_eq!(report(&drill)["recoverable"], false);
+    assert_eq!(report(&drill)["error"], "locked-or-incomplete");
+    assert_eq!(
+        statuses(&drill),
+        ["opened", "unsupported", "format-invalid"]
+    );
+}
+
+#[test]
+fn a_run_with_no_readable_v3_capsule_or_with_mixed_kinds_is_refused_with_its_statuses() {
+    let scratch = Scratch::new("refusals");
+    let kit = owner();
+    let key = [&kit.keys[0]];
+    let empty = damaged_copy(&scratch, "empty.qvcs", |bytes| bytes.clear());
+    let missing = scratch.0.join("missing.qvcs");
+    let output = scratch.0.join("restored");
+    let result = run(
+        "restore",
+        &[&empty, &missing],
+        &key,
+        &kit.pin,
+        Some(&output),
+    );
+    assert!(!result.status.success(), "{result:?}");
+    assert_eq!(statuses(&result), ["unsupported", "unreadable"]);
+    assert!(report(&result)["error"]
+        .as_str()
+        .expect("error")
+        .contains("locked-or-incomplete"));
+    assert!(!output.exists());
+
+    let drill = run("verify", &[&empty, &missing], &key, &kit.pin, None);
+    assert!(!drill.status.success(), "{drill:?}");
+    assert_eq!(statuses(&drill), ["unsupported", "unreadable"]);
+
+    // A sealed and a transparent capsule are never recovered together.
+    let mixed = [
+        kit.capsules[0].as_path(),
+        transparent().capsules[0].as_path(),
+    ]
+    .map(Path::to_path_buf);
+    let result = run(
+        "restore",
+        &[&mixed[0], &mixed[1]],
+        &key,
+        &kit.pin,
+        Some(&output),
+    );
+    assert!(!result.status.success(), "{result:?}");
+    assert_eq!(statuses(&result), ["not-evaluated", "not-evaluated"]);
+    assert!(!output.exists());
 }
