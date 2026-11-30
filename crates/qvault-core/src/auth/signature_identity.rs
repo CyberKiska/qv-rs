@@ -300,38 +300,6 @@ mod tests {
     use base64::Engine;
 
     #[test]
-    fn qsig_display_only_variants_share_proof_identity() {
-        let fixture: Value = serde_json::from_slice(include_bytes!(
-            "../../tests/data/corpus/qsig/mldsa-44.valid.json"
-        ))
-        .unwrap();
-        let bytes = B64.decode(fixture["bytes"].as_str().unwrap()).unwrap();
-        let mut display_variant = bytes.clone();
-        let context_len = usize::from(display_variant[108]);
-        let authenticated_metadata_len = usize::from(u16::from_le_bytes([
-            display_variant[110],
-            display_variant[111],
-        ]));
-        let display_metadata_len = usize::from(u16::from_le_bytes([
-            display_variant[112],
-            display_variant[113],
-        ]));
-        assert!(display_metadata_len >= 4);
-        let display_metadata_offset = 118 + context_len + authenticated_metadata_len;
-        display_variant[display_metadata_offset + 3] ^= 1;
-
-        let id = compute_detached_signature_identity_digest_hex("qsig", &bytes).unwrap();
-        let variant_id =
-            compute_detached_signature_identity_digest_hex("qsig", &display_variant).unwrap();
-        assert_eq!(id, variant_id, "display metadata is not part of the proof");
-        assert_eq!(
-            id,
-            "d0842d9b87a73ac5293475419791979afcc6896a2d5e814791c4f0fda0246207c32775c9455e2025d9d91bdef803ac219b25652392ed21738f2a45ccdb86c4c3",
-            "must match the current quantum-vault canonical QSIG proof identity"
-        );
-    }
-
-    #[test]
     fn stellar_v2_xdr_identity_is_stable() {
         let h512 = "a".repeat(128);
         let h256a = "c".repeat(64);

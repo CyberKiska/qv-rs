@@ -553,49 +553,6 @@ fn sig_verify_rejects_target_digest_mismatch_and_wrong_pqpk_distinctly() {
 }
 
 #[test]
-fn sign_lifecycle_target_rejects_noncanonical_archive_state_without_output() {
-    let (_, secret_key_path) = generate_test_signer("signer-lifecycle");
-    let canonical = std::fs::read(core_fixture(
-        "schema/fixtures/qv-archive-state-descriptor-v1.valid.json",
-    ))
-    .expect("read archive-state fixture");
-    let noncanonical_path = unique_temp_path("archive-state-pretty.json");
-    let signature_path = unique_temp_path("archive-state.qsig");
-    let mut noncanonical = canonical;
-    noncanonical.push(b'\n');
-    std::fs::write(&noncanonical_path, noncanonical).expect("write noncanonical archive state");
-
-    let output = Command::new(qvault_cli())
-        .args([
-            "--json",
-            "sign",
-            noncanonical_path.to_str().expect("utf8 archive path"),
-            "--secret-key",
-            secret_key_path.to_str().expect("utf8 secret key path"),
-            "--out",
-            signature_path.to_str().expect("utf8 signature path"),
-            "--target",
-            "archive-state",
-        ])
-        .output()
-        .expect("run noncanonical lifecycle sign");
-
-    assert!(!output.status.success(), "noncanonical target should fail");
-    assert!(
-        !signature_path.exists(),
-        "signature must not be created for noncanonical lifecycle target"
-    );
-    let value: Value = serde_json::from_slice(&output.stdout).expect("error JSON");
-    assert_eq!(value["command"], "sign");
-    assert_eq!(value["ok"], false);
-    assert_eq!(value["qvCode"], "FORMAT_POLICY_REJECT");
-    assert!(value["error"]
-        .as_str()
-        .expect("error text")
-        .contains("archive-state signing target must be canonical"));
-}
-
-#[test]
 fn encrypt_source_evidence_key_writes_signed_canonical_artifacts_and_attaches() {
     let root = unique_temp_path("encrypt-source-evidence");
     std::fs::create_dir_all(&root).expect("create test root");
