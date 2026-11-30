@@ -1,5 +1,4 @@
-use sha2::{Digest, Sha256};
-use sha3::{Sha3_256, Sha3_512};
+use sha3::{Digest, Sha3_256, Sha3_512};
 use zeroize::ZeroizeOnDrop;
 
 const _: fn() = || {
@@ -8,16 +7,6 @@ const _: fn() = || {
     require_zeroize_on_drop::<Sha3_256>();
     require_zeroize_on_drop::<Sha3_512>();
 };
-
-pub fn sha256(bytes: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hasher.finalize().into()
-}
-
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(sha256(bytes))
-}
 
 pub fn sha3_256(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = Sha3_256::new();

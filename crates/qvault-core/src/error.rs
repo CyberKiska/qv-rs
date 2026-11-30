@@ -1,4 +1,4 @@
-use thiserror::Error;
+use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QvCode {
@@ -44,16 +44,44 @@ impl QvCode {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug)]
 pub enum QvError {
-    #[error("{0}")]
     Message(String),
-    #[error("{message}")]
     Coded { code: QvCode, message: String },
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("JSON error: {0}")]
-    Json(#[from] serde_json::Error),
+    Io(std::io::Error),
+    Json(serde_json::Error),
+}
+
+impl fmt::Display for QvError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Message(message) | Self::Coded { message, .. } => f.write_str(message),
+            Self::Io(error) => write!(f, "I/O error: {error}"),
+            Self::Json(error) => write!(f, "JSON error: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for QvError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Json(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for QvError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<serde_json::Error> for QvError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Json(error)
+    }
 }
 
 impl QvError {

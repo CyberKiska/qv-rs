@@ -279,3 +279,22 @@ fn inspection_never_changes_its_inputs() {
         before.modified().expect("mtime")
     );
 }
+
+#[test]
+fn retired_top_level_commands_fail_at_argument_parsing() {
+    for command in [
+        "keygen", "encrypt", "split", "inspect", "verify", "restore", "reshare",
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_qvault-cli"))
+            .args(["--json", command])
+            .output()
+            .expect("run CLI");
+        assert_eq!(result.status.code(), Some(2), "{command}");
+        let error: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(error["qvCode"], "USAGE");
+        assert!(error["error"]
+            .as_str()
+            .unwrap()
+            .contains("unrecognized subcommand"));
+    }
+}

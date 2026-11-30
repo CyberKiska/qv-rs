@@ -1712,8 +1712,6 @@ mod unix {
             CliContext {
                 json: false,
                 quiet: true,
-                allow_symlink: false,
-                max_shard_input_bytes: 1,
             }
         }
 

@@ -42,7 +42,7 @@ pub(crate) fn map_qv_code_to_exit(code: QvCode) -> i32 {
     }
 }
 
-pub(crate) fn exit_code(error: &anyhow::Error) -> i32 {
+pub fn exit_code(error: &anyhow::Error) -> i32 {
     if let Some(status) = reported_exit_status(error) {
         return status;
     }
@@ -60,7 +60,7 @@ pub(crate) fn exit_code(error: &anyhow::Error) -> i32 {
     }
 }
 
-pub(crate) fn emit_error(error: &anyhow::Error) {
+pub fn emit_error(error: &anyhow::Error) {
     if reported_exit_status(error).is_some() {
         return;
     }
@@ -108,28 +108,10 @@ pub(crate) fn json_requested() -> bool {
 }
 
 pub(crate) fn command_name_from_args() -> Value {
-    let commands = [
-        "keygen",
-        "encrypt",
-        "decrypt",
-        "split",
-        "attach",
-        "reshare",
-        "signer-keygen",
-        "sign",
-        "sig-verify",
-        "inspect",
-        "canonicalize",
-        "verify",
-        "restore",
-        "selftest",
-        "version",
-        "v3",
-    ];
     env::args_os()
         .skip(1)
         .filter_map(|arg| arg.into_string().ok())
-        .find(|arg| commands.contains(&arg.as_str()))
+        .find(|arg| arg == "v3")
         .map(Value::String)
         .unwrap_or(Value::Null)
 }
