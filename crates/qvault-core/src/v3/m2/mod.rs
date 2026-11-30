@@ -270,6 +270,6 @@ fn typed_reference(value: &serde_json::Value, object_type: &str) -> M2Result<()>
     Ok(())
 }
 pub use byte_source::{
-    ByteSourceError, ExploratoryImmutableByteSource,
+    sha3_512_source, ByteSourceError, ExploratoryImmutableByteSource,
     READ_MAXIMUM_BYTES as BYTE_SOURCE_READ_MAXIMUM_BYTES,
 };

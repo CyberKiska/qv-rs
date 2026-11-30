@@ -68,13 +68,15 @@ pub(crate) fn read_exact_at<S: ExploratoryImmutableByteSource + ?Sized>(
     validated
 }
 
-pub(crate) fn sha3_512_source<S: ExploratoryImmutableByteSource + ?Sized>(
+/// Hashes the complete source in bounded chunks and clears the read buffer on every exit.
+pub fn sha3_512_source<S: ExploratoryImmutableByteSource + ?Sized>(
     source: &mut S,
     cancel: &mut impl FnMut() -> bool,
 ) -> M2Result<[u8; 64]> {
     let declared_length = source.total_byte_length();
     let mut hasher = Sha3_512::new();
-    let mut chunk = Zeroizing::new(vec![0_u8; READ_MAXIMUM_BYTES]);
+    let chunk_size = declared_length.min(READ_MAXIMUM_BYTES as u64) as usize;
+    let mut chunk = Zeroizing::new(vec![0_u8; chunk_size]);
     let mut offset = 0_u64;
     while offset < declared_length {
         if source.total_byte_length() != declared_length {
@@ -105,18 +107,20 @@ mod tests {
 
     use super::*;
 
-    struct FaultySource {
-        bytes: [u8; 8],
+    struct TestSource<'a> {
+        bytes: &'a [u8],
         fail_after_write: bool,
     }
 
-    impl ExploratoryImmutableByteSource for FaultySource {
+    impl ExploratoryImmutableByteSource for TestSource<'_> {
         fn total_byte_length(&self) -> u64 {
             self.bytes.len() as u64
         }
 
-        fn read_at(&mut self, _: u64, output: &mut [u8]) -> Result<usize, ByteSourceError> {
-            output.copy_from_slice(&self.bytes[..output.len()]);
+        fn read_at(&mut self, offset: u64, output: &mut [u8]) -> Result<usize, ByteSourceError> {
+            assert!(output.len() <= READ_MAXIMUM_BYTES);
+            let start = offset as usize;
+            output.copy_from_slice(&self.bytes[start..start + output.len()]);
             if self.fail_after_write {
                 Err(ByteSourceError)
             } else {
@@ -126,9 +130,23 @@ mod tests {
     }
 
     #[test]
+    fn complete_source_hash_covers_the_short_final_chunk() {
+        let mut bytes = vec![0x5a; READ_MAXIMUM_BYTES + 13];
+        bytes[READ_MAXIMUM_BYTES..].fill(0x2a);
+        let mut source = TestSource {
+            bytes: &bytes,
+            fail_after_write: false,
+        };
+        assert_eq!(
+            sha3_512_source(&mut source, &mut || false).unwrap(),
+            crate::hash::sha3_512(&bytes)
+        );
+    }
+
+    #[test]
     fn wipes_partial_output_on_source_error_and_post_read_cancellation() {
-        let mut source = FaultySource {
-            bytes: [0x5a; 8],
+        let mut source = TestSource {
+            bytes: &[0x5a; 8],
             fail_after_write: true,
         };
         let mut output = [0xa5; 8];

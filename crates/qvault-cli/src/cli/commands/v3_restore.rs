@@ -42,14 +42,13 @@ mod unix {
     use anyhow::{bail, Context, Result};
     use qvault_core::bytes::to_hex;
     use qvault_core::error::{coded, QvCode};
-    use qvault_core::hash::sha3_512;
     use qvault_core::v3::archive_objects::TypedReference;
     use qvault_core::v3::format::{decode_canonical_json, JsonDecoderLimits};
     use qvault_core::v3::m2::{
         open_qvcs_source, read_qvcs_structure_source, read_qvct_source,
         recover_qvcs_sources_to_transactional_publication,
-        recover_qvct_sources_to_transactional_publication, verify_qvct_source, ByteSourceError,
-        ExploratoryImmutableByteSource, ExploratoryQvrpStagedPublication,
+        recover_qvct_sources_to_transactional_publication, sha3_512_source, verify_qvct_source,
+        ByteSourceError, ExploratoryImmutableByteSource, ExploratoryQvrpStagedPublication,
         ExploratoryTransactionalStore, M2Error, M2ErrorCode, M2Result, QvcsCandidate,
         QvcsOpenCounters, QvrpEntryPublicationContext, QvrpPublicationAuthorization,
         RecoveryIntent, RecoveryPublicationCounters, RecoveryPublicationResult,
@@ -763,23 +762,6 @@ mod unix {
         M2ErrorCode::ContextMismatch,
     ];
 
-    fn whole_file_digest(source: &mut FileSource) -> Result<[u8; 64]> {
-        let unreadable = || refuse("capsule: input is unreadable");
-        let mut bytes = vec![0_u8; usize::try_from(source.length).map_err(|_| unreadable())?];
-        let mut offset = 0_usize;
-        while offset < bytes.len() {
-            let end = bytes.len().min(offset + CHUNK);
-            let count = source
-                .read_at(offset as u64, &mut bytes[offset..end])
-                .map_err(|_| unreadable())?;
-            if count != end - offset {
-                return Err(unreadable());
-            }
-            offset = end;
-        }
-        Ok(sha3_512(&bytes))
-    }
-
     /// One input opened alone: its counting identity, or the status that excludes it.
     enum Probe {
         Identity([u8; 64]),
@@ -849,7 +831,8 @@ mod unix {
                     InputStatus::of_failure(error, &[]).ok_or_else(|| recovery_failure(error))?;
                 continue;
             }
-            let digest = whole_file_digest(source)?;
+            let digest = sha3_512_source(source, &mut || false)
+                .map_err(|_| refuse("capsule: input is unreadable"))?;
             if copies.contains(&digest) {
                 statuses[position] = InputStatus::Duplicate;
                 continue;
