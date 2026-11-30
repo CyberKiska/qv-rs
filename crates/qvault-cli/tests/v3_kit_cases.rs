@@ -293,19 +293,34 @@ fn the_pin_of_another_kit_is_unanchored_for_every_case() {
         assert_eq!(statuses(&drill), ["opened", "opened"], "{name}");
     }
     let scratch = Scratch::new("pin");
-    let result = run(
-        "restore",
-        &paths(&owner, &[0, 1]),
-        &owner_key,
-        &custodian.pin,
-        Some(&scratch.0.join("restored")),
-    );
-    assert!(!result.status.success());
+    let destination = scratch.0.join("restored");
+    let restore = || {
+        run(
+            "restore",
+            &paths(&owner, &[0, 1]),
+            &owner_key,
+            &custodian.pin,
+            Some(&destination),
+        )
+    };
+    let result = restore();
+    assert_eq!(result.status.code(), Some(1));
     assert!(report(&result)["error"]
         .as_str()
         .expect("error")
         .contains("unanchored"));
-    assert!(!scratch.0.join("restored").exists());
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
+
+    let original = b"existing destination";
+    fs::write(&destination, original).unwrap();
+    let result = restore();
+    assert_eq!(result.status.code(), Some(9));
+    assert!(report(&result)["error"]
+        .as_str()
+        .expect("error")
+        .contains("destination exists"));
+    assert_eq!(fs::read(&destination).unwrap(), original);
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
 }
 
 /// A copy of owner capsule 3 inside `scratch`, changed by `edit`.
