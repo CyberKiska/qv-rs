@@ -4,24 +4,69 @@ use fips204::traits::{SerDes, Verifier};
 use subtle::ConstantTimeEq;
 
 use crate::v3::archive_objects::signature_input::{
-    read_signature_input, SignatureInput, SIGNATURE_SUITE_ID,
+    read_signature_input, SignatureInput, SIGNATURE_SUITE_ID, SLH_DSA_SIGNATURE_SUITE_ID,
 };
 use crate::v3::archive_objects::TypedReference;
 
 use super::ml_dsa_87_key::{
-    derive_public_key_reference, validate_raw_public_key, PUBLIC_KEY_BYTES,
+    derive_public_key_reference as derive_ml_dsa_reference,
+    validate_raw_public_key as validate_ml_dsa_public_key,
+    PUBLIC_KEY_BYTES as ML_DSA_PUBLIC_KEY_BYTES,
+};
+use super::slh_dsa_sha2_256s_key::{
+    derive_public_key_reference as derive_slh_dsa_reference,
+    validate_raw_public_key as validate_slh_dsa_public_key,
+    PUBLIC_KEY_BYTES as SLH_DSA_PUBLIC_KEY_BYTES,
 };
 
 pub const MAGIC: [u8; 4] = *b"QVSG";
 pub const WRAPPER_VERSION: u16 = 1;
 pub const FORMAT_GENERATION: u16 = 3;
 pub const SUITE_CODE_ML_DSA_87_PURE: u16 = 1;
+pub const SUITE_CODE_SLH_DSA_SHA2_256S_PURE: u16 = 2;
 pub const HEADER_BYTES: usize = 24;
 pub const SIGNATURE_INPUT_MAXIMUM_BYTES: usize = 16_384;
 pub const ML_DSA_87_SIGNATURE_BYTES: usize = 4_627;
-pub const MAXIMUM_BYTES: usize =
-    HEADER_BYTES + SIGNATURE_INPUT_MAXIMUM_BYTES + ML_DSA_87_SIGNATURE_BYTES + PUBLIC_KEY_BYTES;
+pub const SLH_DSA_SHA2_256S_SIGNATURE_BYTES: usize = 29_792;
+pub const MAXIMUM_BYTES: usize = HEADER_BYTES
+    + SIGNATURE_INPUT_MAXIMUM_BYTES
+    + SLH_DSA_SHA2_256S_SIGNATURE_BYTES
+    + SLH_DSA_PUBLIC_KEY_BYTES;
 pub const NATIVE_CONTEXT: &[u8] = &[];
+
+#[derive(Clone, Copy)]
+struct Suite {
+    id: &'static str,
+    public_key_bytes: usize,
+    signature_bytes: usize,
+}
+
+fn suite_for_code(code: u16) -> Option<Suite> {
+    match code {
+        SUITE_CODE_ML_DSA_87_PURE => Some(Suite {
+            id: SIGNATURE_SUITE_ID,
+            public_key_bytes: ML_DSA_PUBLIC_KEY_BYTES,
+            signature_bytes: ML_DSA_87_SIGNATURE_BYTES,
+        }),
+        SUITE_CODE_SLH_DSA_SHA2_256S_PURE => Some(Suite {
+            id: SLH_DSA_SIGNATURE_SUITE_ID,
+            public_key_bytes: SLH_DSA_PUBLIC_KEY_BYTES,
+            signature_bytes: SLH_DSA_SHA2_256S_SIGNATURE_BYTES,
+        }),
+        _ => None,
+    }
+}
+
+fn key_reference(suite_code: u16, key: &[u8]) -> QsigResult<TypedReference> {
+    let reference = match suite_code {
+        SUITE_CODE_ML_DSA_87_PURE => derive_ml_dsa_reference(key).map(|value| value.reference),
+        SUITE_CODE_SLH_DSA_SHA2_256S_PURE => {
+            derive_slh_dsa_reference(key).map(|value| value.reference)
+        }
+        _ => return fail(QsigErrorCode::UnsupportedSuite),
+    };
+    reference.map_err(|_| QsigError::new(QsigErrorCode::KeyReferenceMismatch))
+}
 
 const FLAG_EMBEDDED_RAW_PUBLIC_KEY: u16 = 1;
 const KNOWN_FLAGS: u16 = FLAG_EMBEDDED_RAW_PUBLIC_KEY;
@@ -100,13 +145,13 @@ pub struct InspectedQsig {
     pub carrier_bytes: Vec<u8>,
     pub conforming_bytes_enabled: bool,
     pub context_mode: &'static str,
-    pub embedded_public_key: Option<[u8; PUBLIC_KEY_BYTES]>,
+    pub embedded_public_key: Option<Vec<u8>>,
     pub flags: u16,
     pub format_generation: u16,
     pub production_eligible: bool,
     pub purpose_eligibility: &'static str,
     pub release_eligible: bool,
-    pub signature: [u8; ML_DSA_87_SIGNATURE_BYTES],
+    pub signature: Vec<u8>,
     pub signature_input: SignatureInput,
     pub signature_math: &'static str,
     pub signature_suite: &'static str,
@@ -127,6 +172,9 @@ pub struct VerificationReport {
     pub purpose_eligibility: &'static str,
     pub release_eligible: bool,
     pub signature_math: &'static str,
+    pub algorithm_eligibility: &'static str,
+    pub signer_trust: &'static str,
+    pub authorization_decision: &'static str,
     pub signer_identity: &'static str,
     pub status: &'static str,
     pub valid: bool,
@@ -179,9 +227,8 @@ pub fn inspect_qsig(bytes: &[u8]) -> QsigResult<InspectedQsig> {
         return fail(QsigErrorCode::FormatInvalid);
     }
     let suite_code = u16be(bytes, 10)?;
-    if suite_code != SUITE_CODE_ML_DSA_87_PURE {
-        return fail(QsigErrorCode::UnsupportedSuite);
-    }
+    let suite = suite_for_code(suite_code)
+        .ok_or_else(|| QsigError::new(QsigErrorCode::UnsupportedSuite))?;
     let signature_input_length = u32be(bytes, 12)?;
     let signature_length = u32be(bytes, 16)?;
     let public_key_length = u32be(bytes, 20)?;
@@ -189,8 +236,8 @@ pub fn inspect_qsig(bytes: &[u8]) -> QsigResult<InspectedQsig> {
     if signature_input_length == 0 || signature_input_length > SIGNATURE_INPUT_MAXIMUM_BYTES {
         return fail(QsigErrorCode::ResourceLimit);
     }
-    if signature_length != ML_DSA_87_SIGNATURE_BYTES
-        || (has_embedded_key && public_key_length != PUBLIC_KEY_BYTES)
+    if signature_length != suite.signature_bytes
+        || (has_embedded_key && public_key_length != suite.public_key_bytes)
         || (!has_embedded_key && public_key_length != 0)
     {
         return fail(QsigErrorCode::FormatInvalid);
@@ -224,19 +271,16 @@ pub fn inspect_qsig(bytes: &[u8]) -> QsigResult<InspectedQsig> {
         .value
         .get("signatureSuite")
         .and_then(serde_json::Value::as_str)
-        != Some(SIGNATURE_SUITE_ID)
+        != Some(suite.id)
     {
         return fail(QsigErrorCode::UnsupportedSuite);
     }
-    let signature = bytes[input_end..signature_end]
-        .try_into()
-        .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
+    let signature = bytes[input_end..signature_end].to_vec();
     let embedded_public_key = if has_embedded_key {
-        let key = validate_raw_public_key(&bytes[signature_end..])
+        let key = bytes[signature_end..].to_vec();
+        let reference = key_reference(suite_code, &key)
             .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
-        let reference = derive_public_key_reference(&key)
-            .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
-        if reference.reference != signature_input.signer_key_ref {
+        if reference != signature_input.signer_key_ref {
             return fail(QsigErrorCode::KeyReferenceMismatch);
         }
         Some(key)
@@ -257,7 +301,7 @@ pub fn inspect_qsig(bytes: &[u8]) -> QsigResult<InspectedQsig> {
         signature,
         signature_input,
         signature_math: "not-evaluated",
-        signature_suite: SIGNATURE_SUITE_ID,
+        signature_suite: suite.id,
         status: "exploratory-disabled",
         suite_accepted: false,
         suite_code,
@@ -270,30 +314,63 @@ pub fn verify_qsig(
     local_public_key: Option<&[u8]>,
 ) -> QsigResult<VerificationReport> {
     let inspected = inspect_qsig(bytes)?;
-    let public_key = match (local_public_key, inspected.embedded_public_key.as_ref()) {
-        (None, Some(embedded)) => *embedded,
+    let public_key = match (local_public_key, inspected.embedded_public_key.as_deref()) {
+        (None, Some(embedded)) => embedded.to_vec(),
         (None, None) => return fail(QsigErrorCode::KeyReferenceMismatch),
         (Some(local), embedded) => {
-            let local = validate_raw_public_key(local)
-                .map_err(|_| QsigError::new(QsigErrorCode::KeyReferenceMismatch))?;
-            if embedded.is_some_and(|value| value != &local) {
+            if local.len()
+                != suite_for_code(inspected.suite_code)
+                    .expect("inspected suite")
+                    .public_key_bytes
+            {
                 return fail(QsigErrorCode::KeyReferenceMismatch);
             }
-            local
+            if embedded.is_some_and(|value| value != local) {
+                return fail(QsigErrorCode::KeyReferenceMismatch);
+            }
+            local.to_vec()
         }
     };
-    let reference = derive_public_key_reference(&public_key)
-        .map_err(|_| QsigError::new(QsigErrorCode::KeyReferenceMismatch))?;
-    if reference.reference != inspected.signature_input.signer_key_ref {
+    let reference = key_reference(inspected.suite_code, &public_key)?;
+    if reference != inspected.signature_input.signer_key_ref {
         return fail(QsigErrorCode::KeyReferenceMismatch);
     }
-    let provider_key = fips204::ml_dsa_87::PublicKey::try_from_bytes(public_key)
-        .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
-    let valid = provider_key.verify(
-        &inspected.signature_input.canonical_bytes,
-        &inspected.signature,
-        NATIVE_CONTEXT,
-    );
+    let (valid, verifier_id) = match inspected.suite_code {
+        SUITE_CODE_ML_DSA_87_PURE => {
+            let key = validate_ml_dsa_public_key(&public_key)
+                .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
+            let signature: [u8; ML_DSA_87_SIGNATURE_BYTES] = inspected
+                .signature
+                .as_slice()
+                .try_into()
+                .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
+            let provider_key = fips204::ml_dsa_87::PublicKey::try_from_bytes(key)
+                .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
+            (
+                provider_key.verify(
+                    &inspected.signature_input.canonical_bytes,
+                    &signature,
+                    NATIVE_CONTEXT,
+                ),
+                "rust-fips204-0.4.6-ml-dsa-87-pure-empty-context",
+            )
+        }
+        SUITE_CODE_SLH_DSA_SHA2_256S_PURE => {
+            let key = validate_slh_dsa_public_key(&public_key)
+                .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
+            let valid = qvault_openssl_provider::verify_slh_dsa_sha2_256s(
+                &key,
+                &inspected.signature_input.canonical_bytes,
+                &inspected.signature,
+            )
+            .map_err(|_| QsigError::new(QsigErrorCode::UnsupportedSuite))?;
+            (
+                valid,
+                "rust-openssl-3.5.9-slh-dsa-sha2-256s-pure-empty-context",
+            )
+        }
+        _ => return fail(QsigErrorCode::UnsupportedSuite),
+    };
     Ok(VerificationReport {
         authorization: inspected.authorization,
         conforming_bytes_enabled: false,
@@ -304,11 +381,14 @@ pub fn verify_qsig(
         purpose_eligibility: inspected.purpose_eligibility,
         release_eligible: false,
         signature_math: if valid { "valid" } else { "invalid" },
+        algorithm_eligibility: "not-evaluated",
+        signer_trust: "not-evaluated",
+        authorization_decision: "not-evaluated",
         signer_identity: "unanchored",
         status: "exploratory-disabled",
         valid,
         valid_signature_can_authorize: false,
-        verifier_id: "rust-fips204-0.4.6-ml-dsa-87-pure-empty-context",
+        verifier_id,
     })
 }
 
@@ -354,8 +434,9 @@ mod tests {
         assert_eq!(WRAPPER_VERSION, 1);
         assert_eq!(FORMAT_GENERATION, 3);
         assert_eq!(SUITE_CODE_ML_DSA_87_PURE, 1);
+        assert_eq!(SUITE_CODE_SLH_DSA_SHA2_256S_PURE, 2);
         assert!(NATIVE_CONTEXT.is_empty());
-        assert_eq!(MAXIMUM_BYTES, 23_627);
+        assert_eq!(MAXIMUM_BYTES, 46_264);
     }
 
     #[test]

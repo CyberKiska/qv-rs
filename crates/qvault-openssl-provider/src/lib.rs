@@ -14,11 +14,32 @@ use openssl::cipher::Cipher;
 use openssl::cipher_ctx::{CipherCtx, CipherCtxFlags};
 use openssl::lib_ctx::LibCtx;
 use openssl::nid::Nid;
+use openssl::pkey::PKey;
 use openssl::provider::Provider;
+use openssl::sign::Verifier;
 use openssl_sys::{EVP_MAC, EVP_MAC_CTX, OSSL_LIB_CTX, OSSL_PARAM, OSSL_PARAM_BLD, OSSL_PROVIDER};
 use zeroize::{Zeroize, Zeroizing};
 
 mod pkcs8_backup;
+
+/// Pure SLH-DSA-SHA2-256s verification over the exact input bytes, with an empty context.
+/// The DER wrapper is fixed to id-slh-dsa-sha2-256s with absent parameters.
+pub fn verify_slh_dsa_sha2_256s(
+    raw_public_key: &[u8; 64],
+    message: &[u8],
+    signature: &[u8],
+) -> Result<bool, openssl::error::ErrorStack> {
+    const SPKI_PREFIX: [u8; 18] = [
+        0x30, 0x50, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x18,
+        0x03, 0x41, 0x00,
+    ];
+    let mut spki = [0_u8; 82];
+    spki[..SPKI_PREFIX.len()].copy_from_slice(&SPKI_PREFIX);
+    spki[SPKI_PREFIX.len()..].copy_from_slice(raw_public_key);
+    let key = PKey::public_key_from_der(&spki)?;
+    let mut verifier = Verifier::new_without_digest(&key)?;
+    verifier.verify_oneshot(signature, message)
+}
 pub use pkcs8_backup::{
     open_ml_kem_1024_seed_backup, Pkcs8BackupError, PKCS8_BACKUP_BYTES, PKCS8_BACKUP_SECRET_BYTES,
 };
