@@ -32,6 +32,12 @@
     "sha3_512": "e0a60330f853803e3518bbe4b60280116db5a928c11d3ceda10d99e240070deee3d2672ec1b93dae26226a11abc315f89ff5d2ad9aabc2143abc113b9b54dbab",
     "status": "proposed-disabled-public-verification-vector"
   },
+  "qsigSlhDsaCorpus": {
+    "format": "quantum-vault-v3-qsig-vector/v1",
+    "path": "docs/schema/corpus/v3/vectors/qsig/slh-dsa-sha2-256s-noble-0.7.0.json",
+    "sha3_512": "ebd2e3a985f45e1374df1aad8f684bd4adb47a564b8f773672af03b3198610e4ed126ff27e24d88a2dd8b0437efb8a582507974c44031c8a2226e15b73883f17",
+    "status": "proposed-disabled-public-verification-vector"
+  },
   "formatDecoderCorpus": {
     "format": "quantum-vault-v3-format-decoder-corpus/v1",
     "path": "docs/schema/corpus/v3/vectors/format-decoder.json",
