@@ -98,8 +98,9 @@ fn require_reviewed_static_install() -> PathBuf {
     );
     for entry in fs::read_dir(&lib).expect("the reviewed install has no lib directory") {
         let name = entry.expect("lib directory entry").file_name();
+        let name = name.to_string_lossy();
         assert!(
-            !name.to_string_lossy().ends_with(".dylib"),
+            !name.ends_with(".dylib") && !name.ends_with(".so") && !name.contains(".so."),
             "the reviewed install must be static only"
         );
     }

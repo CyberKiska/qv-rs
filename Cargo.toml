@@ -17,11 +17,8 @@ aes-gcm = { version = "=0.11.0", default-features = false, features = ["aes", "a
 anyhow = "1.0.104"
 base64 = "0.23.1"
 clap = { version = "4.6.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
-crc32fast = "1.5.0"
-ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize"] }
 fips203 = { version = "=0.4.3", default-features = false, features = ["ml-kem-1024"] }
 fips204 = { version = "0.4.6", default-features = false, features = ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"] }
-fips205 = { version = "0.4.1", default-features = false, features = ["slh_dsa_shake_128s", "slh_dsa_shake_192s", "slh_dsa_shake_256s", "slh_dsa_shake_256f"] }
 getrandom = "0.4.3"
 ghash = { version = "=0.6.0", default-features = false, features = ["zeroize"] }
 hex = "0.4.3"
@@ -32,13 +29,10 @@ openssl-sys = { version = "=0.9.117" }
 openssl = { version = "=0.10.81", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-sha2 = "0.11.0"
 sha3 = { version = "=0.12.0", default-features = false, features = ["zeroize"] }
 subtle = { version = "2.6.1", default-features = false }
-thiserror = "2.0.20"
 time = { version = "0.3.55", default-features = false, features = ["std", "parsing"] }
 zeroize = { version = "1.9.0", features = ["zeroize_derive"] }
-proptest = { version = "=1.11.0", default-features = false, features = ["std"] }
 qvault-core = { path = "crates/qvault-core", version = "=0.3.0" }
 qvault-openssl-provider = { path = "crates/qvault-openssl-provider", version = "=0.3.0" }
 

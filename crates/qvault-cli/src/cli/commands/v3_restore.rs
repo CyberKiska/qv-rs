@@ -32,7 +32,7 @@ pub(super) fn run_v3_verify(args: V3VerifyArgs, ctx: CliContext) -> Result<()> {
 
 #[cfg(unix)]
 mod unix {
-    use std::cell::Cell;
+    use std::cell::{Cell, OnceCell};
     use std::fs::{self, DirBuilder, File, OpenOptions};
     use std::io::{Read, Write};
     use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
@@ -42,14 +42,13 @@ mod unix {
     use anyhow::{bail, Context, Result};
     use qvault_core::bytes::to_hex;
     use qvault_core::error::{coded, QvCode};
-    use qvault_core::hash::sha3_512;
     use qvault_core::v3::archive_objects::TypedReference;
     use qvault_core::v3::format::{decode_canonical_json, JsonDecoderLimits};
     use qvault_core::v3::m2::{
         open_qvcs_source, read_qvcs_structure_source, read_qvct_source,
         recover_qvcs_sources_to_transactional_publication,
-        recover_qvct_sources_to_transactional_publication, verify_qvct_source, ByteSourceError,
-        ExploratoryImmutableByteSource, ExploratoryQvrpStagedPublication,
+        recover_qvct_sources_to_transactional_publication, sha3_512_source, verify_qvct_source,
+        ByteSourceError, ExploratoryImmutableByteSource, ExploratoryQvrpStagedPublication,
         ExploratoryTransactionalStore, M2Error, M2ErrorCode, M2Result, QvcsCandidate,
         QvcsOpenCounters, QvrpEntryPublicationContext, QvrpPublicationAuthorization,
         RecoveryIntent, RecoveryPublicationCounters, RecoveryPublicationResult,
@@ -73,8 +72,8 @@ mod unix {
     const MAXIMUM_CAPSULES: usize = 16;
     /// One key per custodian of the initial 3-capsule geometry.
     const MAXIMUM_KEYS: usize = 3;
-    /// Everything the drill's in-memory spools may hold at once (ciphertext only).
-    const DRILL_MEMORY_BYTES: usize = 512 * 1024 * 1024;
+    /// Aggregate ciphertext budget for memory-backed spools in a restore or drill.
+    const SPOOL_MEMORY_BYTES: usize = 512 * 1024 * 1024;
     const MAXIMUM_CAPSULE_BYTES: u64 = 17 * 1024 * 1024;
     const MAXIMUM_ENTRY_BYTES: u64 = 17 * 1024 * 1024;
     const MAXIMUM_CONTROL_BYTES: u64 = 4_096;
@@ -361,8 +360,8 @@ mod unix {
     struct SingleFilePublication {
         output: PathBuf,
         parent: PathBuf,
-        spool_directory: PathBuf,
-        stage: PathBuf,
+        staging: Rc<OnceCell<Staging>>,
+        memory_remaining: Rc<Cell<usize>>,
         inputs: Vec<(File, FileIdentity)>,
         committed: bool,
         cleanup_incomplete: bool,
@@ -397,7 +396,12 @@ mod unix {
                 return Err(SpoolOperationError);
             }
             Ok(Transaction {
-                staged: self.stage.clone(),
+                staged: self
+                    .staging
+                    .get()
+                    .ok_or(SpoolOperationError)?
+                    .path
+                    .join("output.stage"),
                 aggregate: 0,
                 entries: 0,
             })
@@ -431,9 +435,11 @@ mod unix {
         }
 
         fn commit(&mut self, transaction: &mut Transaction) -> SpoolOperationResult<bool> {
-            let spools_remain = fs::read_dir(&self.spool_directory)
-                .map(|mut entries| entries.next().is_some())
-                .unwrap_or(true);
+            let staging = self.staging.get().ok_or(SpoolOperationError)?;
+            let spools_remain = self.memory_remaining.get() != SPOOL_MEMORY_BYTES
+                || fs::read_dir(staging.path.join("spools"))
+                    .map(|mut entries| entries.next().is_some())
+                    .unwrap_or(true);
             if self.committed || spools_remain || !self.inputs_unchanged() {
                 return Ok(false);
             }
@@ -519,24 +525,28 @@ mod unix {
         }
     }
 
-    /// A spool that lives in memory, for the drill: ciphertext only, and the
-    /// bytes held by all of a run's stores together stay within one shared budget.
+    /// Ciphertext only. All memory-backed stores in a run share one budget.
     struct MemoryStore {
-        bytes: Vec<u8>,
+        // Each append owns one allocation, so growing a spool never abandons a
+        // ciphertext copy or reserves spare ciphertext capacity outside the budget.
+        chunks: Vec<(usize, Zeroizing<Vec<u8>>)>,
+        length: usize,
         remaining: Rc<Cell<usize>>,
     }
 
     impl MemoryStore {
         fn new(remaining: &Rc<Cell<usize>>) -> Self {
             Self {
-                bytes: Vec::new(),
+                chunks: Vec::new(),
+                length: 0,
                 remaining: Rc::clone(remaining),
             }
         }
 
         fn release(&mut self) {
-            self.remaining.set(self.remaining.get() + self.bytes.len());
-            self.bytes = Vec::new();
+            self.chunks.clear();
+            self.remaining.set(self.remaining.get() + self.length);
+            self.length = 0;
         }
     }
 
@@ -551,13 +561,24 @@ mod unix {
             if bytes.len() > CHUNK || bytes.len() > self.remaining.get() {
                 return Err(SpoolOperationError);
             }
-            self.remaining.set(self.remaining.get() - bytes.len());
-            self.bytes.extend_from_slice(bytes);
+            if !bytes.is_empty() {
+                let mut chunk = Vec::new();
+                chunk
+                    .try_reserve_exact(bytes.len())
+                    .map_err(|_| SpoolOperationError)?;
+                self.chunks
+                    .try_reserve(1)
+                    .map_err(|_| SpoolOperationError)?;
+                chunk.extend_from_slice(bytes);
+                self.length += bytes.len();
+                self.remaining.set(self.remaining.get() - bytes.len());
+                self.chunks.push((self.length, Zeroizing::new(chunk)));
+            }
             Ok(true)
         }
 
         fn finish(&mut self, expected_byte_length: u64) -> SpoolOperationResult<bool> {
-            Ok(self.bytes.len() as u64 == expected_byte_length)
+            Ok(self.length as u64 == expected_byte_length)
         }
 
         fn quarantine(&mut self) -> SpoolOperationResult<bool> {
@@ -566,19 +587,64 @@ mod unix {
         }
 
         fn read_at(&mut self, offset: u64, output: &mut [u8]) -> SpoolOperationResult<usize> {
-            let length = self.bytes.len() as u64;
-            if output.len() > CHUNK || offset > length {
+            if output.len() > CHUNK || offset > self.length as u64 {
                 return Err(SpoolOperationError);
             }
-            let wanted = output.len().min((length - offset) as usize);
-            let start = offset as usize;
-            output[..wanted].copy_from_slice(&self.bytes[start..start + wanted]);
-            Ok(wanted)
+            let mut position = offset as usize;
+            let first = self.chunks.partition_point(|(end, _)| *end <= position);
+            let mut written = 0;
+            for (end, chunk) in &self.chunks[first..] {
+                let count = (end - position).min(output.len() - written);
+                let start = position - (end - chunk.len());
+                output[written..written + count].copy_from_slice(&chunk[start..start + count]);
+                written += count;
+                position += count;
+                if written == output.len() {
+                    break;
+                }
+            }
+            Ok(written)
         }
 
         fn remove(&mut self) -> SpoolOperationResult<bool> {
             self.release();
             Ok(true)
+        }
+    }
+
+    enum RestoreStore {
+        Fragment(MemoryStore),
+        Reconstruction(FileStore),
+    }
+
+    impl RestoreStore {
+        fn backend(&mut self) -> &mut dyn ExploratoryTransactionalStore {
+            match self {
+                Self::Fragment(store) => store,
+                Self::Reconstruction(store) => store,
+            }
+        }
+    }
+
+    impl ExploratoryTransactionalStore for RestoreStore {
+        fn append(&mut self, bytes: &[u8]) -> SpoolOperationResult<bool> {
+            self.backend().append(bytes)
+        }
+
+        fn finish(&mut self, expected: u64) -> SpoolOperationResult<bool> {
+            self.backend().finish(expected)
+        }
+
+        fn quarantine(&mut self) -> SpoolOperationResult<bool> {
+            self.backend().quarantine()
+        }
+
+        fn read_at(&mut self, offset: u64, output: &mut [u8]) -> SpoolOperationResult<usize> {
+            self.backend().read_at(offset, output)
+        }
+
+        fn remove(&mut self) -> SpoolOperationResult<bool> {
+            self.backend().remove()
         }
     }
 
@@ -719,6 +785,19 @@ mod unix {
     }
 
     impl Staging {
+        fn create_for_restore(parent: &Path, owner: u32) -> Result<Self> {
+            let stage = Self::create(parent)?;
+            if fs::symlink_metadata(&stage.path)?.uid() != owner {
+                return Err(refuse(
+                    "output: the parent is not owned by the current user",
+                ));
+            }
+            DirBuilder::new()
+                .mode(0o700)
+                .create(stage.path.join("spools"))?;
+            Ok(stage)
+        }
+
         fn create(parent: &Path) -> Result<Self> {
             for _ in 0..4 {
                 let mut name = [0_u8; 16];
@@ -762,23 +841,6 @@ mod unix {
         M2ErrorCode::FixityFailed,
         M2ErrorCode::ContextMismatch,
     ];
-
-    fn whole_file_digest(source: &mut FileSource) -> Result<[u8; 64]> {
-        let unreadable = || refuse("capsule: input is unreadable");
-        let mut bytes = vec![0_u8; usize::try_from(source.length).map_err(|_| unreadable())?];
-        let mut offset = 0_usize;
-        while offset < bytes.len() {
-            let end = bytes.len().min(offset + CHUNK);
-            let count = source
-                .read_at(offset as u64, &mut bytes[offset..end])
-                .map_err(|_| unreadable())?;
-            if count != end - offset {
-                return Err(unreadable());
-            }
-            offset = end;
-        }
-        Ok(sha3_512(&bytes))
-    }
 
     /// One input opened alone: its counting identity, or the status that excludes it.
     enum Probe {
@@ -849,7 +911,8 @@ mod unix {
                     InputStatus::of_failure(error, &[]).ok_or_else(|| recovery_failure(error))?;
                 continue;
             }
-            let digest = whole_file_digest(source)?;
+            let digest = sha3_512_source(source, &mut || false)
+                .map_err(|_| refuse("capsule: input is unreadable"))?;
             if copies.contains(&digest) {
                 statuses[position] = InputStatus::Duplicate;
                 continue;
@@ -1381,31 +1444,14 @@ mod unix {
         } = load_inputs(capsule_paths, intent_path, ctx)?;
         let (candidate_material, key_label) = resolve_key(kind, key)?;
 
-        let staging = Staging::create(&parent)?;
-        let staging_metadata = fs::symlink_metadata(&staging.path)?;
-        if staging_metadata.uid() != parent_metadata.uid() {
-            return Err(refuse(
-                "output: the parent is not owned by the current user",
-            ));
-        }
-        let spool_directory = staging.path.join("spools");
-        DirBuilder::new().mode(0o700).create(&spool_directory)?;
-
+        let memory = Rc::new(Cell::new(SPOOL_MEMORY_BYTES));
         let candidates = candidates_of(&candidate_material)?;
-        let file_store = |path: PathBuf| -> SpoolOperationResult<FileStore> {
-            let file = private_file(&path).map_err(|_| SpoolOperationError)?;
-            Ok(FileStore {
-                file: Some(file),
-                length: 0,
-                path,
-            })
-        };
         if let Err(error) = classify_inputs(
             kind,
             &mut sources,
             &positions,
             &candidates,
-            |position| file_store(spool_directory.join(format!("probe-{position}.spool"))),
+            |_| Ok(MemoryStore::new(&memory)),
             &mut statuses,
         ) {
             return Err(refusal(error, &statuses, ctx));
@@ -1421,19 +1467,50 @@ mod unix {
                 ctx,
             ));
         }
+        let staging = Rc::new(OnceCell::new());
         let mut publication = SingleFilePublication {
             output: output.clone(),
             parent: parent.clone(),
-            spool_directory: spool_directory.clone(),
-            stage: staging.path.join("output.stage"),
+            staging: staging.clone(),
+            memory_remaining: memory.clone(),
             inputs,
             committed: false,
             cleanup_incomplete: false,
             entry_bytes: 0,
         };
         let mut source_refs = opened_sources(&mut sources, &positions, &statuses);
+        let mut setup_error = None;
         let create_store = |purpose: SpoolPurpose, index: usize| {
-            file_store(spool_directory.join(format!("{}-{index}.spool", purpose.as_str())))
+            match purpose {
+                SpoolPurpose::AuthenticatedQvfrFromQvcsPass2
+                | SpoolPurpose::AuthenticatedQvfrFromQvctSource => {
+                    Ok(RestoreStore::Fragment(MemoryStore::new(&memory)))
+                }
+                SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication
+                | SpoolPurpose::ValidatedQvrpBeforeStage12Release => {
+                    // The core requests its first reconstruction spool only after it has
+                    // checked the independent pin, disclosure floor and threshold.
+                    if staging.get().is_none() {
+                        let stage = Staging::create_for_restore(&parent, parent_metadata.uid())
+                            .map_err(|error| {
+                                setup_error = Some(error);
+                                SpoolOperationError
+                            })?;
+                        staging.set(stage).map_err(|_| SpoolOperationError)?;
+                    }
+                    let stage = staging.get().ok_or(SpoolOperationError)?;
+                    let path = stage
+                        .path
+                        .join("spools")
+                        .join(format!("{}-{index}.spool", purpose.as_str()));
+                    let file = private_file(&path).map_err(|_| SpoolOperationError)?;
+                    Ok(RestoreStore::Reconstruction(FileStore {
+                        file: Some(file),
+                        length: 0,
+                        path,
+                    }))
+                }
+            }
         };
         let result = run_recovery(
             &mut source_refs,
@@ -1442,10 +1519,13 @@ mod unix {
             create_store,
             &mut publication,
         )
-        .map_err(|error| refusal(recovery_failure(error), &statuses, ctx))?;
-        let _ = fs::remove_dir(&spool_directory);
+        .map_err(|error| {
+            setup_error.unwrap_or_else(|| refusal(recovery_failure(error), &statuses, ctx))
+        })?;
+        let stage = staging.get().context("committed restore has no stage")?;
+        let _ = fs::remove_dir(stage.path.join("spools"));
         let cleanup_complete =
-            !publication.cleanup_incomplete && !staging.path.join("output.stage").exists();
+            !publication.cleanup_incomplete && !stage.path.join("output.stage").exists();
         if !result.publication.committed || !publication.committed {
             return Err(refusal(
                 anyhow::anyhow!("v3 restore refused: locked-or-incomplete"),
@@ -1513,7 +1593,7 @@ mod unix {
         } = load_inputs(capsule_paths, intent_path, ctx)?;
         let (candidate_material, _) = resolve_key(kind, key)?;
         let candidates = candidates_of(&candidate_material)?;
-        let memory = Rc::new(Cell::new(DRILL_MEMORY_BYTES));
+        let memory = Rc::new(Cell::new(SPOOL_MEMORY_BYTES));
         if let Err(error) = classify_inputs(
             kind,
             &mut sources,
@@ -1632,8 +1712,6 @@ mod unix {
             CliContext {
                 json: false,
                 quiet: true,
-                allow_symlink: false,
-                max_shard_input_bytes: 1,
             }
         }
 
@@ -1843,8 +1921,10 @@ mod unix {
                 publication: SingleFilePublication {
                     output: output.clone(),
                     parent,
-                    spool_directory: spool.clone(),
-                    stage: stage_directory.join("output.stage"),
+                    staging: Rc::new(OnceCell::from(Staging {
+                        path: stage_directory,
+                    })),
+                    memory_remaining: Rc::new(Cell::new(SPOOL_MEMORY_BYTES)),
                     inputs: vec![(file, identity)],
                     committed: false,
                     cleanup_incomplete: false,
@@ -1905,6 +1985,26 @@ mod unix {
         }
 
         #[test]
+        fn memory_spools_share_a_budget_and_support_reads_across_appends() {
+            let budget = Rc::new(Cell::new(7));
+            let mut first = MemoryStore::new(&budget);
+            let mut second = MemoryStore::new(&budget);
+            first.append(b"ab").unwrap();
+            first.append(b"cde").unwrap();
+            second.append(b"fg").unwrap();
+            assert!(second.append(b"h").is_err());
+            let mut data = [0; 5];
+            assert_eq!(first.read_at(1, &mut data).unwrap(), 4);
+            assert_eq!(&data[..4], b"bcde");
+            assert_eq!(first.read_at(5, &mut data).unwrap(), 0);
+            first.quarantine().unwrap();
+            first.remove().unwrap();
+            assert_eq!(budget.get(), 5);
+            second.remove().unwrap();
+            assert_eq!(budget.get(), 7);
+        }
+
+        #[test]
         fn commit_publishes_one_private_file_without_replacing_anything() {
             let mut fixture = fixture("commit");
             let mut transaction = staged(&mut fixture);
@@ -1917,10 +2017,7 @@ mod unix {
                 fs::metadata(&fixture.output).expect("metadata").mode() & 0o777,
                 0o600
             );
-            assert!(
-                !fixture.publication.stage.exists(),
-                "the stage link is removed"
-            );
+            assert!(!transaction.staged.exists(), "the stage link is removed");
             assert_eq!(fs::metadata(&fixture.output).expect("metadata").nlink(), 1);
             // A rollback after visibility never removes the committed output.
             assert!(fixture
@@ -1952,7 +2049,7 @@ mod unix {
                 .publication
                 .rollback(&mut transaction)
                 .expect("rollback"));
-            assert!(!fixture.publication.stage.exists());
+            assert!(!transaction.staged.exists());
             assert!(fixture
                 .publication
                 .rollback(&mut transaction)
@@ -1979,6 +2076,11 @@ mod unix {
                 .expect("commit"));
             assert!(!remaining.output.exists());
             fs::remove_file(remaining.spool.join("left.spool")).expect("remove");
+            let mut fragment = MemoryStore::new(&remaining.publication.memory_remaining);
+            fragment.append(b"fragment").unwrap();
+            assert!(!remaining.publication.commit(&mut transaction).unwrap());
+            assert!(!remaining.output.exists());
+            fragment.remove().unwrap();
             assert!(remaining
                 .publication
                 .commit(&mut transaction)
@@ -2030,7 +2132,7 @@ mod unix {
             assert!(publication
                 .rollback_entry(&mut transaction, &mut entry)
                 .expect("rollback"));
-            assert!(!publication.stage.exists());
+            assert!(!transaction.staged.exists());
         }
     }
 }

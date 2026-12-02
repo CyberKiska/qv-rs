@@ -21,7 +21,7 @@ prefix="$here/$VERSION"
 actual=$(shasum -a 256 "$1" | cut -d ' ' -f 1)
 [ "$actual" = "$SHA256" ] || { echo "SHA-256 mismatch: $actual" >&2; exit 1; }
 
-work=$(mktemp -d /private/tmp/qv-openssl-build-XXXXXX)
+work=$(mktemp -d "${TMPDIR:-/tmp}/qv-openssl-build-XXXXXX")
 trap 'rm -rf "$work"' EXIT
 tar -xzf "$1" -C "$work"
 cd "$work/openssl-$VERSION"
@@ -29,15 +29,22 @@ cd "$work/openssl-$VERSION"
 # file ever loaded: the provider builds its own library context with the built-in default provider.
 # The compiled-in prefix is a neutral path, so no local directory name ends up in a binary; the files
 # are installed through DESTDIR and moved into place. no-filenames keeps source paths out as well.
-set -- darwin64-arm64-cc --prefix=/qv-openssl --libdir=lib --openssldir=/var/empty/qv-openssl \
+case "$(uname -s)/$(uname -m)" in
+  Darwin/arm64) target=darwin64-arm64-cc ;;
+  Darwin/x86_64) target=darwin64-x86_64-cc ;;
+  Linux/x86_64) target=linux-x86_64 ;;
+  Linux/aarch64) target=linux-aarch64 ;;
+  *) echo "unsupported OpenSSL build platform" >&2; exit 1 ;;
+esac
+set -- "$target" --prefix=/qv-openssl --libdir=lib --openssldir=/var/empty/qv-openssl \
   no-shared no-module no-dso no-engine no-autoload-config no-apps no-docs no-tests no-filenames \
-  no-ssl3 no-comp no-zlib no-weak-ssl-ciphers -mmacosx-version-min=11.0
+  no-ssl3 no-comp no-zlib no-weak-ssl-ciphers
+case "$target" in darwin*) set -- "$@" -mmacosx-version-min=11.0 ;; esac
 run() { /usr/bin/env -i PATH=/usr/bin:/bin SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" ZERO_AR_DATE=1 "$@"; }
 run /usr/bin/perl ./Configure "$@"
-run /usr/bin/make -j"$(sysctl -n hw.ncpu)" build_libs
+run /usr/bin/make -j"$(getconf _NPROCESSORS_ONLN)" build_libs
 run /usr/bin/make install_dev DESTDIR="$work/dest"
 mv "$work/dest/qv-openssl" "$prefix"
-rm -f "$prefix"/lib/*.dylib
 {
   echo "version $VERSION"
   echo "source-sha256 $SHA256"

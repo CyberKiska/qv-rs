@@ -1,6 +1,6 @@
 # OpenSSL for `qvault-openssl-provider`
 
-The provider crate links one reviewed upstream OpenSSL release statically: today **OpenSSL 3.5.9**. The 3.5 line is OpenSSL's long-term-support line, supported until 2030-04-08, and it is the line that Node.js bundles. The provider uses OpenSSL for KMAC256, AES-256-KW and the protected key backup; ML-KEM, AES-GCM and SHA-3 come from Rust crates.
+The provider crate links one reviewed upstream OpenSSL release statically: today **OpenSSL 3.5.9**. The 3.5 line is OpenSSL's long-term-support line, supported until 2030-04-08, and it is the line that Node.js bundles. The provider uses OpenSSL for KMAC256 and AES-256-KW; ML-KEM, AES-GCM and SHA-3 come from Rust crates.
 
 The `openssl-src` crate is not used because it publishes only the newest OpenSSL line: its 3.5 releases stopped at 3.5.5, and the current `openssl-sys` cannot vendor 4.x.
 
@@ -31,6 +31,12 @@ At run time the adapter also requires `OpenSSL_version_num()` to equal the revie
 
 The configuration builds no loadable modules, engines or command-line tools and never loads a configuration file (`no-autoload-config`, `--openssldir=/var/empty/qv-openssl`). The provider uses its own library context with the built-in default provider.
 
+## Continuous integration
+
+Linux and macOS runners verify the official release archive against the pinned SHA-256 before invoking the same build script. The cache key covers the source checksum, build script, runner OS and architecture, compiler and build tools, and the platform SDK or distribution. Set `clean_openssl` when dispatching the workflow to build from source on both runners without restoring the cache. Each run verifies the installed static archive against its recorded digest.
+
+The workflow installs the exact toolchain from `rust-toolchain.toml`, fetches the locked crates, and then runs offline formatting, Clippy, and the default and all-features suites. The cargo-deny binary has a pinned release digest and uses a freshly fetched advisory database. Set `oracle_revision` to a full commit SHA from `CyberKiska/quantum-vault` to also compare the corpus trees.
+
 ## Moving to another release
 
-Change the version and SHA-256 in `build.sh`, the three constants in `crates/qvault-openssl-provider/build.rs` and the `EXPECTED_OPENSSL_*` constants in `src/lib.rs`, and the directory in `.cargo/config.toml`. Verify the new archive's signature as above, build it, and run the full test suite.
+Change the workflow version and digest in `.github/workflows/ci.yml`, the version and SHA-256 in `build.sh`, the three constants in `crates/qvault-openssl-provider/build.rs` and the `EXPECTED_OPENSSL_*` constants in `src/lib.rs`, and the directory in `.cargo/config.toml`. Verify the new archive's signature as above, build it, and run the full test suite.
