@@ -173,7 +173,7 @@ fn carrier_rejects_generation_flags_suite_lengths_and_extensions() {
     set_u16(&mut flags, 8, 0x8001);
     cases.push((flags, QsigErrorCode::FormatInvalid));
     let mut suite = original.clone();
-    set_u16(&mut suite, 10, SUITE_CODE_ML_DSA_87_PURE + 1);
+    set_u16(&mut suite, 10, 3);
     cases.push((suite, QsigErrorCode::UnsupportedSuite));
     let mut input_length = original.clone();
     set_u32(
@@ -203,7 +203,7 @@ fn carrier_rejects_generation_flags_suite_lengths_and_extensions() {
         );
     }
     assert_eq!(MAGIC, *b"QVSG");
-    assert_eq!(MAXIMUM_BYTES, 23_627);
+    assert_eq!(MAXIMUM_BYTES, 46_264);
 }
 
 #[test]

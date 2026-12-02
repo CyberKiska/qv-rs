@@ -13,6 +13,7 @@ use super::common::{
 pub const SCHEMA: &str = "quantum-vault-signature-input/v3";
 pub const VERSION: u64 = 3;
 pub const SIGNATURE_SUITE_ID: &str = "ML-DSA-87-FIPS204-PURE-v1";
+pub const SLH_DSA_SIGNATURE_SUITE_ID: &str = "SLH-DSA-SHA2-256s-FIPS205-PURE-v1";
 pub const REQUEST_PROFILE_ID: &str = "QV-SIGNATURE-REQUEST-v1";
 
 const REQUIRED_FIELDS: &[&str] = &[
@@ -301,12 +302,10 @@ pub fn read_signature_input(bytes: &[u8]) -> ArchiveObjectResult<SignatureInput>
     )?;
     require_exact_u64(input, "version", VERSION)?;
     require_exact_u64(input, "formatGeneration", VERSION)?;
-    require_exact_string(
-        input,
-        "signatureSuite",
-        SIGNATURE_SUITE_ID,
-        ArchiveObjectErrorCode::UnsupportedSuite,
-    )?;
+    match string_member(input, "signatureSuite")? {
+        SIGNATURE_SUITE_ID | SLH_DSA_SIGNATURE_SUITE_ID => {}
+        _ => return fail(ArchiveObjectErrorCode::UnsupportedSuite),
+    }
     let purpose = string_member(input, "purpose")?;
     if !valid_ascii_id(purpose) {
         return fail(ArchiveObjectErrorCode::FormatInvalid);
