@@ -38,3 +38,9 @@ provide_backup_secret | "$QV" --json v3 verify \
 ```
 
 A QVCT transparent kit uses capsule files and the independent pin alone. Its envelope exposes inner metadata. For older archive families, use the [historical readers](README.md#historical-archives).
+
+## After an interrupted restore
+
+A restore stages its output in a private `.qv-v3-restore-<32 hex digits>` directory beside the output path and removes it on every normal exit, including refusal. If the process is killed or the machine loses power, that directory can remain. It holds `output.stage` (mode 0600), which can contain recovered plaintext, and spool files under `spools/`. The reader does not resume or clean it up. A committed output file is separate and is not affected.
+
+Make sure no restore is still running, then check that the entry is a real directory owned by you (not a symbolic link) and delete it yourself, for example `ls -ld "$out"/.qv-v3-restore-*` and then `rm -r "$out"/.qv-v3-restore-<name>`. Deleting the names does not prove the data is physically erased. The JavaScript reader has its own `clean-orphan` command for its different `.qv-v3-transaction-<uuid>` stage.
