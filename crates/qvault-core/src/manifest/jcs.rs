@@ -4,7 +4,6 @@ use serde_json::Value;
 use crate::error::{err, Result};
 
 pub const MANIFEST_CANONICALIZATION_LABEL: &str = "QV-JSON-RFC8785-v1";
-pub const BUNDLE_CANONICALIZATION_LABEL: &str = "QV-BUNDLE-JSON-v1";
 
 pub fn canonicalize_json<T: Serialize>(value: &T) -> Result<String> {
     let json = serde_json::to_value(value)?;
