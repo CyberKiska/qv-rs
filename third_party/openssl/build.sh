@@ -38,7 +38,9 @@ case "$(uname -s)/$(uname -m)" in
 esac
 set -- "$target" --prefix=/qv-openssl --libdir=lib --openssldir=/var/empty/qv-openssl \
   no-shared no-module no-dso no-engine no-autoload-config no-apps no-docs no-tests no-filenames \
-  no-ssl3 no-comp no-zlib no-weak-ssl-ciphers
+  no-ssl3 no-comp no-zlib no-weak-ssl-ciphers \
+  no-ec no-ecx no-ec2m no-sm2 no-dh no-dsa \
+  no-des no-rc2 no-rc4 no-md4 no-mdc2 no-idea no-seed no-bf no-cast no-whirlpool no-rmd160 no-legacy
 case "$target" in darwin*) set -- "$@" -mmacosx-version-min=11.0 ;; esac
 run() { /usr/bin/env -i PATH=/usr/bin:/bin SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" ZERO_AR_DATE=1 "$@"; }
 run /usr/bin/perl ./Configure "$@"

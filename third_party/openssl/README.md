@@ -29,6 +29,8 @@ The script checks the SHA-256 and builds static libraries only into `third_party
 
 At run time the adapter also requires `OpenSSL_version_num()` to equal the reviewed release.
 
+The build also compiles out the classical public-key and legacy algorithms the reader does not use: `no-ec no-ecx no-ec2m no-sm2` (elliptic curves, including X25519, Ed25519 and SM2), `no-dh`, `no-dsa`, `no-des no-rc2 no-rc4 no-md4 no-mdc2 no-idea no-seed no-bf no-cast no-whirlpool no-rmd160` and `no-legacy`. KMAC256, SHA-3, AES-256 (GCM, key wrap and CBC), PBKDF2 with HMAC-SHA-256 for the PKCS#8 PBES2 backup and ML-KEM key handling remain. RSA cannot be disabled in OpenSSL 3.5, so its code stays in `libcrypto.a`, and MD5 stays too; neither is called by the reader. The option list is part of `build.sh`, so changing it changes the CI cache key.
+
 The configuration builds no loadable modules, engines or command-line tools and never loads a configuration file (`no-autoload-config`, `--openssldir=/var/empty/qv-openssl`). The provider uses its own library context with the built-in default provider.
 
 ## Continuous integration
