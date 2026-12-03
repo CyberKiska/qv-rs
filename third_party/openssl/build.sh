@@ -1,18 +1,18 @@
 #!/bin/sh
 # Builds the reviewed OpenSSL release that qvault-openssl-provider links statically.
 #
-#   third_party/openssl/build.sh <path to openssl-3.5.9.tar.gz>
+#   third_party/openssl/build.sh <path to openssl-3.5.10.tar.gz>
 #
 # The archive must be the upstream release whose SHA-256 is pinned below (see README.md for how it
-# was verified). The result is a static-only install in third_party/openssl/3.5.9 (ignored by Git),
+# was verified). The result is a static-only install in third_party/openssl/3.5.10 (ignored by Git),
 # which .cargo/config.toml names as OPENSSL_DIR. Nothing is downloaded and an existing install is
 # never replaced: remove the directory first to rebuild.
 set -eu
-VERSION=3.5.9
-SHA256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
-# The release date (2026-09-29T00:00:00Z): with it, no file name and no archive timestamp, the same
+VERSION=3.5.10
+SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+# The release date (2026-12-01T00:00:00Z): with it, no file name and no archive timestamp, the same
 # archive and compiler give the same libraries in any directory.
-SOURCE_DATE_EPOCH=1790640000
+SOURCE_DATE_EPOCH=1796083200
 
 [ "$#" -eq 1 ] || { echo "usage: $0 <openssl-$VERSION.tar.gz>" >&2; exit 2; }
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
@@ -38,7 +38,9 @@ case "$(uname -s)/$(uname -m)" in
 esac
 set -- "$target" --prefix=/qv-openssl --libdir=lib --openssldir=/var/empty/qv-openssl \
   no-shared no-module no-dso no-engine no-autoload-config no-apps no-docs no-tests no-filenames \
-  no-ssl3 no-comp no-zlib no-weak-ssl-ciphers
+  no-ssl3 no-comp no-zlib no-weak-ssl-ciphers \
+  no-ec no-ecx no-ec2m no-sm2 no-dh no-dsa \
+  no-des no-rc2 no-rc4 no-md4 no-mdc2 no-idea no-seed no-bf no-cast no-whirlpool no-rmd160 no-legacy
 case "$target" in darwin*) set -- "$@" -mmacosx-version-min=11.0 ;; esac
 run() { /usr/bin/env -i PATH=/usr/bin:/bin SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" ZERO_AR_DATE=1 "$@"; }
 run /usr/bin/perl ./Configure "$@"

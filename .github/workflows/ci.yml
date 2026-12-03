@@ -20,8 +20,8 @@ permissions:
   contents: read
 
 env:
-  OPENSSL_VERSION: 3.5.9
-  OPENSSL_SHA256: 603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
+  OPENSSL_VERSION: 3.5.10
+  OPENSSL_SHA256: 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
   CARGO_DENY_VERSION: 0.20.2
   RUSTUP_AUTO_INSTALL: '0'
 
@@ -66,7 +66,7 @@ jobs:
         id: openssl-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: third_party/openssl/3.5.9
+          path: third_party/openssl/3.5.10
           key: openssl-${{ runner.os }}-${{ runner.arch }}-${{ env.OPENSSL_SHA256 }}-${{ hashFiles('third_party/openssl/build.sh') }}-${{ steps.platform.outputs.build }}
 
       - name: Verify the upstream archive and build static libraries

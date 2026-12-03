@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 
 // The reviewed upstream release, built by third_party/openssl/build.sh into the install that
 // .cargo/config.toml names. Changing the release changes all three and that directory name.
-const EXPECTED_OPENSSL_RELEASE: &str = "3.5.9";
+const EXPECTED_OPENSSL_RELEASE: &str = "3.5.10";
 const EXPECTED_OPENSSL_SOURCE_SHA256: &str =
-    "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a";
-const EXPECTED_OPENSSL_BUILD_VERSION_NUMBER: &str = "30500090";
+    "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03";
+const EXPECTED_OPENSSL_BUILD_VERSION_NUMBER: &str = "305000a0";
 
 fn main() {
     let install = require_reviewed_static_install();

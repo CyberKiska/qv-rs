@@ -42,12 +42,12 @@ mod tests {
     fn reviewed_m2_crypto_dependencies_are_exact_pinned_with_required_features() {
         let manifest = include_str!("../../../Cargo.toml");
         for required in [
-            r#"aes = { version = "=0.9.2", default-features = false, features = ["zeroize"] }"#,
-            r#"aes-gcm = { version = "=0.11.0", default-features = false, features = ["aes", "alloc", "zeroize"] }"#,
-            r#"fips203 = { version = "=0.4.3", default-features = false, features = ["ml-kem-1024"] }"#,
+            r#"aes = { version = "=0.9.4", default-features = false, features = ["zeroize"] }"#,
+            r#"aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }"#,
+            r#"fips203 = { version = "=0.5.0", default-features = false, features = ["ml-kem-1024"] }"#,
             r#"ghash = { version = "=0.6.0", default-features = false, features = ["zeroize"] }"#,
-            r#"openssl-sys = { version = "=0.9.117" }"#,
-            r#"openssl = { version = "=0.10.81", default-features = false }"#,
+            r#"openssl-sys = { version = "=0.9.118" }"#,
+            r#"openssl = { version = "=0.10.82", default-features = false }"#,
             r#"sha3 = { version = "=0.12.0", default-features = false, features = ["zeroize"] }"#,
             r#"qvault-openssl-provider = { path = "crates/qvault-openssl-provider", version = "=0.3.0" }"#,
         ] {
