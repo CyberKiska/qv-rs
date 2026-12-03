@@ -4,10 +4,10 @@
 
 ## Build and run
 
-Install the toolchain pinned in `rust-toolchain.toml` and obtain the official OpenSSL 3.5.9 source archive. Use the [source verification and build instructions](third_party/openssl/README.md).
+Install the toolchain pinned in `rust-toolchain.toml` and obtain the official OpenSSL 3.5.10 source archive. Use the [source verification and build instructions](third_party/openssl/README.md).
 
 ```sh
-third_party/openssl/build.sh /path/to/openssl-3.5.9.tar.gz
+third_party/openssl/build.sh /path/to/openssl-3.5.10.tar.gz
 rustup run 1.100.1 cargo fetch --locked
 rustup run 1.100.1 cargo build -p qvault-cli --no-default-features --locked --offline
 ./target/debug/qvault-cli --version

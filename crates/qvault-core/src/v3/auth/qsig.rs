@@ -366,7 +366,7 @@ pub fn verify_qsig(
             .map_err(|_| QsigError::new(QsigErrorCode::UnsupportedSuite))?;
             (
                 valid,
-                "rust-openssl-3.5.9-slh-dsa-sha2-256s-pure-empty-context",
+                "rust-openssl-3.5.10-slh-dsa-sha2-256s-pure-empty-context",
             )
         }
         _ => return fail(QsigErrorCode::UnsupportedSuite),

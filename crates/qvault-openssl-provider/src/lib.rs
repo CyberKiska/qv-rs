@@ -45,14 +45,14 @@ pub use pkcs8_backup::{
 };
 
 /// The reviewed upstream OpenSSL release, linked statically (third_party/openssl).
-pub const EXPECTED_OPENSSL_RELEASE: &str = "3.5.9";
+pub const EXPECTED_OPENSSL_RELEASE: &str = "3.5.10";
 /// SHA-256 of the upstream release archive that third_party/openssl/build.sh builds.
 pub const EXPECTED_OPENSSL_SOURCE_SHA256: &str =
-    "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a";
+    "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03";
 /// OpenSSL version reported by the exact-pinned `openssl-sys` build script.
-pub const EXPECTED_OPENSSL_BUILD_VERSION_NUMBER: &str = "30500090";
-/// OpenSSL's encoded numeric form for the reviewed OpenSSL 3.5.9 release.
-pub const EXPECTED_OPENSSL_RUNTIME_VERSION: u64 = 0x3050_0090;
+pub const EXPECTED_OPENSSL_BUILD_VERSION_NUMBER: &str = "305000a0";
+/// OpenSSL's encoded numeric form for the reviewed OpenSSL 3.5.10 release.
+pub const EXPECTED_OPENSSL_RUNTIME_VERSION: u64 = 0x3050_00a0;
 /// Minimum OpenSSL branch whose EVP_MAC semantics are accepted by this adapter.
 pub const MINIMUM_OPENSSL_RUNTIME_VERSION: u64 = 0x3050_0000;
 /// KMAC's Keccak-p[1600] rate for KMAC256/cSHAKE256, in bytes.
@@ -256,7 +256,7 @@ pub fn kmac256(
 /// Incremental fixed-length KMAC256 context.
 ///
 /// The type deliberately has no clone operation. Dropping it invokes the
-/// reviewed OpenSSL 3.5.9 cleanup for its persistent provider-owned encoded key,
+/// reviewed OpenSSL 3.5.10 cleanup for its persistent provider-owned encoded key,
 /// customization, and Keccak state. This makes no claim about compiler copies,
 /// registers, or provider stack temporaries.
 pub struct Kmac256 {
