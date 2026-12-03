@@ -352,7 +352,7 @@ pub fn verify_qsig(
                     &signature,
                     NATIVE_CONTEXT,
                 ),
-                "rust-fips204-0.4.6-ml-dsa-87-pure-empty-context",
+                "rust-fips204-0.5.0-ml-dsa-87-pure-empty-context",
             )
         }
         SUITE_CODE_SLH_DSA_SHA2_256S_PURE => {
