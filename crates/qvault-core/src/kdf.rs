@@ -42,8 +42,8 @@ mod tests {
     fn reviewed_m2_crypto_dependencies_are_exact_pinned_with_required_features() {
         let manifest = include_str!("../../../Cargo.toml");
         for required in [
-            r#"aes = { version = "=0.9.2", default-features = false, features = ["zeroize"] }"#,
-            r#"aes-gcm = { version = "=0.11.0", default-features = false, features = ["aes", "alloc", "zeroize"] }"#,
+            r#"aes = { version = "=0.9.4", default-features = false, features = ["zeroize"] }"#,
+            r#"aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }"#,
             r#"fips203 = { version = "=0.4.3", default-features = false, features = ["ml-kem-1024"] }"#,
             r#"ghash = { version = "=0.6.0", default-features = false, features = ["zeroize"] }"#,
             r#"openssl-sys = { version = "=0.9.117" }"#,
