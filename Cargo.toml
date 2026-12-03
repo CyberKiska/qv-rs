@@ -25,8 +25,8 @@ hex = "0.4.3"
 # openssl-sys links the reviewed upstream OpenSSL release statically from the install that
 # third_party/openssl/build.sh makes; .cargo/config.toml names it, and the provider's build
 # script and runtime check refuse any other OpenSSL.
-openssl-sys = { version = "=0.9.117" }
-openssl = { version = "=0.10.81", default-features = false }
+openssl-sys = { version = "=0.9.118" }
+openssl = { version = "=0.10.82", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 sha3 = { version = "=0.12.0", default-features = false, features = ["zeroize"] }
