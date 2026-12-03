@@ -17,10 +17,10 @@ The local reader limits each capsule and the recovered entry to 17 MiB and accep
 After fetching locked crate dependencies and building the static provider, run the default and all-features suites.
 
 ```sh
-rustup run 1.99.0 cargo fmt --all -- --check
-rustup run 1.99.0 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
-rustup run 1.99.0 cargo test --workspace --locked --offline
-rustup run 1.99.0 cargo test --workspace --all-features --locked --offline
+rustup run 1.100.1 cargo fmt --all -- --check
+rustup run 1.100.1 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
+rustup run 1.100.1 cargo test --workspace --locked --offline
+rustup run 1.100.1 cargo test --workspace --all-features --locked --offline
 ```
 
 The CI workflow also checks dependency advisories, licenses and sources. Its optional oracle check compares the complete checked-in corpus with an explicitly selected JavaScript commit. Local development and recovery use the checked-in Rust sources and corpus.

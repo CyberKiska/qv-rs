@@ -8,8 +8,8 @@ Install the toolchain pinned in `rust-toolchain.toml` and obtain the official Op
 
 ```sh
 third_party/openssl/build.sh /path/to/openssl-3.5.9.tar.gz
-rustup run 1.99.0 cargo fetch --locked
-rustup run 1.99.0 cargo build -p qvault-cli --no-default-features --locked --offline
+rustup run 1.100.1 cargo fetch --locked
+rustup run 1.100.1 cargo build -p qvault-cli --no-default-features --locked --offline
 ./target/debug/qvault-cli --version
 ./target/debug/qvault-cli v3 --help
 ```
