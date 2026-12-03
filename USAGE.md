@@ -25,6 +25,19 @@ For a real drill, supply your own independently retained canonical `RecoveryInte
 
 A foreign pin is reported as `unanchored`. Inputs that cannot be opened with the supplied keys are reported as `locked-or-corrupt`; an insufficient set can yield `locked-or-incomplete`. Copies of an authenticated capsule count once. The `inputs` array preserves argument order. `--json` selects machine-readable output, and `--help` on each command lists its options.
 
+## Exit status
+
+| Status | Meaning (`qvCode` in a JSON refusal) |
+| --- | --- |
+| 0 | The command succeeded. For `verify`, the set is recoverable. |
+| 1 | The set is not recoverable or recovery was refused (`POLICY_NOT_SATISFIED`), or an unexpected failure occurred (`UNEXPECTED`). |
+| 2 | Usage error (`USAGE`). |
+| 3 | The operating system's random source is unavailable (`ENTROPY_FAILED`). |
+| 5 | A supplied ML-KEM key was refused (`KEY_REJECTED`). |
+| 9 | An input path, count or selection was refused (`AMBIGUOUS_INPUTS`). |
+
+Statuses 4, 6, 7, 8, 10, 11 and 12 are reserved. No V3 command returns them, and they will not be reused for another meaning.
+
 ## Sealed capsules
 
 For QVCS inputs, supply one to three protected `--key-backup FILE` options and the same number of canonical public `--key-ref FILE` options. The nth backup pairs with the nth reference. A protected backup is a 198-byte container. The caller supplies one line of 64 lowercase hex characters plus a newline per key, in order, through an anonymous pipe on descriptor 3. Have your secret provider write only those lines to the pipe. Keep their contents out of command arguments, environment variables and logs.
