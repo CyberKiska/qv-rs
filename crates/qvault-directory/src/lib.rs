@@ -59,6 +59,24 @@ pub fn make_file(parent: &File, name: &OsStr) -> io::Result<File> {
         libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
     )
 }
+/// Open a regular file through held descriptors, refusing symbolic links at every component.
+pub fn regular_path(path: &std::path::Path) -> io::Result<File> {
+    use std::path::Component;
+    let absolute = std::path::absolute(path)?;
+    let mut parts = absolute.components().peekable();
+    if parts.next() != Some(Component::RootDir) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut parent = File::open("/")?;
+    while let Some(Component::Normal(name)) = parts.next() {
+        if parts.peek().is_none() {
+            return regular(&parent, name);
+        }
+        parent = directory(&parent, name)?;
+    }
+    Err(io::ErrorKind::InvalidInput.into())
+}
+
 pub fn regular(parent: &File, name: &OsStr) -> io::Result<File> {
     let name = component(name)?;
     // Refuse special files before open. Compare identity again on the held fd.

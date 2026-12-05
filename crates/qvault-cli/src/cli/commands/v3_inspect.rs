@@ -19,10 +19,8 @@ pub(super) fn run_v3_inspect(args: V3InspectArgs, ctx: CliContext) -> Result<()>
 
 #[cfg(unix)]
 mod unix {
-    use std::fs::{self, File};
     use std::io::Read;
-    use std::os::unix::fs::MetadataExt;
-    use std::path::{Component, Path, PathBuf};
+    use std::path::Path;
 
     use anyhow::Result;
     use qvault_core::error::{coded, QvCode};
@@ -40,31 +38,9 @@ mod unix {
     /// Whole bytes of a regular file: no symbolic-link component and no more
     /// than the local carrier bound. `None` is reported as `unreadable`.
     fn read_artifact(path: &Path) -> Option<Vec<u8>> {
-        let absolute = std::path::absolute(path).ok()?;
-        let mut cursor = PathBuf::new();
-        for component in absolute.components() {
-            match component {
-                Component::RootDir => cursor.push(Component::RootDir),
-                Component::Normal(part) => {
-                    cursor.push(part);
-                    if fs::symlink_metadata(&cursor).ok()?.file_type().is_symlink() {
-                        return None;
-                    }
-                }
-                _ => return None,
-            }
-        }
-        let before = fs::symlink_metadata(&absolute).ok()?;
-        if !before.file_type().is_file() || before.len() > MAXIMUM_ARTIFACT_BYTES {
-            return None;
-        }
-        let file = File::open(&absolute).ok()?;
+        let file = qvault_directory::regular_path(path).ok()?;
         let opened = file.metadata().ok()?;
-        if !opened.is_file()
-            || opened.dev() != before.dev()
-            || opened.ino() != before.ino()
-            || opened.len() > MAXIMUM_ARTIFACT_BYTES
-        {
+        if opened.len() > MAXIMUM_ARTIFACT_BYTES {
             return None;
         }
         let mut bytes = Vec::with_capacity(usize::try_from(opened.len()).ok()?);

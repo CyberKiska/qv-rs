@@ -251,7 +251,8 @@ mod unix {
         if !before.file_type().is_file() {
             return Err(refuse(format!("{role}: input must be a regular file")));
         }
-        let file = File::open(&path).with_context(|| format!("{role}: input is unreadable"))?;
+        let file = qvault_directory::regular_path(&path)
+            .with_context(|| format!("{role}: input is unreadable"))?;
         let opened = file
             .metadata()
             .with_context(|| format!("{role}: input is unreadable"))?;
