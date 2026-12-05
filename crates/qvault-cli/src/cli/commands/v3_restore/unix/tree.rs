@@ -239,26 +239,10 @@ impl Tree {
             let directory = walk(&self.root, dir, self.owner, &self.dirs)?;
             let mut file = at::regular(&directory, leaf.as_ref())?;
             private(&file, self.owner, false)?;
-            let before = file.metadata()?;
-            if identity(&file)? != *id || before.len() != *length {
+            if identity(&file)? != *id {
                 return Err(invalid());
             }
-            let mut digest = begin_representation_entry_digest(*length).map_err(|_| invalid())?;
-            let mut remaining = *length;
-            while remaining != 0 {
-                let count = remaining.min(buffer.len() as u64) as usize;
-                file.read_exact(&mut buffer[..count])?;
-                digest.update(&buffer[..count]).map_err(|_| invalid())?;
-                remaining -= count as u64;
-            }
-            let after = file.metadata()?;
-            if before.ctime() != after.ctime()
-                || before.ctime_nsec() != after.ctime_nsec()
-                || after.len() != *length
-                || digest.finalize().map_err(|_| invalid())? != *expected
-            {
-                return Err(invalid());
-            }
+            verify_contents(&mut file, *length, expected, &mut buffer)?;
         }
         let committed = at::directory(&self.stage, ROOT.as_ref())?;
         if identity(&committed)? != identity(&self.root)? {
@@ -267,6 +251,37 @@ impl Tree {
         at::rename_exclusive(&self.stage, ROOT.as_ref(), parent, target)?;
         Ok(committed)
     }
+}
+
+pub(super) fn verify_contents(
+    file: &mut File,
+    length: u64,
+    expected: &[u8; 64],
+    buffer: &mut [u8],
+) -> io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+    file.seek(SeekFrom::Start(0))?;
+    let before = file.metadata()?;
+    if before.len() != length || before.nlink() != 1 {
+        return Err(invalid());
+    }
+    let mut digest = begin_representation_entry_digest(length).map_err(|_| invalid())?;
+    let mut remaining = length;
+    while remaining != 0 {
+        let count = remaining.min(buffer.len() as u64) as usize;
+        file.read_exact(&mut buffer[..count])?;
+        digest.update(&buffer[..count]).map_err(|_| invalid())?;
+        remaining -= count as u64;
+    }
+    let after = file.metadata()?;
+    if before.ctime() != after.ctime()
+        || before.ctime_nsec() != after.ctime_nsec()
+        || after.len() != length
+        || digest.finalize().map_err(|_| invalid())? != *expected
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 fn read_layout(

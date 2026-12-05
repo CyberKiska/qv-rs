@@ -404,6 +404,7 @@ mod unix {
     }
 
     struct Transaction {
+        single: Option<(File, [u8; 64])>,
         tree: Option<tree::Tree>,
         staged: PathBuf,
         aggregate: u64,
@@ -529,6 +530,7 @@ mod unix {
                 None
             };
             Ok(Transaction {
+                single: None,
                 tree,
                 staged: stage.path.join("output.stage"),
                 aggregate: 0,
@@ -600,7 +602,23 @@ mod unix {
                 self.cleanup_incomplete |= self.parent.directory.sync_all().is_err();
                 return Ok(true);
             }
-            let file = File::open(&transaction.staged).map_err(|_| SpoolOperationError)?;
+            let (held, digest) = transaction.single.as_mut().ok_or(SpoolOperationError)?;
+            tree::verify_contents(
+                held,
+                transaction.aggregate,
+                digest,
+                &mut Zeroizing::new(vec![0; CHUNK]),
+            )
+            .map_err(|_| SpoolOperationError)?;
+            let file = qvault_directory::regular(&staging.held, "output.stage".as_ref())
+                .map_err(|_| SpoolOperationError)?;
+            if FileIdentity::of(&file.metadata().map_err(|_| SpoolOperationError)?)
+                != FileIdentity::of(&held.metadata().map_err(|_| SpoolOperationError)?)
+                || qvault_directory::no_extended_acl(&file).is_err()
+            {
+                return Ok(false);
+            }
+
             match fs::hard_link(&transaction.staged, &self.output) {
                 Ok(()) => {}
                 // The output exists: never replaced, nothing became visible.
@@ -638,7 +656,9 @@ mod unix {
             };
             file.sync_all().map_err(|_| SpoolOperationError)?;
             let length = file.metadata().map_err(|_| SpoolOperationError)?.len();
-            drop(file);
+            if transaction.tree.is_none() {
+                transaction.single = Some((file, *context.representation_entry_digest));
+            }
             if entry.written != entry.expected
                 || entry.expected != context.expected_byte_length
                 || length != entry.expected
@@ -2418,7 +2438,9 @@ mod unix {
 
         /// Stage one five-byte entry and stop right before the visibility boundary.
         fn staged(fixture: &mut Fixture) -> Transaction {
-            let digest = [0_u8; 64];
+            let mut hash = qvault_core::v3::digest::begin_representation_entry_digest(5).unwrap();
+            hash.update(b"hello").unwrap();
+            let digest = hash.finalize().unwrap();
             let context = QvrpEntryPublicationContext {
                 expected_byte_length: 5,
                 index: 0,
@@ -2461,6 +2483,27 @@ mod unix {
             assert_eq!(budget.get(), 5);
             second.remove().unwrap();
             assert_eq!(budget.get(), 7);
+        }
+
+        #[test]
+        fn changed_staged_content_or_inode_refuses_publication() {
+            for replace in [true, false] {
+                let mut fixture = fixture("staged-change");
+                let mut transaction = staged(&mut fixture);
+                if replace {
+                    fs::remove_file(&transaction.staged).unwrap();
+                }
+                fs::write(
+                    &transaction.staged,
+                    if replace { b"hello" } else { b"other" },
+                )
+                .unwrap();
+                assert!(!fixture
+                    .publication
+                    .commit(&mut transaction)
+                    .unwrap_or(false));
+                assert!(!fixture.output.exists());
+            }
         }
 
         #[test]
