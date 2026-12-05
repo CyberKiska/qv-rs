@@ -143,6 +143,33 @@ fn report(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).expect("JSON report")
 }
 
+#[test]
+fn relative_inputs_remain_usable_when_publication_enters_its_private_parent() {
+    let scratch = Scratch::new("relative");
+    distribution(&scratch);
+    let parent = scratch.private_dir("output");
+    let result = Command::new(cli())
+        .current_dir(&scratch.0)
+        .args([
+            "--json",
+            "v3",
+            "restore",
+            "--capsule",
+            "capsule-0.qvct",
+            "capsule-1.qvct",
+            "--intent",
+            "pin.json",
+            "--output",
+            "output/recovered",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(report(&result)["pathConfirmed"], true);
+    assert_eq!(fs::read(parent.join("recovered")).unwrap(), EXPECTED);
+    assert!(scratch.leftovers().is_empty());
+}
+
 /// The per-position input statuses of a report, success or refusal.
 fn statuses(output: &Output) -> Vec<String> {
     report(output)["inputs"]

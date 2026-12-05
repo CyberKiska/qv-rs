@@ -356,14 +356,64 @@ mod unix {
         entries: u32,
     }
 
+    struct OutputParent {
+        requested: PathBuf,
+        directory: File,
+        owner: u32,
+    }
+
+    impl OutputParent {
+        fn open(requested: &Path) -> Result<Self> {
+            let observed = fs::symlink_metadata(requested)
+                .context("output: the parent directory must already exist")?;
+            // The trailing dot requires a directory during open.
+            let parent = Self {
+                requested: requested.to_owned(),
+                directory: File::open(requested.join("."))?,
+                owner: observed.uid(),
+            };
+            if !parent.matches(&observed) {
+                return Err(refuse(
+                    "output: the parent must be a directory private to its owner (mode 0700)",
+                ));
+            }
+            Ok(parent)
+        }
+
+        fn matches(&self, observed: &fs::Metadata) -> bool {
+            self.directory.metadata().is_ok_and(|held| {
+                observed.is_dir()
+                    && observed.mode() & 0o077 == 0
+                    && observed.uid() == self.owner
+                    && held.mode() & 0o077 == 0
+                    && held.uid() == self.owner
+                    && held.dev() == observed.dev()
+                    && held.ino() == observed.ino()
+            })
+        }
+
+        fn enter(&self) -> Result<()> {
+            std::env::set_current_dir(&self.requested)?;
+            if !self.matches(&fs::metadata(".")?) {
+                return Err(refuse("output: parent changed before staging"));
+            }
+            Ok(())
+        }
+
+        fn name_is_current(&self) -> bool {
+            explicit_path(&self.requested, "output").is_ok()
+                && fs::symlink_metadata(&self.requested).is_ok_and(|m| self.matches(&m))
+        }
+    }
+
     /// One output file, committed by a no-replace hard link from a private stage.
     struct SingleFilePublication {
         output: PathBuf,
-        parent: PathBuf,
+        parent: OutputParent,
         staging: Rc<OnceCell<Staging>>,
         memory_remaining: Rc<Cell<usize>>,
         inputs: Vec<(File, FileIdentity)>,
-        committed: bool,
+        committed_file: Option<File>,
         cleanup_incomplete: bool,
         entry_bytes: u64,
     }
@@ -379,6 +429,17 @@ mod unix {
     impl SingleFilePublication {
         fn inputs_unchanged(&self) -> bool {
             inputs_unchanged(&self.inputs)
+        }
+
+        fn path_confirmed(&self, requested: &Path) -> bool {
+            self.parent.name_is_current()
+                && self.committed_file.as_ref().is_some_and(|file| {
+                    file.metadata().is_ok_and(|held| {
+                        fs::symlink_metadata(requested).is_ok_and(|named| {
+                            named.dev() == held.dev() && named.ino() == held.ino()
+                        })
+                    })
+                })
         }
     }
 
@@ -440,9 +501,14 @@ mod unix {
                 || fs::read_dir(staging.path.join("spools"))
                     .map(|mut entries| entries.next().is_some())
                     .unwrap_or(true);
-            if self.committed || spools_remain || !self.inputs_unchanged() {
+            if self.committed_file.is_some()
+                || spools_remain
+                || !self.inputs_unchanged()
+                || !self.parent.name_is_current()
+            {
                 return Ok(false);
             }
+            let file = File::open(&transaction.staged).map_err(|_| SpoolOperationError)?;
             match fs::hard_link(&transaction.staged, &self.output) {
                 Ok(()) => {}
                 // The output exists: never replaced, nothing became visible.
@@ -453,9 +519,9 @@ mod unix {
             }
             // Visible from here on: never report rollback. Cleanup and the directory
             // sync are observations, and a failure of either is only reported.
-            self.committed = true;
+            self.committed_file = Some(file);
             self.cleanup_incomplete |= fs::remove_file(&transaction.staged).is_err();
-            self.cleanup_incomplete |= sync_directory(&self.parent).is_err();
+            self.cleanup_incomplete |= self.parent.directory.sync_all().is_err();
             Ok(true)
         }
 
@@ -1511,13 +1577,7 @@ mod unix {
             }
             Err(error) => return Err(error).context("output: destination unusable"),
         }
-        let parent_metadata = fs::symlink_metadata(&parent)
-            .context("output: the parent directory must already exist")?;
-        if !parent_metadata.file_type().is_dir() || parent_metadata.mode() & 0o077 != 0 {
-            return Err(refuse(
-                "output: the parent must be a directory private to its owner (mode 0700)",
-            ));
-        }
+        let parent = OutputParent::open(&parent)?;
 
         let Loaded {
             intent,
@@ -1554,13 +1614,19 @@ mod unix {
             ));
         }
         let staging = Rc::new(OnceCell::new());
+        let output_name = output
+            .file_name()
+            .ok_or_else(|| refuse("output: a file name is required"))?;
+        // No more relative inputs are opened after this single-command process changes cwd.
+        parent.enter()?;
+        let owner = parent.owner;
         let mut publication = SingleFilePublication {
-            output: output.clone(),
-            parent: parent.clone(),
+            output: PathBuf::from(output_name),
+            parent,
             staging: staging.clone(),
             memory_remaining: memory.clone(),
             inputs,
-            committed: false,
+            committed_file: None,
             cleanup_incomplete: false,
             entry_bytes: 0,
         };
@@ -1577,11 +1643,12 @@ mod unix {
                     // The core requests its first reconstruction spool only after it has
                     // checked the independent pin, disclosure floor and threshold.
                     if staging.get().is_none() {
-                        let stage = Staging::create_for_restore(&parent, parent_metadata.uid())
-                            .map_err(|error| {
+                        let stage = Staging::create_for_restore(Path::new("."), owner).map_err(
+                            |error| {
                                 setup_error = Some(error);
                                 SpoolOperationError
-                            })?;
+                            },
+                        )?;
                         staging.set(stage).map_err(|_| SpoolOperationError)?;
                     }
                     let stage = staging.get().ok_or(SpoolOperationError)?;
@@ -1617,13 +1684,14 @@ mod unix {
         })?;
         let cleanup_complete =
             matches!(stage_cleanup, Ok(Some(()))) && !publication.cleanup_incomplete;
-        if !result.publication.committed || !publication.committed {
+        if !result.publication.committed || publication.committed_file.is_none() {
             return Err(refusal(
                 anyhow::anyhow!("v3 restore refused: locked-or-incomplete"),
                 &statuses,
                 ctx,
             ));
         }
+        let path_confirmed = publication.path_confirmed(&output);
         let report = json!({
             "command": "v3 restore",
             "ok": true,
@@ -1636,6 +1704,7 @@ mod unix {
             "inputs": statuses.iter().map(|status| status.as_str()).collect::<Vec<_>>(),
             "keyInput": key_label,
             "outputBytes": publication.entry_bytes,
+            "pathConfirmed": path_confirmed,
             "cleanup": if cleanup_complete { "complete" } else { "incomplete" },
             "stateOrigin": result.state_origin(),
             "distributionOrigin": result.distribution_origin(),
@@ -1643,12 +1712,16 @@ mod unix {
         if ctx.json {
             println!("{}", serde_json::to_string_pretty(&report)?);
         } else if !ctx.quiet {
-            println!(
-                "Restored {} bytes from {count} {} capsules to {}",
-                publication.entry_bytes,
-                kind.as_str(),
-                output.display()
-            );
+            if path_confirmed {
+                println!(
+                    "Restored {} bytes from {count} {} capsules to {}",
+                    publication.entry_bytes,
+                    kind.as_str(),
+                    output.display()
+                );
+            } else {
+                println!("Output committed in the selected directory; requested path could not be confirmed.");
+            }
             if !cleanup_complete {
                 eprintln!("Output committed; restore stage cleanup or directory sync incomplete.");
             }
@@ -1770,6 +1843,28 @@ mod unix {
         use serde_json::Value;
 
         const EXPECTED: &[u8] = b"authenticated recovery output\n";
+
+        // Production restore uses its process cwd as a kernel-held directory.
+        // Give tests that invoke it directly a single-test child process too.
+        fn delegated_to_child() -> bool {
+            let thread = std::thread::current();
+            let name = thread.name().expect("test name");
+            const CHILD: &str = "QV_TEST_RESTORE_CWD";
+            if std::env::var(CHILD).as_deref() == Ok(name) {
+                return false;
+            }
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env(CHILD, name)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+            true
+        }
 
         struct Scratch(PathBuf);
 
@@ -1902,6 +1997,9 @@ mod unix {
 
         #[test]
         fn sealed_capsules_restore_with_the_candidate_key_from_every_threshold_subset() {
+            if delegated_to_child() {
+                return;
+            }
             let scratch = Scratch::new("sealed");
             let (capsules, key) = sealed();
             for (name, picks) in [
@@ -1941,6 +2039,9 @@ mod unix {
 
         #[test]
         fn sealed_refusals_name_only_non_secret_causes_and_publish_nothing() {
+            if delegated_to_child() {
+                return;
+            }
             let scratch = Scratch::new("sealed-refusals");
             let (capsules, key) = sealed();
             let output = scratch.0.join("restored");
@@ -2062,14 +2163,14 @@ mod unix {
             Fixture {
                 publication: SingleFilePublication {
                     output: output.clone(),
-                    parent,
+                    parent: OutputParent::open(&parent).unwrap(),
                     staging: Rc::new(OnceCell::from(Staging {
                         path: stage_directory,
                         cleanup_attempted: Cell::new(false),
                     })),
                     memory_remaining: Rc::new(Cell::new(SPOOL_MEMORY_BYTES)),
                     inputs: vec![(file, identity)],
-                    committed: false,
+                    committed_file: None,
                     cleanup_incomplete: false,
                     entry_bytes: 0,
                 },
@@ -2185,6 +2286,7 @@ mod unix {
             );
             assert!(!transaction.staged.exists(), "the stage link is removed");
             assert_eq!(fs::metadata(&fixture.output).expect("metadata").nlink(), 1);
+            assert!(fixture.publication.path_confirmed(&fixture.output));
             // A rollback after visibility never removes the committed output.
             assert!(fixture
                 .publication
@@ -2196,6 +2298,9 @@ mod unix {
                 .publication
                 .commit(&mut transaction)
                 .expect("commit"));
+            fs::remove_file(&fixture.output).unwrap();
+            fs::write(&fixture.output, b"different file").unwrap();
+            assert!(!fixture.publication.path_confirmed(&fixture.output));
         }
 
         #[test]
@@ -2220,6 +2325,29 @@ mod unix {
                 .publication
                 .rollback(&mut transaction)
                 .expect("idempotent"));
+        }
+
+        #[test]
+        fn private_stage_stays_with_the_selected_directory_if_its_name_changes() {
+            if delegated_to_child() {
+                return;
+            }
+            let scratch = Scratch::new("parent-binding");
+            let selected = scratch.0.join("selected");
+            let renamed = scratch.0.join("renamed");
+            DirBuilder::new().mode(0o700).create(&selected).unwrap();
+            let parent = OutputParent::open(&selected).unwrap();
+            parent.enter().unwrap();
+            assert!(parent.name_is_current());
+            let stage = Staging::create_for_restore(Path::new("."), parent.owner).unwrap();
+            fs::rename(&selected, &renamed).unwrap();
+            DirBuilder::new().mode(0o700).create(&selected).unwrap();
+            assert!(!parent.name_is_current());
+            assert!(parent.matches(&fs::metadata(".").unwrap()));
+            assert_eq!(fs::read_dir(&selected).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(&renamed).unwrap().count(), 1);
+            stage.cleanup().unwrap();
+            assert_eq!(fs::read_dir(&renamed).unwrap().count(), 0);
         }
 
         #[test]

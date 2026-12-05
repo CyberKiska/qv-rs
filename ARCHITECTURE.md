@@ -17,6 +17,15 @@ fail before the key provider runs.
 4. Restore uses private reconstruction spools in the caller's output directory after the checks pass. The reader validates the recovered payload, stages one authenticated entry, and rechecks input identities before publishing by a no-replace hard link. The caller's explicit output path determines its name. An existing destination is preserved.
 5. Verify runs the authenticated recovery with in-memory spools and discards the entry. The drill reports recoverability and per-input outcomes. It creates no stage or output file.
 
+Restore holds the validated output parent open. After opening all inputs and
+keys, the single-command process enters that directory and verifies its device,
+inode, owner and private permissions against the held descriptor. Staging,
+publication and cleanup use names relative to that pinned working directory.
+The requested parent must still resolve to the held directory before the
+no-replace link. After a successful link the reader checks the requested name
+again and reports the result as `pathConfirmed`. Losing that name after the
+commit does not roll back the published file.
+
 The local reader limits each capsule and the recovered entry to 17 MiB and accepts at most 16 input capsules. It reports cleanup separately after a successful commit. Crash durability and production qualification remain open. Build without `deterministic-test-vectors` for the ordinary CLI. The optional feature exists for the reviewed corpus tests.
 
 ### Experimental Deep Archive

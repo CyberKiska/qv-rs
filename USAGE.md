@@ -25,6 +25,10 @@ For a real drill, supply your own independently retained canonical `RecoveryInte
 
 A foreign pin is reported as `unanchored`. Inputs that cannot be opened with the supplied keys are reported as `locked-or-corrupt`; an insufficient set can yield `locked-or-incomplete`. Copies of an authenticated capsule count once. The `inputs` array preserves argument order. `--json` selects machine-readable output, and `--help` on each command lists its options.
 
+After a successful restore, `pathConfirmed` records whether the requested path
+still named the committed file when checked. If the directory moved after
+publication, the file stays in the originally selected directory.
+
 ## Exit status
 
 | Status | Meaning (`qvCode` in a JSON refusal) |
