@@ -1,0 +1,32 @@
+{
+  "suite": "QV-RESEARCH-MLKEM1024-HQC5-KMAC256-v1",
+  "generator": "value[i] = (i + tag) modulo 256",
+  "fields": [
+    "mlSecret",
+    "hqcSecret",
+    "mlCiphertext",
+    "hqcCiphertext",
+    "mlKey",
+    "hqcKey",
+    "carrierContextDigest"
+  ],
+  "lengths": [
+    32,
+    32,
+    1568,
+    14421,
+    1568,
+    7237,
+    64
+  ],
+  "tags": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+  ],
+  "expectedHex": "f87cfe1a74be034d1cfca1d806067e3d677a7a4b3e9a9ebecd4d5cf7edeecc72"
+}
