@@ -7,7 +7,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::bytes::timing_safe_equal;
 use crate::manifest::jcs::canonicalize_json_to_bytes;
 use crate::v3::archive_objects::archive_state::{
-    DEEP_ARCHIVE_PROFILE_ID, TRANSPARENT_DISCLOSURE_PROFILE_ID,
+    transparent_threshold_profile, DEEP_ARCHIVE_PROFILE_ID, PERSONAL_THRESHOLD_PROFILE_ID,
+    TRANSPARENT_DISCLOSURE_PROFILE_ID,
 };
 use crate::v3::archive_objects::TypedReference;
 use crate::v3::digest::{encode_hash_frame, HashField, HashFieldValue, PAYLOAD_ID};
@@ -65,7 +66,7 @@ pub struct Stage11Limits {
 /// not its provenance.
 pub struct RecoveryIntent {
     expected_cohort_digest: Zeroizing<[u8; 64]>,
-    deep_archive: bool,
+    profile: Option<&'static str>,
 }
 
 impl RecoveryIntent {
@@ -84,19 +85,19 @@ impl RecoveryIntent {
             "digestValue": reference.digest_value,
             "objectType": reference.object_type,
         });
-        let result = Self::from_reference_value(&value, false);
+        let result = Self::from_reference_value(&value, None);
         zeroize_json_value(&mut value);
         result
     }
 
-    fn from_reference_value(reference: &Value, deep_archive: bool) -> M2Result<Self> {
+    fn from_reference_value(reference: &Value, profile: Option<&'static str>) -> M2Result<Self> {
         super::typed_reference(reference, "custody-cohort")
             .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
         let digest = fixed_hex::<64>(&reference["digestValue"])
             .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
         Ok(Self {
             expected_cohort_digest: Zeroizing::new(digest),
-            deep_archive,
+            profile,
         })
     }
 
@@ -119,18 +120,21 @@ impl RecoveryIntent {
         .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
         let result = (|| {
             cancelled(&mut cancel)?;
-            let (fields, deep_archive): (&[&str], bool) =
+            let (fields, profile): (&[&str], _) =
                 match decoded.value.get("expectedArchiveStateProfileId") {
-                    None => (&["expectedCohortRef"], false),
-                    Some(profile) if profile == DEEP_ARCHIVE_PROFILE_ID => (
-                        &["expectedCohortRef", "expectedArchiveStateProfileId"],
-                        true,
-                    ),
-                    _ => return fail(M2ErrorCode::Unanchored),
+                    None => (&["expectedCohortRef"], None),
+                    Some(value) => {
+                        let profile = transparent_threshold_profile(value)
+                            .ok_or_else(|| M2Error::new(M2ErrorCode::Unanchored))?;
+                        (
+                            &["expectedCohortRef", "expectedArchiveStateProfileId"],
+                            Some(profile),
+                        )
+                    }
                 };
             super::exact_fields(&decoded.value, fields)
                 .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
-            Self::from_reference_value(&decoded.value["expectedCohortRef"], deep_archive)
+            Self::from_reference_value(&decoded.value["expectedCohortRef"], profile)
         })();
         decoded.canonical_bytes.zeroize();
         zeroize_json_value(&mut decoded.value);
@@ -142,7 +146,15 @@ impl RecoveryIntent {
     }
 
     pub fn requires_deep_archive(&self) -> bool {
-        self.deep_archive
+        self.profile == Some(DEEP_ARCHIVE_PROFILE_ID)
+    }
+
+    pub fn requires_transparent_carriers(&self) -> bool {
+        self.profile.is_some()
+    }
+
+    pub fn requires_distinct_inputs(&self) -> bool {
+        self.profile == Some(PERSONAL_THRESHOLD_PROFILE_ID)
     }
 
     /// Explicit local export with canonical readback against the frozen pin.
@@ -155,14 +167,14 @@ impl RecoveryIntent {
                 "objectType": "custody-cohort",
             },
         });
-        if self.deep_archive {
-            value["expectedArchiveStateProfileId"] = DEEP_ARCHIVE_PROFILE_ID.into();
+        if let Some(profile) = self.profile {
+            value["expectedArchiveStateProfileId"] = profile.into();
         }
         let encoded = canonicalize_json_to_bytes(&value);
         zeroize_json_value(&mut value);
         let mut bytes = Zeroizing::new(encoded.map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?);
         let reimported = Self::from_canonical_json(bytes.as_slice(), &mut cancel)?;
-        if self.deep_archive != reimported.deep_archive
+        if self.profile != reimported.profile
             || !timing_safe_equal(
                 self.expected_cohort_digest.as_ref(),
                 reimported.expected_cohort_digest.as_ref(),
@@ -252,7 +264,7 @@ pub struct RecoveryPublicationCounters {
 #[derive(Debug, Eq, PartialEq)]
 struct RecoveryContext {
     archive_id: [u8; 32],
-    deep_archive: bool,
+    profile: Option<&'static str>,
     closure_ref: Value,
     cohort_ref: Value,
     envelope_ref: Value,
@@ -362,7 +374,7 @@ fn admit_stage10(
         cancelled(cancel)?;
         increment(&mut counters.anchor_evaluation_count)?;
         if !recovery_intent.matches(&context.cohort_ref)?
-            || recovery_intent.deep_archive != context.deep_archive
+            || recovery_intent.profile != context.profile
         {
             return fail(M2ErrorCode::Unanchored);
         }
@@ -447,7 +459,7 @@ fn context(verified: &VerifiedQvicResult<'_>) -> M2Result<RecoveryContext> {
     };
     Ok(RecoveryContext {
         archive_id,
-        deep_archive: state["archiveStateProfileId"] == DEEP_ARCHIVE_PROFILE_ID,
+        profile: transparent_threshold_profile(&state["archiveStateProfileId"]),
         closure_ref: verified.capsule.descriptor["closureRef"].clone(),
         cohort_ref,
         envelope_ref: root(verified, "envelope")?.clone(),
@@ -1670,6 +1682,7 @@ fn streamed_context<S: ExploratoryTransactionalStore, C: SourceRecoveryCapsule<S
 
 fn normalize_source_capsules<S: ExploratoryTransactionalStore, C: SourceRecoveryCapsule<S>>(
     capsules: &mut Vec<C>,
+    require_distinct: bool,
 ) -> M2Result<()> {
     capsules.sort_by_key(|capsule| capsule.control().fragment.fragment_index);
     let mut index = 1_usize;
@@ -1679,6 +1692,9 @@ fn normalize_source_capsules<S: ExploratoryTransactionalStore, C: SourceRecovery
         {
             index += 1;
             continue;
+        }
+        if require_distinct {
+            return fail(M2ErrorCode::PolicyIneligible);
         }
         if !capsules[index - 1].equivalent(&capsules[index]) {
             return fail(M2ErrorCode::ContextMismatch);
@@ -1748,7 +1764,7 @@ fn recover_opened_source_capsules_to_transactional_publication<
         )?;
         drop(stage10_contexts);
 
-        normalize_source_capsules(&mut capsules)?;
+        normalize_source_capsules(&mut capsules, recovery_intent.requires_distinct_inputs())?;
         let expected_context = streamed_context(
             capsules
                 .first()
@@ -2059,7 +2075,7 @@ pub fn recover_qvcs_sources_to_transactional_publication<
     cancel: impl FnMut() -> bool,
 ) -> M2Result<RecoveryPublicationResult> {
     *counters = RecoveryPublicationCounters::default();
-    if recovery_intent.deep_archive {
+    if recovery_intent.requires_transparent_carriers() {
         return fail(M2ErrorCode::PolicyIneligible);
     }
     if sources.is_empty() {

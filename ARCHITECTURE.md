@@ -64,6 +64,16 @@ authenticated envelope must contain exactly one threshold slot matching its
 recovery route. These restrictions apply to both verify and restore. The
 profile stays in disabled experimental development.
 
+### Experimental personal transparent threshold
+
+The independent intent can select `QV-PERSONAL-TRANSPARENT-THRESHOLD-v1`.
+It binds that exact state profile and cohort. Stage 9 join 12.3 requires a
+transparent carrier, exactly one matching threshold slot and equal recovery
+counts for shares and fragments. Every supplied input must authenticate.
+Repeated inputs refuse the whole selection, even with enough distinct
+capsules. A Deep Archive pin or a cohort-only legacy pin cannot authorize
+this selection. Existing reader resource ceilings remain in force.
+
 ## Verification
 
 After fetching locked crate dependencies and building the static provider, run the default and all-features suites.

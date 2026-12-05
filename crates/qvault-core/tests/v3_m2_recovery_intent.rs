@@ -224,3 +224,33 @@ fn cancellation_aborts_import_and_export_without_mutating_the_snapshot() {
     }
     assert_eq!(intent.to_canonical_json(|| false).unwrap(), bytes);
 }
+
+#[test]
+fn personal_threshold_vectors_bind_the_profile_and_equal_recovery_thresholds() {
+    let fixture = root().parent().unwrap().join("personal-threshold");
+    let index: Value =
+        serde_json::from_slice(&fs::read(fixture.join("index.json")).unwrap()).unwrap();
+    for vector in index["vectors"].as_array().unwrap() {
+        let name = vector["file"].as_str().unwrap();
+        let bytes = fs::read(fixture.join(name)).unwrap();
+        assert_eq!(
+            hex::encode(sha3_512(&bytes)),
+            vector["sha3_512"].as_str().unwrap()
+        );
+        if name.ends_with(".json") {
+            let intent = RecoveryIntent::from_canonical_json(&bytes, || false).unwrap();
+            assert!(intent.requires_transparent_carriers() && intent.requires_distinct_inputs());
+            assert!(!intent.requires_deep_archive());
+            assert_eq!(intent.to_canonical_json(|| false).unwrap(), bytes);
+            continue;
+        }
+        let checked = verify_qvic(&bytes[16..], || false);
+        if vector["outcome"] == "positive" {
+            let verified = checked.unwrap();
+            assert_eq!(verified.ordered_join_trace[16], "12.3");
+        } else {
+            assert_eq!(checked.unwrap_err().code(), M2ErrorCode::PolicyIneligible);
+            assert_eq!(vector["expectedWorkCount"], 17);
+        }
+    }
+}

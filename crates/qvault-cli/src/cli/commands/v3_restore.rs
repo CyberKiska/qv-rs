@@ -1001,7 +1001,7 @@ mod unix {
     /// recovery; that is acceptable at 16 inputs or fewer.
     fn classify_inputs<S: ExploratoryTransactionalStore>(
         kind: CapsuleKind,
-        require_all: bool,
+        intent: &RecoveryIntent,
         sources: &mut [FileSource],
         positions: &[usize],
         candidates: &[QvcsCandidate<'_>],
@@ -1042,13 +1042,14 @@ mod unix {
                 }
             };
         }
-        if require_all
-            && statuses
-                .iter()
-                .any(|status| !matches!(status, InputStatus::Opened | InputStatus::Duplicate))
+        if intent.requires_transparent_carriers()
+            && statuses.iter().any(|status| {
+                *status != InputStatus::Opened
+                    && (*status != InputStatus::Duplicate || intent.requires_distinct_inputs())
+            })
         {
             return Err(refuse(
-                "Deep Archive requires every selected capsule to authenticate",
+                "the pinned profile requires every selected capsule to authenticate and meet its distinctness policy",
             ));
         }
         Ok(())
@@ -1455,16 +1456,17 @@ mod unix {
                 ctx,
             ));
         };
-        if intent.requires_deep_archive()
+        if intent.requires_transparent_carriers()
             && (kinds
                 .iter()
                 .any(|candidate| *candidate != CapsuleKind::Transparent)
                 || statuses.iter().any(|status| {
-                    !matches!(status, InputStatus::NotEvaluated | InputStatus::Duplicate)
+                    *status != InputStatus::NotEvaluated
+                        && (*status != InputStatus::Duplicate || intent.requires_distinct_inputs())
                 }))
         {
             return Err(refusal(
-                refuse("Deep Archive requires readable transparent QVCT capsules"),
+                refuse("the pinned profile requires readable transparent QVCT capsules"),
                 &statuses,
                 ctx,
             ));
@@ -1611,7 +1613,7 @@ mod unix {
         let candidates = candidates_of(&candidate_material)?;
         if let Err(error) = classify_inputs(
             kind,
-            intent.requires_deep_archive(),
+            &intent,
             &mut sources,
             &positions,
             &candidates,
@@ -1784,7 +1786,7 @@ mod unix {
         let memory = Rc::new(Cell::new(SPOOL_MEMORY_BYTES));
         if let Err(error) = classify_inputs(
             kind,
-            intent.requires_deep_archive(),
+            &intent,
             &mut sources,
             &positions,
             &candidates,

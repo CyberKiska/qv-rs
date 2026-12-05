@@ -493,3 +493,59 @@ fn a_run_with_no_readable_v3_capsule_or_with_mixed_kinds_is_refused_with_its_sta
     assert_eq!(statuses(&result), ["not-evaluated", "not-evaluated"]);
     assert!(!output.exists());
 }
+
+#[test]
+fn personal_transparent_threshold_recovers_every_triple_and_refuses_downgrades_and_duplicates() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../qvault-core/tests/data/corpus/v3/m2/personal-threshold")
+        .canonicalize()
+        .unwrap();
+    let positives = [0, 1, 2, 3].map(|i| root.join(format!("positive-{i}.qvct")));
+    let pin = root.join("positive-pin.json");
+    let scratch = Scratch::new("personal-threshold");
+    let dest = scratch.0.join("output");
+    for omitted in 0..4 {
+        let quorum: Vec<_> = positives
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != omitted)
+            .map(|(_, path)| path.as_path())
+            .collect();
+        let outcome = run("restore", &quorum, &[], &pin, Some(&dest));
+        assert!(outcome.status.success(), "{outcome:?}");
+        assert_eq!(fs::read(&dest).unwrap(), b"authenticated recovery output\n");
+        fs::remove_file(&dest).unwrap();
+    }
+    let copies = Scratch::new("personal-inputs");
+    let repeated = copies.0.join("copy");
+    fs::copy(&positives[0], &repeated).unwrap();
+    let disallowed = |inputs: &[&Path], pin: &Path| {
+        for (verb, output) in [("verify", None), ("restore", Some(dest.as_path()))] {
+            assert!(!run(verb, inputs, &[], pin, output).status.success());
+            assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
+        }
+    };
+    let [a, b, c, _] = positives.each_ref().map(|p| p.as_path());
+    disallowed(&[a, b], &pin);
+    disallowed(&[a, b, c, a], &pin);
+    disallowed(&[a, b, c, &repeated], &pin);
+    disallowed(&[a, b, c, &copies.0.join("absent")], &pin);
+    for variant in ["extra-slot", "unequal"] {
+        let carriers = [0, 1, 2].map(|i| root.join(format!("{variant}-{i}.qvct")));
+        disallowed(
+            &carriers.each_ref().map(|p| p.as_path()),
+            &root.join(format!("{variant}-pin.json")),
+        );
+    }
+    let mut fields: Value = serde_json::from_slice(&fs::read(&pin).unwrap()).unwrap();
+    let altered = copies.0.join("changed-pin");
+    fields["expectedArchiveStateProfileId"] = "QV-DEEP-ARCHIVE-THRESHOLD-QVCT-v1".into();
+    fs::write(&altered, serde_json::to_vec(&fields).unwrap()).unwrap();
+    disallowed(&[a, b, c], &altered);
+    fields
+        .as_object_mut()
+        .unwrap()
+        .remove("expectedArchiveStateProfileId");
+    fs::write(&altered, serde_json::to_vec(&fields).unwrap()).unwrap();
+    disallowed(&[a, b, c], &altered);
+}
