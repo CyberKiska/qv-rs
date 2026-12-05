@@ -107,3 +107,20 @@ caller must supply the current checkpoint through an authenticated,
 rollback-resistant external channel. Verification supplies no evidence of time
 and never authorizes plaintext release. The current kit closure requires null
 governance references at stage 9 join 19.2.
+
+### Offline witness renewal and root succession
+
+`v3::auth::evidence_succession` exposes a disabled, named, single-object
+audit. A timestamp-shaped field supplied by an archive has no authority.
+The independently current checkpoint pins the witness, subject, observation
+chain tip, time horizon and eligibility cutoff. Every witness imprint covers
+the exact original and all preceding messages and signatures. A signed
+observation first established after loss of eligibility leaves authorship
+indeterminate. New authorization is always a separate process.
+
+For signer succession a separate checkpoint binds the precise old and new
+root records. The old key must sign the canonical governed root rotation,
+and the new key must sign its genesis-consistency request. This local audit
+never installs the candidate. Durable activation requires an external
+anti-rollback compare-and-swap. These time witnesses use the pinned
+SLH-DSA provider. RFC 3161 TSA tokens require a separately trusted adapter.
