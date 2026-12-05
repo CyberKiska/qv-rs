@@ -2,7 +2,7 @@
   "deepArchiveCorpus": {
     "format": "quantum-vault-v31-deep-archive-corpus/v1",
     "path": "docs/schema/corpus/v3/m2/deep-archive/index.json",
-    "sha3_512": "6c4b0b49e897564b5849c015e331bf413a74b97f8763779ae6178ee5ab4ce6e31704953467c0b38d3febf7c1c1b0de529056f4ebcd9256160b4a43164a96661d",
+    "sha3_512": "66d39e061302ec3d5e9d2348af20979cefaded86dc4ba6eb8e2f46d394647a0a4daa6fc7ccde3de71d1bb845514e31287a6a6da32939ef2ff661095f8d7b8b76",
     "status": "exploratory-disabled"
   },
   "m2RecoveryIntentCorpus": {

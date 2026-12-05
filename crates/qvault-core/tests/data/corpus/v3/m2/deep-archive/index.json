@@ -34,7 +34,8 @@
       "firstFailingStage": 9,
       "publicErrorClass": "policy-ineligible",
       "expectedSecretProviderCallCount": 0,
-      "expectedWorkCount": 0,
+      "expectedWorkCount": 17,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
       "allocationCeilingBytes": 1050268,
       "expectedPlaintextCallbackCount": 0
     },
@@ -45,7 +46,8 @@
       "firstFailingStage": 9,
       "publicErrorClass": "policy-ineligible",
       "expectedSecretProviderCallCount": 0,
-      "expectedWorkCount": 0,
+      "expectedWorkCount": 17,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
       "allocationCeilingBytes": 1050268,
       "expectedPlaintextCallbackCount": 0
     },
@@ -56,7 +58,8 @@
       "firstFailingStage": 9,
       "publicErrorClass": "policy-ineligible",
       "expectedSecretProviderCallCount": 0,
-      "expectedWorkCount": 0,
+      "expectedWorkCount": 17,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
       "allocationCeilingBytes": 1050268,
       "expectedPlaintextCallbackCount": 0
     }

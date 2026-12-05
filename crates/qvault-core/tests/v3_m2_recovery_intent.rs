@@ -166,7 +166,24 @@ fn deep_archive_pins_round_trip_and_qvic_refuses_a_sealed_carrier_or_extra_slot(
     }
     let capsule = fs::read(deep.join("positive-0.qvct")).unwrap();
     let inner = &capsule[16..];
-    assert!(verify_qvic(inner, || false).unwrap().stage9_eligible);
+    let verified = verify_qvic(inner, || false).unwrap();
+    assert!(verified.stage9_eligible);
+    let trace = &verified.ordered_join_trace;
+    assert_eq!(&trace[14..17], ["12.1", "12.2", "12.3"]);
+    let index: Value = serde_json::from_slice(&fs::read(deep.join("index.json")).unwrap()).unwrap();
+    let attempts = trace.iter().position(|step| step == "12.3").unwrap() + 1;
+    for vector in index["vectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["outcome"] == "negative")
+    {
+        assert_eq!(vector["expectedWorkCount"], attempts);
+        assert_eq!(
+            vector["workCountUnit"],
+            "stage-9-join-attempts-through-first-refusal"
+        );
+    }
     let sealed = QvicCarrier::Sealed(QvspParticipantBinding {
         participant_binding_kind: 0,
         participant_set_reference_digest: [0; 64],
