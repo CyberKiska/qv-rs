@@ -113,6 +113,21 @@ pub fn remove(parent: &File, name: &OsStr, is_directory: bool) -> io::Result<()>
         )
     })
 }
+/// Publish a regular file without following the source or replacing a target.
+pub fn link_file(source: &File, old: &OsStr, target: &File, new: &OsStr) -> io::Result<()> {
+    let old = component(old)?;
+    let new = component(new)?;
+    status(unsafe {
+        libc::linkat(
+            source.as_raw_fd(),
+            old.as_ptr(),
+            target.as_raw_fd(),
+            new.as_ptr(),
+            0,
+        )
+    })
+}
+
 pub fn rename_exclusive(source: &File, old: &OsStr, target: &File, new: &OsStr) -> io::Result<()> {
     let old = component(old)?;
     let new = component(new)?;

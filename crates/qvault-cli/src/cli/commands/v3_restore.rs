@@ -55,13 +55,13 @@ mod unix {
     pub(super) mod orphan;
     mod tree;
     use std::cell::{Cell, OnceCell};
+    use std::fs::{self, File};
     #[cfg(test)]
-    use std::fs::DirBuilder;
-    use std::fs::{self, File, OpenOptions};
+    use std::fs::{DirBuilder, OpenOptions};
     use std::io::{Read, Write};
     #[cfg(test)]
-    use std::os::unix::fs::DirBuilderExt;
-    use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::os::unix::fs::{FileExt, MetadataExt};
     use std::path::{Component, Path, PathBuf};
     use std::rc::Rc;
 
@@ -385,6 +385,7 @@ mod unix {
         }
     }
 
+    #[cfg(test)]
     fn private_file(path: &Path) -> std::io::Result<File> {
         let file = OpenOptions::new()
             .read(true)
@@ -398,7 +399,6 @@ mod unix {
 
     struct Staged {
         file: Option<File>,
-        path: PathBuf,
         expected: u64,
         written: u64,
     }
@@ -406,6 +406,7 @@ mod unix {
     struct Transaction {
         single: Option<(File, [u8; 64])>,
         tree: Option<tree::Tree>,
+        #[cfg(test)]
         staged: PathBuf,
         aggregate: u64,
         entries: u32,
@@ -532,6 +533,7 @@ mod unix {
             Ok(Transaction {
                 single: None,
                 tree,
+                #[cfg(test)]
                 staged: stage.path.join("output.stage"),
                 aggregate: 0,
                 entries: 0,
@@ -557,12 +559,19 @@ mod unix {
                     *context.representation_entry_digest,
                 )
             } else {
-                private_file(&transaction.staged)
+                let stage = self.staging.get().ok_or(SpoolOperationError)?;
+                qvault_directory::make_file(&stage.held, "output.stage".as_ref())
             }
             .map_err(|_| SpoolOperationError)?;
+            qvault_directory::no_extended_acl(&file).map_err(|_| SpoolOperationError)?;
+            if transaction.tree.is_none() {
+                transaction.single = Some((
+                    file.try_clone().map_err(|_| SpoolOperationError)?,
+                    *context.representation_entry_digest,
+                ));
+            }
             Ok(Staged {
                 file: Some(file),
-                path: transaction.staged.clone(),
                 expected: context.expected_byte_length,
                 written: 0,
             })
@@ -577,15 +586,29 @@ mod unix {
             if transaction.tree.is_some() {
                 return Ok(true);
             }
-            remove_if_present(&entry.path)
+            remove_staged(
+                self.staging.get(),
+                transaction.single.as_ref().map(|(file, _)| file),
+            )
         }
 
         fn commit(&mut self, transaction: &mut Transaction) -> SpoolOperationResult<bool> {
             let staging = self.staging.get().ok_or(SpoolOperationError)?;
+            let named = qvault_directory::directory(
+                &self.parent.directory,
+                staging.path.file_name().ok_or(SpoolOperationError)?,
+            )
+            .map_err(|_| SpoolOperationError)?
+            .metadata()
+            .map_err(|_| SpoolOperationError)?;
+            let held = staging.held.metadata().map_err(|_| SpoolOperationError)?;
+            if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
+                return Ok(false);
+            }
             let spools_remain = self.memory_remaining.get() != SPOOL_MEMORY_BYTES
-                || fs::read_dir(staging.path.join("spools"))
-                    .map(|mut entries| entries.next().is_some())
-                    .unwrap_or(true);
+                || qvault_directory::directory(&staging.held, "spools".as_ref())
+                    .and_then(|d| qvault_directory::names(&d, 0))
+                    .is_err();
             if self.committed_file.is_some()
                 || spools_remain
                 || !self.inputs_unchanged()
@@ -619,7 +642,12 @@ mod unix {
                 return Ok(false);
             }
 
-            match fs::hard_link(&transaction.staged, &self.output) {
+            match qvault_directory::link_file(
+                &staging.held,
+                "output.stage".as_ref(),
+                &self.parent.directory,
+                self.output.file_name().ok_or(SpoolOperationError)?,
+            ) {
                 Ok(()) => {}
                 // The output exists: never replaced, nothing became visible.
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -630,7 +658,8 @@ mod unix {
             // Visible from here on: never report rollback. Cleanup and the directory
             // sync are observations, and a failure of either is only reported.
             self.committed_file = Some(file);
-            self.cleanup_incomplete |= fs::remove_file(&transaction.staged).is_err();
+            self.cleanup_incomplete |=
+                qvault_directory::remove(&staging.held, "output.stage".as_ref(), false).is_err();
             self.cleanup_incomplete |= self.parent.directory.sync_all().is_err();
             Ok(true)
         }
@@ -656,9 +685,7 @@ mod unix {
             };
             file.sync_all().map_err(|_| SpoolOperationError)?;
             let length = file.metadata().map_err(|_| SpoolOperationError)?.len();
-            if transaction.tree.is_none() {
-                transaction.single = Some((file, *context.representation_entry_digest));
-            }
+
             if entry.written != entry.expected
                 || entry.expected != context.expected_byte_length
                 || length != entry.expected
@@ -682,7 +709,10 @@ mod unix {
                 return Ok(true);
             }
             // Only the private stage is removed; a committed output is never touched.
-            remove_if_present(&transaction.staged)
+            remove_staged(
+                self.staging.get(),
+                transaction.single.as_ref().map(|(file, _)| file),
+            )
         }
 
         fn write_entry(
@@ -959,10 +989,23 @@ mod unix {
         }
     }
 
-    fn remove_if_present(path: &Path) -> SpoolOperationResult<bool> {
-        match fs::remove_file(path) {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+    fn remove_staged(stage: Option<&Staging>, held: Option<&File>) -> SpoolOperationResult<bool> {
+        let directory = &stage.ok_or(SpoolOperationError)?.held;
+        match qvault_directory::regular(directory, "output.stage".as_ref()) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Ok(named) => {
+                let m = named.metadata().map_err(|_| SpoolOperationError)?;
+                let h = held
+                    .ok_or(SpoolOperationError)?
+                    .metadata()
+                    .map_err(|_| SpoolOperationError)?;
+                if (m.dev(), m.ino()) != (h.dev(), h.ino()) {
+                    return Err(SpoolOperationError);
+                }
+                qvault_directory::remove(directory, "output.stage".as_ref(), false)
+                    .map_err(|_| SpoolOperationError)?;
+                Ok(true)
+            }
             Err(_) => Err(SpoolOperationError),
         }
     }
@@ -2483,6 +2526,19 @@ mod unix {
             assert_eq!(budget.get(), 5);
             second.remove().unwrap();
             assert_eq!(budget.get(), 7);
+        }
+
+        #[test]
+        fn moved_stage_cannot_substitute_single_file_at_commit() {
+            let mut f = fixture("moved-stage");
+            let mut tx = staged(&mut f);
+            let stage = tx.staged.parent().unwrap().to_path_buf();
+            fs::rename(&stage, stage.with_extension("held")).unwrap();
+            fs::create_dir(&stage).unwrap();
+            fs::write(&tx.staged, b"other").unwrap();
+            assert!(!f.publication.commit(&mut tx).unwrap_or(false));
+            assert!(!f.output.exists());
+            assert_eq!(fs::read(&tx.staged).unwrap(), b"other");
         }
 
         #[test]
