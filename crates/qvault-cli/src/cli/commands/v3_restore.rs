@@ -917,6 +917,7 @@ mod unix {
     /// recovery; that is acceptable at 16 inputs or fewer.
     fn classify_inputs<S: ExploratoryTransactionalStore>(
         kind: CapsuleKind,
+        require_all: bool,
         sources: &mut [FileSource],
         positions: &[usize],
         candidates: &[QvcsCandidate<'_>],
@@ -956,6 +957,15 @@ mod unix {
                     InputStatus::Opened
                 }
             };
+        }
+        if require_all
+            && statuses
+                .iter()
+                .any(|status| !matches!(status, InputStatus::Opened | InputStatus::Duplicate))
+        {
+            return Err(refuse(
+                "Deep Archive requires every selected capsule to authenticate",
+            ));
         }
         Ok(())
     }
@@ -1361,6 +1371,20 @@ mod unix {
                 ctx,
             ));
         };
+        if intent.requires_deep_archive()
+            && (kinds
+                .iter()
+                .any(|candidate| *candidate != CapsuleKind::Transparent)
+                || statuses.iter().any(|status| {
+                    !matches!(status, InputStatus::NotEvaluated | InputStatus::Duplicate)
+                }))
+        {
+            return Err(refusal(
+                refuse("Deep Archive requires readable transparent QVCT capsules"),
+                &statuses,
+                ctx,
+            ));
+        }
         if kinds.iter().any(|candidate| *candidate != kind) {
             return Err(refusal(
                 refuse("capsules of different kinds cannot be restored together"),
@@ -1509,6 +1533,7 @@ mod unix {
         let candidates = candidates_of(&candidate_material)?;
         if let Err(error) = classify_inputs(
             kind,
+            intent.requires_deep_archive(),
             &mut sources,
             &positions,
             &candidates,
@@ -1665,6 +1690,7 @@ mod unix {
         let memory = Rc::new(Cell::new(SPOOL_MEMORY_BYTES));
         if let Err(error) = classify_inputs(
             kind,
+            intent.requires_deep_archive(),
             &mut sources,
             &positions,
             &candidates,

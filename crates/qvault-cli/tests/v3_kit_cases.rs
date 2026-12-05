@@ -278,6 +278,67 @@ fn any_two_transparent_capsules_restore_the_entry_without_a_key() {
 }
 
 #[test]
+fn deep_archive_requires_the_pinned_profile_and_every_selected_carrier() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../qvault-core/tests/data/corpus/v3/m2/deep-archive")
+        .canonicalize()
+        .unwrap();
+    let pin = root.join("positive-pin.json");
+    let extra_pin = root.join("extra-slot-pin.json");
+    let positives = [0, 1, 2].map(|i| root.join(format!("positive-{i}.qvct")));
+    let extras = [0, 1].map(|i| root.join(format!("extra-slot-{i}.qvct")));
+    let scratch = Scratch::new("deep");
+    let output = scratch.0.join("output");
+    for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+        let paths = [positives[a].as_path(), positives[b].as_path()];
+        assert!(run("verify", &paths, &[], &pin, None).status.success());
+        let restored = run("restore", &paths, &[], &pin, Some(&output));
+        assert!(restored.status.success(), "{restored:?}");
+        assert_eq!(report(&restored)["cleanup"], "complete");
+        assert_eq!(
+            fs::read(&output).unwrap(),
+            b"authenticated recovery output\n"
+        );
+        fs::remove_file(&output).unwrap();
+    }
+    let supplied = Scratch::new("deep-inputs");
+    let mut deep_pin: Value = serde_json::from_slice(&fs::read(&pin).unwrap()).unwrap();
+    let deep_profile = deep_pin
+        .as_object_mut()
+        .unwrap()
+        .remove("expectedArchiveStateProfileId")
+        .unwrap();
+    let stripped = supplied.0.join("stripped");
+    fs::write(&stripped, serde_json::to_vec(&deep_pin).unwrap()).unwrap();
+    let legacy = transparent();
+    let mut legacy_pin: Value = serde_json::from_slice(&fs::read(&legacy.pin).unwrap()).unwrap();
+    legacy_pin["expectedArchiveStateProfileId"] = deep_profile;
+    let added = supplied.0.join("added");
+    fs::write(&added, serde_json::to_vec(&legacy_pin).unwrap()).unwrap();
+    let malformed = supplied.0.join("malformed");
+    fs::write(&malformed, b"QVCT").unwrap();
+    let missing = supplied.0.join("missing");
+    let sealed = owner();
+    let first = positives[0].as_path();
+    let second = positives[1].as_path();
+    let refuse_case = |paths: &[&Path], intent: &Path, keys: &[&(PathBuf, PathBuf)]| {
+        for (verb, target) in [("verify", None), ("restore", Some(output.as_path()))] {
+            let result = run(verb, paths, keys, intent, target);
+            assert!(!result.status.success(), "{verb}: {result:?}");
+            assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
+        }
+    };
+    refuse_case(&[first, second], &stripped, &[]);
+    refuse_case(&[&legacy.capsules[0], &legacy.capsules[1]], &added, &[]);
+    refuse_case(&[first, second], &pin, &[&sealed.keys[0]]);
+    refuse_case(&[first, first], &pin, &[]);
+    refuse_case(&[&extras[0], &extras[1]], &extra_pin, &[]);
+    for extra in [&extras[0], &malformed, &missing, &sealed.capsules[0]] {
+        refuse_case(&[first, second, extra], &pin, &[]);
+    }
+}
+
+#[test]
 fn the_pin_of_another_kit_is_unanchored_for_every_case() {
     let (owner, custodian, transparent) = (owner(), custodian(), transparent());
     let owner_key = [&owner.keys[0]];

@@ -11,6 +11,8 @@ use super::common::{
 pub const SCHEMA: &str = "quantum-vault-archive-state/v3";
 pub const VERSION: u64 = 3;
 pub const PROFILE_ID: &str = "QV-ARCHIVE-STATE-v1";
+pub const DEEP_ARCHIVE_PROFILE_ID: &str = "QV-DEEP-ARCHIVE-THRESHOLD-QVCT-v1";
+pub const TRANSPARENT_DISCLOSURE_PROFILE_ID: &str = "QV-DISCLOSURE-TRANSPARENT-AUDIT-v1";
 pub const CANONICALIZATION_PROFILE_ID: &str = "QV-JSON-RFC8785-v1";
 pub const CRYPTO_SUITE_ID: &str = "QV-ARCHIVE-CRYPTO-SUITE-v3-candidate-1";
 pub const DISCLOSURE_POLICY_ID: &str = "QV-DISCLOSURE-FLOOR-SUCCESSOR-ONLY-EXPLICIT-EXPORT-v1";
@@ -20,7 +22,7 @@ pub const MAXIMUM_BYTES: usize = 16_384;
 const PERSONAL_OPERATING_PROFILE: &str = "QV-OPERATING-PERSONAL-BACKUP-v1";
 const DISCLOSURE_PROFILES: &[&str] = &[
     "QV-DISCLOSURE-SEALED-METADATA-MINIMIZED-v1",
-    "QV-DISCLOSURE-TRANSPARENT-AUDIT-v1",
+    TRANSPARENT_DISCLOSURE_PROFILE_ID,
 ];
 const OPERATING_PROFILES: &[&str] = &[
     "QV-OPERATING-AUDITED-ARCHIVE-v1",
@@ -48,12 +50,13 @@ const REQUIRED_FIELDS: &[&str] = &[
 ];
 
 fn validate_profiles(state: &serde_json::Value) -> ArchiveObjectResult<()> {
-    require_exact_string(
-        state,
-        "archiveStateProfileId",
-        PROFILE_ID,
-        ArchiveObjectErrorCode::UnsupportedProfile,
-    )?;
+    match string_member(state, "archiveStateProfileId")? {
+        PROFILE_ID => {}
+        DEEP_ARCHIVE_PROFILE_ID
+            if state["minimumDisclosureProfileId"] == TRANSPARENT_DISCLOSURE_PROFILE_ID
+                && state["operatingProfileId"] == PERSONAL_OPERATING_PROFILE => {}
+        _ => return fail(ArchiveObjectErrorCode::UnsupportedProfile),
+    }
     require_exact_string(
         state,
         "canonicalizationProfileId",
@@ -236,6 +239,31 @@ mod tests {
         );
         state["governanceRootRef"] = reference("governance-root", '6');
         assert!(read_archive_state(&canonical_bytes(&state)).is_ok());
+    }
+
+    #[test]
+    fn deep_archive_requires_the_personal_transparent_state() {
+        let mut state = source_value();
+        state["archiveStateProfileId"] = DEEP_ARCHIVE_PROFILE_ID.into();
+        assert_eq!(
+            read_archive_state(&canonical_bytes(&state))
+                .unwrap_err()
+                .code(),
+            ArchiveObjectErrorCode::UnsupportedProfile
+        );
+        state["minimumDisclosureProfileId"] = TRANSPARENT_DISCLOSURE_PROFILE_ID.into();
+        assert!(
+            !read_archive_state(&canonical_bytes(&state))
+                .unwrap()
+                .production_eligible
+        );
+        state["operatingProfileId"] = "QV-OPERATING-LONG-TERM-ARCHIVE-v1".into();
+        assert_eq!(
+            read_archive_state(&canonical_bytes(&state))
+                .unwrap_err()
+                .code(),
+            ArchiveObjectErrorCode::UnsupportedProfile
+        );
     }
 
     #[test]

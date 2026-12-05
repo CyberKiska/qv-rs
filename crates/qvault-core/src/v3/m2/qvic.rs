@@ -2,6 +2,7 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::bytes::timing_safe_equal;
+use crate::v3::archive_objects::archive_state::DEEP_ARCHIVE_PROFILE_ID;
 use crate::v3::format::{decode_canonical_json, JsonDecoderLimits};
 use crate::v3::merkle::{verify_proof, MerkleErrorCode, MerkleRootDescriptor};
 
@@ -632,6 +633,13 @@ fn verify_parsed_qvic<'a>(
         "12.2",
         route["thresholdSlotSuiteId"] == matches[0]["slotSuiteId"]
     );
+    if state["archiveStateProfileId"] == DEEP_ARCHIVE_PROFILE_ID {
+        checked!(
+            "12.3",
+            slots.len() == 1 && carrier == QvicCarrier::Transparent,
+            M2ErrorCode::PolicyIneligible
+        );
+    }
     let leaf = &descriptor["merkleLeaf"];
     checked!(
         "13.1",

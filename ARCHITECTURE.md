@@ -19,6 +19,22 @@ fail before the key provider runs.
 
 The local reader limits each capsule and the recovered entry to 17 MiB and accepts at most 16 input capsules. It reports cleanup separately after a successful commit. Crash durability and production qualification remain open. Build without `deterministic-test-vectors` for the ordinary CLI. The optional feature exists for the reviewed corpus tests.
 
+### Experimental Deep Archive
+
+The local canonical recovery intent for Deep Archive pins
+`expectedArchiveStateProfileId: QV-DEEP-ARCHIVE-THRESHOLD-QVCT-v1` alongside
+the independent cohort reference. The authenticated archive state must select
+that exact profile, the personal operating profile and the transparent-audit
+disclosure profile. A legacy cohort-only intent cannot recover a Deep Archive
+state. A Deep Archive intent cannot recover a legacy state.
+
+Every selected input must be a valid transparent QVCT carrier. The reader
+refuses sealed, unreadable, malformed and unknown inputs even when other
+inputs meet threshold. Key inputs are refused. Before reconstruction, every
+authenticated envelope must contain exactly one threshold slot matching its
+recovery route. These restrictions apply to both verify and restore. The
+profile stays in disabled experimental development.
+
 ## Verification
 
 After fetching locked crate dependencies and building the static provider, run the default and all-features suites.

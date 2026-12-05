@@ -147,6 +147,45 @@ fn malformed_shapes_and_escaped_aliases_never_become_a_pin() {
 }
 
 #[test]
+fn deep_archive_pins_round_trip_and_qvic_refuses_a_sealed_carrier_or_extra_slot() {
+    use qvault_core::v3::m2::{verify_qvic_for_carrier, QvicCarrier, QvspParticipantBinding};
+    let deep = root().parent().unwrap().join("deep-archive");
+    let pin = fs::read(deep.join("positive-pin.json")).unwrap();
+    let intent = RecoveryIntent::from_canonical_json(&pin, || false).unwrap();
+    assert!(intent.requires_deep_archive());
+    assert_eq!(intent.to_canonical_json(|| false).unwrap(), pin);
+    let mut fields: Value = serde_json::from_slice(&pin).unwrap();
+    for invalid in [Value::Null, json!("QV-ARCHIVE-STATE-v1"), json!("unknown")] {
+        fields["expectedArchiveStateProfileId"] = invalid;
+        assert_eq!(
+            RecoveryIntent::from_canonical_json(&serde_json::to_vec(&fields).unwrap(), || false)
+                .unwrap_err()
+                .code(),
+            M2ErrorCode::Unanchored
+        );
+    }
+    let capsule = fs::read(deep.join("positive-0.qvct")).unwrap();
+    let inner = &capsule[16..];
+    assert!(verify_qvic(inner, || false).unwrap().stage9_eligible);
+    let sealed = QvicCarrier::Sealed(QvspParticipantBinding {
+        participant_binding_kind: 0,
+        participant_set_reference_digest: [0; 64],
+        participant_id: [0; 32],
+    });
+    assert_eq!(
+        verify_qvic_for_carrier(inner, sealed, || false)
+            .unwrap_err()
+            .code(),
+        M2ErrorCode::PolicyIneligible
+    );
+    let extra = fs::read(deep.join("extra-slot-0.qvct")).unwrap();
+    assert_eq!(
+        verify_qvic(&extra[16..], || false).unwrap_err().code(),
+        M2ErrorCode::PolicyIneligible
+    );
+}
+
+#[test]
 fn cancellation_aborts_import_and_export_without_mutating_the_snapshot() {
     let bytes = fs::read(root().join("original-pin.json")).unwrap();
     for at in [1, 2] {

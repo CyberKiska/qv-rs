@@ -6,6 +6,9 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::bytes::timing_safe_equal;
 use crate::manifest::jcs::canonicalize_json_to_bytes;
+use crate::v3::archive_objects::archive_state::{
+    DEEP_ARCHIVE_PROFILE_ID, TRANSPARENT_DISCLOSURE_PROFILE_ID,
+};
 use crate::v3::archive_objects::TypedReference;
 use crate::v3::digest::{encode_hash_frame, HashField, HashFieldValue, PAYLOAD_ID};
 use crate::v3::format::{decode_canonical_json, JsonDecoderLimits};
@@ -40,7 +43,6 @@ const QVPL_LOCAL_MAXIMUM_BYTES: usize = 1024 * 1024;
 const SOURCE_RECOVERY_QVPL_MAXIMUM_BYTES: u64 = 17 * 1024 * 1024;
 const TRACKED_LIVE_SECRET_MAXIMUM_BYTES: u64 = 9 * 1024 * 1024;
 const SEALED_DISCLOSURE_PROFILE_ID: &str = "QV-DISCLOSURE-SEALED-METADATA-MINIMIZED-v1";
-const TRANSPARENT_DISCLOSURE_PROFILE_ID: &str = "QV-DISCLOSURE-TRANSPARENT-AUDIT-v1";
 
 #[cfg(test)]
 #[path = "fix01_tests.rs"]
@@ -63,6 +65,7 @@ pub struct Stage11Limits {
 /// not its provenance.
 pub struct RecoveryIntent {
     expected_cohort_digest: Zeroizing<[u8; 64]>,
+    deep_archive: bool,
 }
 
 impl RecoveryIntent {
@@ -81,18 +84,19 @@ impl RecoveryIntent {
             "digestValue": reference.digest_value,
             "objectType": reference.object_type,
         });
-        let result = Self::from_reference_value(&value);
+        let result = Self::from_reference_value(&value, false);
         zeroize_json_value(&mut value);
         result
     }
 
-    fn from_reference_value(reference: &Value) -> M2Result<Self> {
+    fn from_reference_value(reference: &Value, deep_archive: bool) -> M2Result<Self> {
         super::typed_reference(reference, "custody-cohort")
             .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
         let digest = fixed_hex::<64>(&reference["digestValue"])
             .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
         Ok(Self {
             expected_cohort_digest: Zeroizing::new(digest),
+            deep_archive,
         })
     }
 
@@ -115,9 +119,18 @@ impl RecoveryIntent {
         .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
         let result = (|| {
             cancelled(&mut cancel)?;
-            super::exact_fields(&decoded.value, &["expectedCohortRef"])
+            let (fields, deep_archive): (&[&str], bool) =
+                match decoded.value.get("expectedArchiveStateProfileId") {
+                    None => (&["expectedCohortRef"], false),
+                    Some(profile) if profile == DEEP_ARCHIVE_PROFILE_ID => (
+                        &["expectedCohortRef", "expectedArchiveStateProfileId"],
+                        true,
+                    ),
+                    _ => return fail(M2ErrorCode::Unanchored),
+                };
+            super::exact_fields(&decoded.value, fields)
                 .map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?;
-            Self::from_reference_value(&decoded.value["expectedCohortRef"])
+            Self::from_reference_value(&decoded.value["expectedCohortRef"], deep_archive)
         })();
         decoded.canonical_bytes.zeroize();
         zeroize_json_value(&mut decoded.value);
@@ -126,6 +139,10 @@ impl RecoveryIntent {
 
     pub fn expected_cohort_ref(&self) -> TypedReference {
         TypedReference::from_digest("custody-cohort", &self.expected_cohort_digest)
+    }
+
+    pub fn requires_deep_archive(&self) -> bool {
+        self.deep_archive
     }
 
     /// Explicit local export with canonical readback against the frozen pin.
@@ -138,14 +155,19 @@ impl RecoveryIntent {
                 "objectType": "custody-cohort",
             },
         });
+        if self.deep_archive {
+            value["expectedArchiveStateProfileId"] = DEEP_ARCHIVE_PROFILE_ID.into();
+        }
         let encoded = canonicalize_json_to_bytes(&value);
         zeroize_json_value(&mut value);
         let mut bytes = Zeroizing::new(encoded.map_err(|_| M2Error::new(M2ErrorCode::Unanchored))?);
         let reimported = Self::from_canonical_json(bytes.as_slice(), &mut cancel)?;
-        if !timing_safe_equal(
-            self.expected_cohort_digest.as_ref(),
-            reimported.expected_cohort_digest.as_ref(),
-        ) {
+        if self.deep_archive != reimported.deep_archive
+            || !timing_safe_equal(
+                self.expected_cohort_digest.as_ref(),
+                reimported.expected_cohort_digest.as_ref(),
+            )
+        {
             return fail(M2ErrorCode::Unanchored);
         }
         Ok(std::mem::take(&mut *bytes))
@@ -230,6 +252,7 @@ pub struct RecoveryPublicationCounters {
 #[derive(Debug, Eq, PartialEq)]
 struct RecoveryContext {
     archive_id: [u8; 32],
+    deep_archive: bool,
     closure_ref: Value,
     cohort_ref: Value,
     envelope_ref: Value,
@@ -338,7 +361,9 @@ fn admit_stage10(
     for context in contexts {
         cancelled(cancel)?;
         increment(&mut counters.anchor_evaluation_count)?;
-        if !recovery_intent.matches(&context.cohort_ref)? {
+        if !recovery_intent.matches(&context.cohort_ref)?
+            || recovery_intent.deep_archive != context.deep_archive
+        {
             return fail(M2ErrorCode::Unanchored);
         }
     }
@@ -422,6 +447,7 @@ fn context(verified: &VerifiedQvicResult<'_>) -> M2Result<RecoveryContext> {
     };
     Ok(RecoveryContext {
         archive_id,
+        deep_archive: state["archiveStateProfileId"] == DEEP_ARCHIVE_PROFILE_ID,
         closure_ref: verified.capsule.descriptor["closureRef"].clone(),
         cohort_ref,
         envelope_ref: root(verified, "envelope")?.clone(),
@@ -2033,6 +2059,9 @@ pub fn recover_qvcs_sources_to_transactional_publication<
     cancel: impl FnMut() -> bool,
 ) -> M2Result<RecoveryPublicationResult> {
     *counters = RecoveryPublicationCounters::default();
+    if recovery_intent.deep_archive {
+        return fail(M2ErrorCode::PolicyIneligible);
+    }
     if sources.is_empty() {
         return fail(M2ErrorCode::FormatInvalid);
     }
