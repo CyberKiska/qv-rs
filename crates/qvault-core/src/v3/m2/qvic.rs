@@ -3,7 +3,8 @@ use zeroize::Zeroizing;
 
 use crate::bytes::timing_safe_equal;
 use crate::v3::archive_objects::archive_state::{
-    transparent_threshold_profile, PERSONAL_THRESHOLD_PROFILE_ID,
+    pinned_profile, MULTI_ENTRY_PROFILE_ID, PERSONAL_THRESHOLD_PROFILE_ID,
+    TRANSPARENT_DISCLOSURE_PROFILE_ID,
 };
 use crate::v3::format::{decode_canonical_json, JsonDecoderLimits};
 use crate::v3::merkle::{verify_proof, MerkleErrorCode, MerkleRootDescriptor};
@@ -635,13 +636,21 @@ fn verify_parsed_qvic<'a>(
         "12.2",
         route["thresholdSlotSuiteId"] == matches[0]["slotSuiteId"]
     );
-    if let Some(profile) = transparent_threshold_profile(&state["archiveStateProfileId"]) {
+    if let Some(profile) = pinned_profile(&state["archiveStateProfileId"]) {
         checked!(
             "12.3",
             slots.len() == 1
-                && carrier == QvicCarrier::Transparent
-                && (profile != PERSONAL_THRESHOLD_PROFILE_ID
-                    || cohort["shareThreshold"] == cohort["fragmentRecoveryCount"]),
+                && (if profile == MULTI_ENTRY_PROFILE_ID {
+                    (carrier == QvicCarrier::Transparent)
+                        == (state["minimumDisclosureProfileId"]
+                            == TRANSPARENT_DISCLOSURE_PROFILE_ID)
+                } else {
+                    carrier == QvicCarrier::Transparent
+                })
+                && (!matches!(
+                    profile,
+                    PERSONAL_THRESHOLD_PROFILE_ID | MULTI_ENTRY_PROFILE_ID
+                ) || cohort["shareThreshold"] == cohort["fragmentRecoveryCount"]),
             M2ErrorCode::PolicyIneligible
         );
     }

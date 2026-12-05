@@ -1,4 +1,10 @@
 {
+  "multiEntryCorpus": {
+    "format": "quantum-vault-v31-multi-entry-corpus/v1",
+    "path": "docs/schema/corpus/v3/m2/multi-entry/index.json",
+    "sha3_512": "48968fc36318b7d59e8dd062810d719318b0a81629ef4cb98656dc8cd5f126787d8bbc9ee1b127816c60c330e319921a0378130445102d4fb0457748dfce5ef3",
+    "status": "exploratory-disabled"
+  },
   "personalThresholdCorpus": {
     "format": "quantum-vault-v31-personal-threshold-corpus/v1",
     "path": "docs/schema/corpus/v3/m2/personal-threshold/index.json",

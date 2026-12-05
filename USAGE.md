@@ -59,6 +59,12 @@ provide_backup_secret | "$QV" --json v3 verify \
 
 A QVCT transparent kit uses capsule files and the independent pin alone. Its envelope exposes inner metadata. For older archive families, use the [historical readers](README.md#historical-archives).
 
+## Recover several entries
+
+Use `v3 restore --output-directory --output "$out/new-directory"` with the capsule and intent arguments for a multi-entry kit. The final name must be absent and the parent private. The reader authenticates the representation before staging plaintext, checks each staged file against its length-bound digest, and publishes the whole directory with an exclusive rename. It creates directories with mode 0700 and files with mode 0600. It copies only names and bytes. Timestamps, ownership, xattrs and ACLs from the source are discarded. The local limit is 128 files and 512 directories including the root.
+
+An interrupted directory restore can leave authenticated plaintext and names under `.qv-v3-tree-v1-<32 lowercase hex digits>`. Use `v3 clean-orphan --stage "$stage"` in a separate invocation. The cleaner checks the private journal and inode receipts before removing the tree. It refuses unexpected objects. After publication a cleanup failure leaves the complete destination available.
+
 ## After an interrupted restore
 
 A restore stages its output in a private `.qv-v3-restore-v1-<32 lowercase hex digits>` directory beside the output path. It attempts removal before reporting a result, including on refusal. A successful restore reports `cleanup: complete` only after stage removal and output-directory synchronization succeed. An incomplete cleanup after publication leaves the committed output in place. A refusal reports any cleanup failure.

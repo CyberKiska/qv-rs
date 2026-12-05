@@ -7,7 +7,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::bytes::timing_safe_equal;
 use crate::manifest::jcs::canonicalize_json_to_bytes;
 use crate::v3::archive_objects::archive_state::{
-    transparent_threshold_profile, DEEP_ARCHIVE_PROFILE_ID, PERSONAL_THRESHOLD_PROFILE_ID,
+    pinned_profile, DEEP_ARCHIVE_PROFILE_ID, MULTI_ENTRY_PROFILE_ID, PERSONAL_THRESHOLD_PROFILE_ID,
     TRANSPARENT_DISCLOSURE_PROFILE_ID,
 };
 use crate::v3::archive_objects::TypedReference;
@@ -124,7 +124,7 @@ impl RecoveryIntent {
                 match decoded.value.get("expectedArchiveStateProfileId") {
                     None => (&["expectedCohortRef"], None),
                     Some(value) => {
-                        let profile = transparent_threshold_profile(value)
+                        let profile = pinned_profile(value)
                             .ok_or_else(|| M2Error::new(M2ErrorCode::Unanchored))?;
                         (
                             &["expectedCohortRef", "expectedArchiveStateProfileId"],
@@ -150,11 +150,21 @@ impl RecoveryIntent {
     }
 
     pub fn requires_transparent_carriers(&self) -> bool {
-        self.profile.is_some()
+        matches!(
+            self.profile,
+            Some(DEEP_ARCHIVE_PROFILE_ID | PERSONAL_THRESHOLD_PROFILE_ID)
+        )
+    }
+
+    pub fn requires_multi_entry(&self) -> bool {
+        self.profile == Some(MULTI_ENTRY_PROFILE_ID)
     }
 
     pub fn requires_distinct_inputs(&self) -> bool {
-        self.profile == Some(PERSONAL_THRESHOLD_PROFILE_ID)
+        matches!(
+            self.profile,
+            Some(PERSONAL_THRESHOLD_PROFILE_ID | MULTI_ENTRY_PROFILE_ID)
+        )
     }
 
     /// Explicit local export with canonical readback against the frozen pin.
@@ -459,7 +469,7 @@ fn context(verified: &VerifiedQvicResult<'_>) -> M2Result<RecoveryContext> {
     };
     Ok(RecoveryContext {
         archive_id,
-        profile: transparent_threshold_profile(&state["archiveStateProfileId"]),
+        profile: pinned_profile(&state["archiveStateProfileId"]),
         closure_ref: verified.capsule.descriptor["closureRef"].clone(),
         cohort_ref,
         envelope_ref: root(verified, "envelope")?.clone(),

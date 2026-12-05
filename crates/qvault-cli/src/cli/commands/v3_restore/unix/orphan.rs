@@ -35,7 +35,14 @@ pub(in super::super) fn clean(path: &Path, ctx: CliContext) -> Result<()> {
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(changed)?;
-    let suffix = name.strip_prefix(STAGING_PREFIX).ok_or_else(changed)?;
+    let tree = name.starts_with(super::tree::PREFIX);
+    let suffix = name
+        .strip_prefix(if tree {
+            super::tree::PREFIX
+        } else {
+            STAGING_PREFIX
+        })
+        .ok_or_else(changed)?;
     if suffix.len() != 32
         || !suffix
             .bytes()
@@ -60,6 +67,23 @@ pub(in super::super) fn clean(path: &Path, ctx: CliContext) -> Result<()> {
     let stage = OutputParent::open(Path::new(name))?;
     if stage.owner != owner {
         return Err(changed());
+    }
+    if tree {
+        super::tree::clean_contents(&stage.directory, name)?;
+        if !stage.matches(&fs::symlink_metadata(name)?) {
+            return Err(changed());
+        }
+        qvault_directory::remove(&parent.directory, name.as_ref(), true)?;
+        parent.directory.sync_all()?;
+        if ctx.json {
+            println!(
+                "{}",
+                serde_json::json!({"command":"v3 clean-orphan","ok":true,"cliSchemaVersion":1,"cleanup":"complete"})
+            );
+        } else if !ctx.quiet {
+            println!("Removed abandoned Rust restore stage.");
+        }
+        return Ok(());
     }
     stage.enter()?;
 

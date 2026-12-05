@@ -549,3 +549,86 @@ fn personal_transparent_threshold_recovers_every_triple_and_refuses_downgrades_a
     fs::write(&altered, serde_json::to_vec(&fields).unwrap()).unwrap();
     disallowed(&[a, b, c], &altered);
 }
+
+#[test]
+fn multi_entry_directory_recovers_all_quorums_and_refuses_untrusted_inputs_or_destinations() {
+    use std::os::unix::fs::{symlink, MetadataExt};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../qvault-core/tests/data/corpus/v3/m2/multi-entry")
+        .canonicalize()
+        .unwrap();
+    let carriers = [0, 1, 2, 3].map(|i| root.join(format!("positive-{i}.qvct")));
+    let scratch = Scratch::new("multi-entry");
+    let dest = scratch.0.join("destination");
+    let pin = root.join("positive-pin.json");
+    let invoke = |paths: &[&Path], pin: &Path| {
+        Command::new(cli())
+            .args(["--json", "v3", "restore", "--capsule"])
+            .args(paths)
+            .arg("--intent")
+            .arg(pin)
+            .args(["--output-directory", "--output"])
+            .arg(&dest)
+            .output()
+            .unwrap()
+    };
+    for omit in 0..4 {
+        let quorum: Vec<_> = carriers
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != omit)
+            .map(|(_, p)| p.as_path())
+            .collect();
+        let out = invoke(&quorum, &pin);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(fs::read(dest.join("empty.bin")).unwrap(), b"");
+        assert_eq!(
+            fs::read(dest.join("restored/output.txt")).unwrap(),
+            b"authenticated recovery output\n"
+        );
+        assert_eq!(fs::metadata(&dest).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(dest.join("restored/output.txt"))
+                .unwrap()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(run("verify", &quorum, &[], &pin, None).status.success());
+        fs::remove_dir_all(&dest).unwrap();
+    }
+    let [a, b, c, _] = carriers.each_ref().map(|p| p.as_path());
+    let copy = scratch.0.join("copy");
+    fs::copy(a, &copy).unwrap();
+    for paths in [
+        vec![a, b],
+        vec![a, b, c, a],
+        vec![a, b, c, &copy],
+        vec![a, b, c, &dest],
+    ] {
+        assert!(!invoke(&paths, &pin).status.success());
+        assert!(!run("verify", &paths, &[], &pin, None).status.success());
+        assert!(!dest.exists());
+    }
+    for variant in ["extra-slot", "unequal"] {
+        let invalid = [0, 1, 2].map(|i| root.join(format!("{variant}-{i}.qvct")));
+        assert!(!invoke(
+            &invalid.each_ref().map(|p| p.as_path()),
+            &root.join(format!("{variant}-pin.json"))
+        )
+        .status
+        .success());
+        assert!(!dest.exists());
+    }
+    assert!(!invoke(&[a, b, c], &transparent().pin).status.success());
+    assert!(!run("restore", &[a, b, c], &[], &pin, Some(&dest))
+        .status
+        .success());
+    fs::create_dir(&dest).unwrap();
+    assert!(!invoke(&[a, b, c], &pin).status.success());
+    assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+    fs::remove_dir(&dest).unwrap();
+    symlink(&copy, &dest).unwrap();
+    assert!(!invoke(&[a, b, c], &pin).status.success());
+    assert_eq!(fs::read_link(&dest).unwrap(), copy);
+}

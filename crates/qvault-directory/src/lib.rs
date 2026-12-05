@@ -78,8 +78,9 @@ pub fn regular(parent: &File, name: &OsStr) -> io::Result<File> {
     let file = open(parent, &name, libc::O_RDONLY)?;
     use std::os::unix::fs::MetadataExt;
     let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.dev() != stat.st_dev as u64 || metadata.ino() != stat.st_ino
-    {
+    #[allow(clippy::unnecessary_cast)] // dev_t is signed on Darwin and unsigned on Linux.
+    let device = stat.st_dev as u64;
+    if !metadata.is_file() || metadata.dev() != device || metadata.ino() != stat.st_ino {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(file)
@@ -174,4 +175,43 @@ pub fn names(directory: &File, maximum: usize) -> io::Result<Vec<OsString>> {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn names(_: &File, _: usize) -> io::Result<Vec<OsString>> {
     Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Refuse an unexpected inherited access list before staging private names or bytes.
+pub fn no_extended_acl(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut libc::c_void;
+            fn acl_free(ptr: *mut libc::c_void) -> libc::c_int;
+        }
+        // ACL_TYPE_EXTENDED = 0x100 in Darwin's sys/acl.h. A missing ACL reports ENOENT.
+        let acl = unsafe { acl_get_fd_np(file.as_raw_fd(), 0x100) };
+        if !acl.is_null() {
+            unsafe {
+                acl_free(acl);
+            }
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ENOENT) {
+            return Err(error);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    for name in [c"system.posix_acl_access", c"system.posix_acl_default"] {
+        let size =
+            unsafe { libc::fgetxattr(file.as_raw_fd(), name.as_ptr(), std::ptr::null_mut(), 0) };
+        if size >= 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let error = io::Error::last_os_error();
+        if !matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)) {
+            return Err(error);
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    return Err(io::ErrorKind::Unsupported.into());
+    #[allow(unreachable_code)]
+    Ok(())
 }

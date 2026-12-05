@@ -87,6 +87,11 @@ struct V3RestoreArgs {
     )]
     output: PathBuf,
     #[arg(
+        long,
+        help = "Publish all authenticated entry names in a new private directory at --output"
+    )]
+    output_directory: bool,
+    #[arg(
         long = "key-backup",
         help = "Sealed capsules: a protected key backup (198-byte RFC 5958 container), one to \
                 three times, paired by order with --key-ref; fd 3 carries one secret line per \

@@ -13,6 +13,7 @@ pub const VERSION: u64 = 3;
 pub const PROFILE_ID: &str = "QV-ARCHIVE-STATE-v1";
 pub const DEEP_ARCHIVE_PROFILE_ID: &str = "QV-DEEP-ARCHIVE-THRESHOLD-QVCT-v1";
 pub const PERSONAL_THRESHOLD_PROFILE_ID: &str = "QV-PERSONAL-TRANSPARENT-THRESHOLD-v1";
+pub const MULTI_ENTRY_PROFILE_ID: &str = "QV-PERSONAL-MULTI-ENTRY-v1";
 pub const TRANSPARENT_DISCLOSURE_PROFILE_ID: &str = "QV-DISCLOSURE-TRANSPARENT-AUDIT-v1";
 pub const CANONICALIZATION_PROFILE_ID: &str = "QV-JSON-RFC8785-v1";
 pub const CRYPTO_SUITE_ID: &str = "QV-ARCHIVE-CRYPTO-SUITE-v3-candidate-1";
@@ -50,11 +51,12 @@ const REQUIRED_FIELDS: &[&str] = &[
     "version",
 ];
 
-/// Exact profile identities requiring transparent threshold-only recovery.
-pub(crate) fn transparent_threshold_profile(value: &serde_json::Value) -> Option<&'static str> {
+/// Successor profile identities explicitly bound by a local intent.
+pub(crate) fn pinned_profile(value: &serde_json::Value) -> Option<&'static str> {
     match value.as_str()? {
         DEEP_ARCHIVE_PROFILE_ID => Some(DEEP_ARCHIVE_PROFILE_ID),
         PERSONAL_THRESHOLD_PROFILE_ID => Some(PERSONAL_THRESHOLD_PROFILE_ID),
+        MULTI_ENTRY_PROFILE_ID => Some(MULTI_ENTRY_PROFILE_ID),
         _ => None,
     }
 }
@@ -62,6 +64,7 @@ pub(crate) fn transparent_threshold_profile(value: &serde_json::Value) -> Option
 fn validate_profiles(state: &serde_json::Value) -> ArchiveObjectResult<()> {
     match string_member(state, "archiveStateProfileId")? {
         PROFILE_ID => {}
+        MULTI_ENTRY_PROFILE_ID if state["operatingProfileId"] == PERSONAL_OPERATING_PROFILE => {}
         DEEP_ARCHIVE_PROFILE_ID | PERSONAL_THRESHOLD_PROFILE_ID
             if state["minimumDisclosureProfileId"] == TRANSPARENT_DISCLOSURE_PROFILE_ID
                 && state["operatingProfileId"] == PERSONAL_OPERATING_PROFILE => {}
