@@ -458,6 +458,7 @@ dependencies = [
  "clap",
  "getrandom",
  "qvault-core",
+ "qvault-directory",
  "qvault-openssl-provider",
  "serde_json",
  "zeroize",
@@ -482,6 +483,13 @@ dependencies = [
  "sha3 0.12.0",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "qvault-directory"
+version = "0.3.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

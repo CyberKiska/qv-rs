@@ -1,0 +1,177 @@
+//! Descriptor-relative operations for publishing a complete private tree. All
+//! names supplied by callers are single normal components and never followed.
+#![cfg(unix)]
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::fs::File;
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+fn component(name: &OsStr) -> io::Result<CString> {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    CString::new(bytes).map_err(Into::into)
+}
+
+fn status(value: libc::c_int) -> io::Result<()> {
+    if value == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn open(parent: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    // Both descriptors/names are live for the call. The returned descriptor is new and exclusively owned.
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            0o600 as libc::c_int,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+pub fn directory(parent: &File, name: &OsStr) -> io::Result<File> {
+    open(
+        parent,
+        &component(name)?,
+        libc::O_RDONLY | libc::O_DIRECTORY,
+    )
+}
+pub fn make_directory(parent: &File, name: &OsStr) -> io::Result<File> {
+    let name = component(name)?;
+    // mkdirat fails on any preexisting name.
+    status(unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) })?;
+    open(parent, &name, libc::O_RDONLY | libc::O_DIRECTORY)
+}
+pub fn make_file(parent: &File, name: &OsStr) -> io::Result<File> {
+    open(
+        parent,
+        &component(name)?,
+        libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+    )
+}
+pub fn regular(parent: &File, name: &OsStr) -> io::Result<File> {
+    let name = component(name)?;
+    // Refuse special files before open. Compare identity again on the held fd.
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    status(unsafe {
+        libc::fstatat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    })?;
+    let stat = unsafe { stat.assume_init() };
+    if stat.st_mode & libc::S_IFMT != libc::S_IFREG {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let file = open(parent, &name, libc::O_RDONLY)?;
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.dev() != stat.st_dev as u64 || metadata.ino() != stat.st_ino
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(file)
+}
+pub fn remove(parent: &File, name: &OsStr, is_directory: bool) -> io::Result<()> {
+    let name = component(name)?;
+    status(unsafe {
+        libc::unlinkat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            if is_directory { libc::AT_REMOVEDIR } else { 0 },
+        )
+    })
+}
+pub fn rename_exclusive(source: &File, old: &OsStr, target: &File, new: &OsStr) -> io::Result<()> {
+    let old = component(old)?;
+    let new = component(new)?;
+    #[cfg(target_os = "macos")]
+    return status(unsafe {
+        libc::renameatx_np(
+            source.as_raw_fd(),
+            old.as_ptr(),
+            target.as_raw_fd(),
+            new.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    });
+    #[cfg(target_os = "linux")]
+    return status(unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            source.as_raw_fd(),
+            old.as_ptr(),
+            target.as_raw_fd(),
+            new.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        ) as libc::c_int
+    });
+    #[allow(unreachable_code)]
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn names(directory: &File, maximum: usize) -> io::Result<Vec<OsString>> {
+    use std::os::fd::IntoRawFd;
+    let handle = open(directory, c".", libc::O_RDONLY | libc::O_DIRECTORY)?;
+    // fdopendir takes ownership only on success. A separate open resets the iteration offset.
+    let stream = unsafe { libc::fdopendir(handle.as_raw_fd()) };
+    if stream.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let _ = handle.into_raw_fd();
+    struct DirectoryStream(*mut libc::DIR);
+    impl Drop for DirectoryStream {
+        fn drop(&mut self) {
+            unsafe {
+                libc::closedir(self.0);
+            }
+        }
+    }
+    let stream = DirectoryStream(stream);
+    let mut result = Vec::new();
+    loop {
+        // readdir signals EOF with a null result and errno unchanged.
+        #[cfg(target_os = "macos")]
+        let errno = unsafe { libc::__error() };
+        #[cfg(target_os = "linux")]
+        let errno = unsafe { libc::__errno_location() };
+        unsafe {
+            *errno = 0;
+        }
+        let entry = unsafe { libc::readdir(stream.0) };
+        if entry.is_null() {
+            return if unsafe { *errno } == 0 {
+                Ok(result)
+            } else {
+                Err(io::Error::last_os_error())
+            };
+        }
+        // d_name is NUL-terminated by readdir and remains valid until its next call.
+        let bytes = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        if result.len() >= maximum {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        result.push(OsString::from_vec(bytes.to_vec()));
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn names(_: &File, _: usize) -> io::Result<Vec<OsString>> {
+    Err(io::ErrorKind::Unsupported.into())
+}

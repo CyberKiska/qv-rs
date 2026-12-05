@@ -2,6 +2,7 @@
 members = [
     "crates/qvault-core",
     "crates/qvault-cli",
+    "crates/qvault-directory",
     "crates/qvault-openssl-provider",
 ]
 resolver = "2"
