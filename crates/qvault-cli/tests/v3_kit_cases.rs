@@ -278,6 +278,67 @@ fn any_two_transparent_capsules_restore_the_entry_without_a_key() {
 }
 
 #[test]
+fn deep_archive_requires_the_pinned_profile_and_every_selected_carrier() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../qvault-core/tests/data/corpus/v3/m2/deep-archive")
+        .canonicalize()
+        .unwrap();
+    let pin = root.join("positive-pin.json");
+    let extra_pin = root.join("extra-slot-pin.json");
+    let positives = [0, 1, 2].map(|i| root.join(format!("positive-{i}.qvct")));
+    let extras = [0, 1].map(|i| root.join(format!("extra-slot-{i}.qvct")));
+    let scratch = Scratch::new("deep");
+    let output = scratch.0.join("output");
+    for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+        let paths = [positives[a].as_path(), positives[b].as_path()];
+        assert!(run("verify", &paths, &[], &pin, None).status.success());
+        let restored = run("restore", &paths, &[], &pin, Some(&output));
+        assert!(restored.status.success(), "{restored:?}");
+        assert_eq!(report(&restored)["cleanup"], "complete");
+        assert_eq!(
+            fs::read(&output).unwrap(),
+            b"authenticated recovery output\n"
+        );
+        fs::remove_file(&output).unwrap();
+    }
+    let supplied = Scratch::new("deep-inputs");
+    let mut deep_pin: Value = serde_json::from_slice(&fs::read(&pin).unwrap()).unwrap();
+    let deep_profile = deep_pin
+        .as_object_mut()
+        .unwrap()
+        .remove("expectedArchiveStateProfileId")
+        .unwrap();
+    let stripped = supplied.0.join("stripped");
+    fs::write(&stripped, serde_json::to_vec(&deep_pin).unwrap()).unwrap();
+    let legacy = transparent();
+    let mut legacy_pin: Value = serde_json::from_slice(&fs::read(&legacy.pin).unwrap()).unwrap();
+    legacy_pin["expectedArchiveStateProfileId"] = deep_profile;
+    let added = supplied.0.join("added");
+    fs::write(&added, serde_json::to_vec(&legacy_pin).unwrap()).unwrap();
+    let malformed = supplied.0.join("malformed");
+    fs::write(&malformed, b"QVCT").unwrap();
+    let missing = supplied.0.join("missing");
+    let sealed = owner();
+    let first = positives[0].as_path();
+    let second = positives[1].as_path();
+    let refuse_case = |paths: &[&Path], intent: &Path, keys: &[&(PathBuf, PathBuf)]| {
+        for (verb, target) in [("verify", None), ("restore", Some(output.as_path()))] {
+            let result = run(verb, paths, keys, intent, target);
+            assert!(!result.status.success(), "{verb}: {result:?}");
+            assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
+        }
+    };
+    refuse_case(&[first, second], &stripped, &[]);
+    refuse_case(&[&legacy.capsules[0], &legacy.capsules[1]], &added, &[]);
+    refuse_case(&[first, second], &pin, &[&sealed.keys[0]]);
+    refuse_case(&[first, first], &pin, &[]);
+    refuse_case(&[&extras[0], &extras[1]], &extra_pin, &[]);
+    for extra in [&extras[0], &malformed, &missing, &sealed.capsules[0]] {
+        refuse_case(&[first, second, extra], &pin, &[]);
+    }
+}
+
+#[test]
 fn the_pin_of_another_kit_is_unanchored_for_every_case() {
     let (owner, custodian, transparent) = (owner(), custodian(), transparent());
     let owner_key = [&owner.keys[0]];
@@ -431,4 +492,217 @@ fn a_run_with_no_readable_v3_capsule_or_with_mixed_kinds_is_refused_with_its_sta
     assert!(!result.status.success(), "{result:?}");
     assert_eq!(statuses(&result), ["not-evaluated", "not-evaluated"]);
     assert!(!output.exists());
+}
+
+#[test]
+fn personal_transparent_threshold_recovers_every_triple_and_refuses_downgrades_and_duplicates() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../qvault-core/tests/data/corpus/v3/m2/personal-threshold")
+        .canonicalize()
+        .unwrap();
+    let positives = [0, 1, 2, 3].map(|i| root.join(format!("positive-{i}.qvct")));
+    let pin = root.join("positive-pin.json");
+    let scratch = Scratch::new("personal-threshold");
+    let dest = scratch.0.join("output");
+    for omitted in 0..4 {
+        let quorum: Vec<_> = positives
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != omitted)
+            .map(|(_, path)| path.as_path())
+            .collect();
+        let outcome = run("restore", &quorum, &[], &pin, Some(&dest));
+        assert!(outcome.status.success(), "{outcome:?}");
+        assert_eq!(fs::read(&dest).unwrap(), b"authenticated recovery output\n");
+        fs::remove_file(&dest).unwrap();
+    }
+    let copies = Scratch::new("personal-inputs");
+    let repeated = copies.0.join("copy");
+    fs::copy(&positives[0], &repeated).unwrap();
+    let disallowed = |inputs: &[&Path], pin: &Path| {
+        for (verb, output) in [("verify", None), ("restore", Some(dest.as_path()))] {
+            assert!(!run(verb, inputs, &[], pin, output).status.success());
+            assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
+        }
+    };
+    let [a, b, c, _] = positives.each_ref().map(|p| p.as_path());
+    disallowed(&[a, b], &pin);
+    disallowed(&[a, b, c, a], &pin);
+    disallowed(&[a, b, c, &repeated], &pin);
+    disallowed(&[a, b, c, &copies.0.join("absent")], &pin);
+    for variant in ["extra-slot", "unequal"] {
+        let carriers = [0, 1, 2].map(|i| root.join(format!("{variant}-{i}.qvct")));
+        disallowed(
+            &carriers.each_ref().map(|p| p.as_path()),
+            &root.join(format!("{variant}-pin.json")),
+        );
+    }
+    let mut fields: Value = serde_json::from_slice(&fs::read(&pin).unwrap()).unwrap();
+    let altered = copies.0.join("changed-pin");
+    fields["expectedArchiveStateProfileId"] = "QV-DEEP-ARCHIVE-THRESHOLD-QVCT-v1".into();
+    fs::write(&altered, serde_json::to_vec(&fields).unwrap()).unwrap();
+    disallowed(&[a, b, c], &altered);
+    fields
+        .as_object_mut()
+        .unwrap()
+        .remove("expectedArchiveStateProfileId");
+    fs::write(&altered, serde_json::to_vec(&fields).unwrap()).unwrap();
+    disallowed(&[a, b, c], &altered);
+}
+
+#[test]
+fn multi_entry_directory_recovers_all_quorums_and_refuses_untrusted_inputs_or_destinations() {
+    use std::os::unix::fs::{symlink, MetadataExt};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../qvault-core/tests/data/corpus/v3/m2/multi-entry")
+        .canonicalize()
+        .unwrap();
+    let carriers = [0, 1, 2, 3].map(|i| root.join(format!("positive-{i}.qvct")));
+    let scratch = Scratch::new("multi-entry");
+    let dest = scratch.0.join("destination");
+    let pin = root.join("positive-pin.json");
+    let invoke = |paths: &[&Path], pin: &Path| {
+        Command::new(cli())
+            .args(["--json", "v3", "restore", "--capsule"])
+            .args(paths)
+            .arg("--intent")
+            .arg(pin)
+            .args(["--output-directory", "--output"])
+            .arg(&dest)
+            .output()
+            .unwrap()
+    };
+    for omit in 0..4 {
+        let quorum: Vec<_> = carriers
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != omit)
+            .map(|(_, p)| p.as_path())
+            .collect();
+        let out = invoke(&quorum, &pin);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(fs::read(dest.join("empty.bin")).unwrap(), b"");
+        assert_eq!(
+            fs::read(dest.join("restored/output.txt")).unwrap(),
+            b"authenticated recovery output\n"
+        );
+        assert_eq!(fs::metadata(&dest).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(dest.join("restored/output.txt"))
+                .unwrap()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(run("verify", &quorum, &[], &pin, None).status.success());
+        fs::remove_dir_all(&dest).unwrap();
+    }
+    let [a, b, c, _] = carriers.each_ref().map(|p| p.as_path());
+    let copy = scratch.0.join("copy");
+    fs::copy(a, &copy).unwrap();
+    for paths in [
+        vec![a, b],
+        vec![a, b, c, a],
+        vec![a, b, c, &copy],
+        vec![a, b, c, &dest],
+    ] {
+        assert!(!invoke(&paths, &pin).status.success());
+        assert!(!run("verify", &paths, &[], &pin, None).status.success());
+        assert!(!dest.exists());
+    }
+    for variant in ["extra-slot", "unequal"] {
+        let invalid = [0, 1, 2].map(|i| root.join(format!("{variant}-{i}.qvct")));
+        assert!(!invoke(
+            &invalid.each_ref().map(|p| p.as_path()),
+            &root.join(format!("{variant}-pin.json"))
+        )
+        .status
+        .success());
+        assert!(!dest.exists());
+    }
+    assert!(!invoke(&[a, b, c], &transparent().pin).status.success());
+    assert!(!run("restore", &[a, b, c], &[], &pin, Some(&dest))
+        .status
+        .success());
+    fs::create_dir(&dest).unwrap();
+    assert!(!invoke(&[a, b, c], &pin).status.success());
+    assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+    fs::remove_dir(&dest).unwrap();
+    symlink(&copy, &dest).unwrap();
+    assert!(!invoke(&[a, b, c], &pin).status.success());
+    assert_eq!(fs::read_link(&dest).unwrap(), copy);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn inherited_acl_refuses_file_and_directory_output_before_staging() {
+    use std::process::Command;
+    let scratch = Scratch::new("acl");
+    assert!(Command::new("/bin/chmod")
+        .args([
+            "+a",
+            "everyone allow readattr,file_inherit,directory_inherit"
+        ])
+        .arg(&scratch.0)
+        .status()
+        .unwrap()
+        .success());
+    let kit = transparent();
+    let dest = scratch.0.join("out");
+    for mode in [false, true] {
+        let mut cmd = Command::new(cli());
+        cmd.args(["--json", "v3", "restore", "--capsule"])
+            .args(paths(&kit, &[0, 1]))
+            .arg("--intent")
+            .arg(&kit.pin)
+            .arg("--output")
+            .arg(&dest);
+        if mode {
+            cmd.arg("--output-directory");
+        }
+        assert!(!cmd.output().unwrap().status.success());
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn personal_reshare_epoch_one_preserves_old_state_and_separates_the_quorums() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../qvault-core/tests/data/corpus/v3/m2/personal-reshare")
+        .canonicalize()
+        .unwrap();
+    let scratch = Scratch::new("personal-reshare");
+    let output = scratch.0.join("restore");
+    for (prefix, threshold) in [("old", 2usize), ("new", 3)] {
+        let pin = root.join(format!("{prefix}.json"));
+        let files = [0, 1, 2, 3].map(|i| root.join(format!("{prefix}{i}.qvct")));
+        for mask in 1u8..16 {
+            if mask.count_ones() as usize != threshold {
+                continue;
+            }
+            let quorum: Vec<_> = files
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, file)| file.as_path())
+                .collect();
+            let result = run("restore", &quorum, &[], &pin, Some(&output));
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(fs::read(&output).unwrap(), vec![0u8; 3333]);
+            fs::remove_file(&output).unwrap();
+        }
+    }
+    let [old, new1, new2] = ["old0.qvct", "new1.qvct", "new2.qvct"].map(|p| root.join(p));
+    for pin in ["old.json", "new.json"] {
+        assert!(!run(
+            "restore",
+            &[&old, &new1, &new2],
+            &[],
+            &root.join(pin),
+            Some(&output)
+        )
+        .status
+        .success());
+        assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
+    }
 }

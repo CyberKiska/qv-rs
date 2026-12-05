@@ -4,13 +4,75 @@
 
 ## From a capsule to a file
 
+The supported secret transport for protected backups is an anonymous pipe on
+descriptor 3. On macOS, the unnamed local socket pair used for a Node child
+process pipe is also supported. The reader checks the open descriptor before
+reading any bytes.
+Regular files, terminals, named FIFOs, named sockets and unidentified descriptor types must
+fail before the key provider runs.
+
 1. Inspection reads the clear outer framing. A QVCS envelope reveals its padded size class and record count. QVCT exposes the inner capsule. Successful inspection establishes only the framing facts in its report.
 2. Recovery opens each input independently, records its status, and excludes unusable and duplicate inputs. It authenticates the surviving capsules together and checks their cohort against the caller's independent canonical recovery intent, the disclosure policy and the threshold.
 3. Until these checks pass, candidate ciphertext stays in zeroizing memory. The probes and authenticated fragment stores share a 512 MiB ciphertext budget. That bound covers store contents; allocator overhead, parser state and process RSS are separate.
 4. Restore uses private reconstruction spools in the caller's output directory after the checks pass. The reader validates the recovered payload, stages one authenticated entry, and rechecks input identities before publishing by a no-replace hard link. The caller's explicit output path determines its name. An existing destination is preserved.
 5. Verify runs the authenticated recovery with in-memory spools and discards the entry. The drill reports recoverability and per-input outcomes. It creates no stage or output file.
 
+Restore holds the validated output parent open. After opening all inputs and
+keys, the single-command process enters that directory and verifies its device,
+inode, owner and private permissions against the held descriptor. Staging,
+publication and cleanup use names relative to that pinned working directory.
+The binary dispatches restore through a non-returning process entry point. It
+finishes cleanup and produces its result before exiting, on success or refusal.
+The reusable core and the verify command never select a process working
+directory. An application invoking restore must run the CLI as a child.
+The requested parent must still resolve to the held directory before the
+no-replace link. After a successful link the reader checks the requested name
+again and reports the result as `pathConfirmed`. Losing that name after the
+commit does not roll back the published file.
+
 The local reader limits each capsule and the recovered entry to 17 MiB and accepts at most 16 input capsules. It reports cleanup separately after a successful commit. Crash durability and production qualification remain open. Build without `deterministic-test-vectors` for the ordinary CLI. The optional feature exists for the reviewed corpus tests.
+
+### Interrupted Rust publication
+
+New restore stages use a versioned name under the selected private output
+directory. Restore holds a shared kernel lock on that directory from before
+the stage can exist through final cleanup. The explicit orphan cleaner takes
+an exclusive non-blocking lock on the same directory. A kernel process exit
+releases the lock. Two restores can run concurrently; cleanup waits for the
+owner to retry after all restores in that directory exit.
+
+The cleaner accepts one exact versioned name, checks the owner against a fresh
+anonymous pipe from the process, and validates each directory and file before
+deletion. It pins the parent, stage and spool directory identities while
+walking them. Only the writer's fixed filenames can be unlinked. A legacy
+stage, an unknown entry or a symbolic link fails closed. The cleaner never
+follows an archived pathname and never attempts recursive removal.
+
+### Experimental Deep Archive
+
+The local canonical recovery intent for Deep Archive pins
+`expectedArchiveStateProfileId: QV-DEEP-ARCHIVE-THRESHOLD-QVCT-v1` alongside
+the independent cohort reference. The authenticated archive state must select
+that exact profile, the personal operating profile and the transparent-audit
+disclosure profile. A legacy cohort-only intent cannot recover a Deep Archive
+state. A Deep Archive intent cannot recover a legacy state.
+
+Every selected input must be a valid transparent QVCT carrier. The reader
+refuses sealed, unreadable, malformed and unknown inputs even when other
+inputs meet threshold. Key inputs are refused. Before reconstruction, every
+authenticated envelope must contain exactly one threshold slot matching its
+recovery route. These restrictions apply to both verify and restore. The
+profile stays in disabled experimental development.
+
+### Experimental personal transparent threshold
+
+The independent intent can select `QV-PERSONAL-TRANSPARENT-THRESHOLD-v1`.
+It binds that exact state profile and cohort. Stage 9 join 12.3 requires a
+transparent carrier, exactly one matching threshold slot and equal recovery
+counts for shares and fragments. Every supplied input must authenticate.
+Repeated inputs refuse the whole selection, even with enough distinct
+capsules. A Deep Archive pin or a cohort-only legacy pin cannot authorize
+this selection. Existing reader resource ceilings remain in force.
 
 ## Verification
 
@@ -24,3 +86,41 @@ rustup run 1.100.1 cargo test --workspace --all-features --locked --offline
 ```
 
 The CI workflow also checks dependency advisories, licenses and sources. Its optional oracle check compares the complete checked-in corpus with an explicitly selected JavaScript commit. Local development and recovery use the checked-in Rust sources and corpus.
+
+## Candidate directory restore
+
+Directory restore is an explicitly selected output transaction for authenticated QVRP names. The caller supplies an unused destination in a private directory. Each archive path has already passed the portable ASCII grammar, ordering, uniqueness and prefix checks. Filesystem operations independently limit the walk to ordinary components, 128 files, 512 directories including the root and 32 levels. Follow no symbolic links. Create private directories and regular files exclusively relative to held directory descriptors. Preserve only names and verified bytes. No archive owner, time, ACL, mode or xattr becomes filesystem metadata.
+
+Synchronize and validate the private tree, remove encrypted scratch and revalidate input identity before committing the entire directory with macOS RENAME_EXCL or Linux RENAME_NOREPLACE. A syscall or filesystem without that operation refuses. Preserve the existing regular-file hard-link publication. A crash before the directory rename may leave private recovered names and bytes; a crash after the rename may leave the entire destination. Cleanup must hold the writer exclusion lock, limit traversal to recorded names and types, and refuse symlinks, hard-linked files, an unexpected entry or an identity mismatch. Synchronize the parent after publication and report the actual cleanup outcome. This design does not establish power-loss qualification.
+### Detached governed-state approval audit
+
+The explicitly named `QV-LOCAL-GOVERNED-APPROVAL-EXPERIMENT-v1` audit takes
+an independently pinned canonical state identity and current local checkpoint
+digest and epoch. It checks a governed state's root and policy identity
+before verifying a maximum of two detached QSIG responses against the
+checkpoint roster. The candidate policy digest is SHA3-512 over the ASCII
+profile name, a zero octet, and the complete canonical checkpoint bytes.
+The report separates signature validity, trusted key, current algorithm eligibility
+and permission to approve archives. It can evaluate an any-eligible rule or a
+named set of required families. Integrity-only yields no approval. The
+caller must supply the current checkpoint through an authenticated,
+rollback-resistant external channel. Verification supplies no evidence of time
+and never authorizes plaintext release. The current kit closure requires null
+governance references at stage 9 join 19.2.
+
+### Offline witness renewal and root succession
+
+`v3::auth::evidence_succession` exposes a disabled, named, single-object
+audit. A timestamp-shaped field supplied by an archive has no authority.
+The independently current checkpoint pins the witness, subject, observation
+chain tip, time horizon and eligibility cutoff. Every witness imprint covers
+the exact original and all preceding messages and signatures. A signed
+observation first established after loss of eligibility leaves authorship
+indeterminate. New authorization is always a separate process.
+
+For signer succession a separate checkpoint binds the precise old and new
+root records. The old key must sign the canonical governed root rotation,
+and the new key must sign its genesis-consistency request. This local audit
+never installs the candidate. Durable activation requires an external
+anti-rollback compare-and-swap. These time witnesses use the pinned
+SLH-DSA provider. RFC 3161 TSA tokens require a separately trusted adapter.

@@ -425,6 +425,13 @@ impl PathTrie {
 }
 
 fn portable_path(value: &str, exact: &mut PathTrie, folded: &mut PathTrie) -> M2Result<()> {
+    validate_portable_entry_name(value)?;
+    exact.insert(value)?;
+    folded.insert(&value.to_ascii_lowercase())
+}
+
+/// Validate one decoded logical name with the wire profile before any filesystem use.
+pub fn validate_portable_entry_name(value: &str) -> M2Result<()> {
     if value.is_empty() || value.len() > 1_024 || !value.is_ascii() {
         return fail(M2ErrorCode::FormatInvalid);
     }
@@ -457,8 +464,7 @@ fn portable_path(value: &str, exact: &mut PathTrie, folded: &mut PathTrie) -> M2
             return fail(M2ErrorCode::FormatInvalid);
         }
     }
-    exact.insert(value)?;
-    folded.insert(&value.to_ascii_lowercase())
+    Ok(())
 }
 
 fn media_type(value: &Value) -> M2Result<()> {

@@ -28,8 +28,9 @@ pub use qvic::{
     QvspParticipantBinding, VerifiedQvicResult,
 };
 pub use qvrp::{
-    read_qvrp, read_representation_manifest, validate_qvrp_read_at, ExploratoryQvrpReadAt,
-    QvrpReadAtError, QvrpResult, QvrpValidationResult, RepresentationManifestResult,
+    read_qvrp, read_representation_manifest, validate_portable_entry_name, validate_qvrp_read_at,
+    ExploratoryQvrpReadAt, QvrpReadAtError, QvrpResult, QvrpValidationResult,
+    RepresentationManifestResult,
     ADVERTISED_AGGREGATE_ENTRY_MAXIMUM_BYTES as QVRP_ADVERTISED_AGGREGATE_ENTRY_MAXIMUM_BYTES,
     ADVERTISED_TOTAL_MAXIMUM_BYTES as QVRP_ADVERTISED_TOTAL_MAXIMUM_BYTES,
     READ_MAXIMUM_BYTES as QVRP_READ_MAXIMUM_BYTES, WIRE_MAXIMUM_BYTES as QVRP_WIRE_MAXIMUM_BYTES,

@@ -20,6 +20,8 @@ The SHA-256 was confirmed against both published checksum files before it was pi
 third_party/openssl/build.sh /path/to/openssl-3.5.10.tar.gz
 ```
 
+The build records object-file permissions in the static archive. It fixes the compilation umask at 0022 inside the private temporary directory. Installation uses the caller's umask. To check reproducibility, run the script from two clean checkouts with umasks 0022 and 0077, then compare their `lib/libcrypto.a` files using `cmp`.
+
 The script checks the SHA-256 and builds static libraries only into `third_party/openssl/3.5.10`, which Git ignores. Nothing is downloaded. `.cargo/config.toml` then points `openssl-sys` at that directory with forced `OPENSSL_DIR` and `OPENSSL_STATIC=1`. The provider's `build.rs` refuses any other OpenSSL:
 - another directory;
 - a target-prefixed or library-directory override;

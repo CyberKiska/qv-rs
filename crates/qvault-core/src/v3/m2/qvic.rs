@@ -2,6 +2,10 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::bytes::timing_safe_equal;
+use crate::v3::archive_objects::archive_state::{
+    pinned_profile, MULTI_ENTRY_PROFILE_ID, PERSONAL_THRESHOLD_PROFILE_ID,
+    TRANSPARENT_DISCLOSURE_PROFILE_ID,
+};
 use crate::v3::format::{decode_canonical_json, JsonDecoderLimits};
 use crate::v3::merkle::{verify_proof, MerkleErrorCode, MerkleRootDescriptor};
 
@@ -208,7 +212,9 @@ fn parse_qvic_descriptor(descriptor_bytes: &[u8]) -> M2Result<ParsedQvicDescript
         "schema",
         "quantum-vault-inner-capsule-descriptor/v3",
     )?;
-    exact_string(&decoded.value, "profileId", "QV-INNER-CAPSULE-v1")?;
+    if decoded.value["profileId"] != "QV-PERSONAL-RESHARED-CAPSULE-v1" {
+        exact_string(&decoded.value, "profileId", "QV-INNER-CAPSULE-v1")?;
+    }
     exact_string(
         &decoded.value,
         "shareProfileId",
@@ -632,6 +638,34 @@ fn verify_parsed_qvic<'a>(
         "12.2",
         route["thresholdSlotSuiteId"] == matches[0]["slotSuiteId"]
     );
+    let profile = pinned_profile(&state["archiveStateProfileId"]);
+    let reshared = descriptor["profileId"] == "QV-PERSONAL-RESHARED-CAPSULE-v1";
+    if profile.is_some() || reshared {
+        let n = cohort["shareCount"].as_u64().unwrap_or(0);
+        let t = cohort["shareThreshold"].as_u64().unwrap_or(0);
+        checked!(
+            "12.3",
+            slots.len() == 1
+                && (if profile == Some(MULTI_ENTRY_PROFILE_ID) {
+                    (carrier == QvicCarrier::Transparent)
+                        == (state["minimumDisclosureProfileId"]
+                            == TRANSPARENT_DISCLOSURE_PROFILE_ID)
+                } else {
+                    carrier == QvicCarrier::Transparent
+                })
+                && (!matches!(
+                    profile,
+                    Some(PERSONAL_THRESHOLD_PROFILE_ID | MULTI_ENTRY_PROFILE_ID)
+                ) || cohort["shareThreshold"] == cohort["fragmentRecoveryCount"])
+                && (!reshared
+                    || (profile == Some(PERSONAL_THRESHOLD_PROFILE_ID)
+                        && cohort["participantSetRef"].is_null()
+                        && cohort["ceremonyResultRef"].is_null()
+                        && (3..=4).contains(&n)
+                        && (2..n).contains(&t))),
+            M2ErrorCode::PolicyIneligible
+        );
+    }
     let leaf = &descriptor["merkleLeaf"];
     checked!(
         "13.1",
@@ -682,7 +716,10 @@ fn verify_parsed_qvic<'a>(
                 && leaf["participantId"].is_null()
                 && leaf["participantAuthenticationKeyRef"].is_null()
         );
-        checked!("14.3", cohort["shareEpoch"].as_u64() == Some(0));
+        checked!(
+            "14.3",
+            cohort["shareEpoch"].as_u64() == Some(u64::from(reshared))
+        );
         if let QvicCarrier::Sealed(binding) = carrier {
             checked!(
                 "14.4",

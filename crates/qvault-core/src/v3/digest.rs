@@ -393,13 +393,13 @@ pub fn digest_hash_frame(
     Ok(sha3_512(&encode_hash_frame(purpose, fields)?))
 }
 
-pub(crate) struct RepresentationEntryDigest {
+pub struct RepresentationEntryDigest {
     hasher: Sha3_512,
     remaining: u64,
 }
 
 impl RepresentationEntryDigest {
-    pub(crate) fn update(&mut self, bytes: &[u8]) -> DigestResult<()> {
+    pub fn update(&mut self, bytes: &[u8]) -> DigestResult<()> {
         let length = u64::try_from(bytes.len())
             .map_err(|_| DigestError::new(DigestErrorCode::ResourceLimit))?;
         if length > self.remaining {
@@ -410,7 +410,7 @@ impl RepresentationEntryDigest {
         Ok(())
     }
 
-    pub(crate) fn finalize(self) -> DigestResult<[u8; HASH_BYTES]> {
+    pub fn finalize(self) -> DigestResult<[u8; HASH_BYTES]> {
         if self.remaining != 0 {
             return fail(DigestErrorCode::InvalidFrame);
         }
@@ -418,7 +418,7 @@ impl RepresentationEntryDigest {
     }
 }
 
-pub(crate) fn begin_representation_entry_digest(
+pub fn begin_representation_entry_digest(
     byte_length: u64,
 ) -> DigestResult<RepresentationEntryDigest> {
     // Reuse the closed encoder for every control byte, then replace only the

@@ -1,0 +1,66 @@
+{
+  "format": "quantum-vault-v31-personal-reshare-corpus/v1",
+  "status": "exploratory-disabled",
+  "vectors": [
+    {
+      "file": "new.json",
+      "sha3_512": "a29836fbab4c99a138e6542385b45c9f09427aaa85a87f4fc49b51a1f478e23b38c04cea95058681eb161d603e0fad24c9e7ccbf389bddadbf2eca8d5e658cb1",
+      "outcome": "positive"
+    },
+    {
+      "file": "new0.qvct",
+      "sha3_512": "1953631e6ef96571936529dde4dba47a96b45cd3a0def5b6de4528ed98f0371f971301150cfeb37a8a8a0307f335883e20eab315719c3186a4d49a46b83334bd",
+      "outcome": "positive"
+    },
+    {
+      "file": "new1.qvct",
+      "sha3_512": "04c5428d18beda64bb2ef86ef6550814bdfd8751d6f793a7d5f45e58e692858e4e2d2f3a138b4b8727a7432580d17b2f02fb1e0feb5fdfe2f6218c4b8a7925f0",
+      "outcome": "positive"
+    },
+    {
+      "file": "new2.qvct",
+      "sha3_512": "944d343b7440b5b6085d827a755cf1f44895b6d3d2748e5121bc242e340e707ad2d614b2bb1c13c46838d9555ca367969ef8c3aa22cbc797859c81c9cb4d60f7",
+      "outcome": "positive"
+    },
+    {
+      "file": "new3.qvct",
+      "sha3_512": "8d4af775fc8556796d1120a2ab0abfe8d300bbda94699aeafab1f277dc4ba256b1edced36a7538b2c21ecb8f0a337e835c3021f7e362c54742939374747aea77",
+      "outcome": "positive"
+    },
+    {
+      "file": "old.json",
+      "sha3_512": "a1c526bbfdc57f2db6de047e038112650b32b12ccd422e2c1766dd3f2cedbf3567c9e11b3fbb95c72390f9e1f4c9807286016054b0539431ba11ba7f7981133c",
+      "outcome": "positive"
+    },
+    {
+      "file": "old0.qvct",
+      "sha3_512": "49476a4955c3f7ec2253aff422e53923be504359336bff800b9053e2bbdf7e4a63a9c06c07725ddb3407488a94a9acd3644f5cfa2b393df99ca2f79c6f6dcfe5",
+      "outcome": "positive"
+    },
+    {
+      "file": "old1.qvct",
+      "sha3_512": "cf222758bc31a8348e90d3ef2edbe5616da3132cfecf6276b72abdb5e2c57e152679152d6413368d9ad4e7f54e6c71c0aac45b1ff70f864321b5a5db07ae59ee",
+      "outcome": "positive"
+    },
+    {
+      "file": "old2.qvct",
+      "sha3_512": "c310314ac99e2e2d86a55453f98344455133c87c3634a6bec667fcbf5232d8bb937c36f96d02216e4075f10dd136bd6989ad6864bae0243c7460935f1ef068d5",
+      "outcome": "positive"
+    },
+    {
+      "file": "old3.qvct",
+      "sha3_512": "85ed2864e8a1dadf6988a6974dae6b1e2a221595a49ad644d1ee518b7db66f6f2eccf26d185fc9e9a08e2ab6efce441f059816366d5cdf4970ec3506b0fce960",
+      "outcome": "positive"
+    },
+    {
+      "file": "owner-spki.json",
+      "sha3_512": "86d006284cf3e34a2ed5f9a416a4c83f2e56e9d72e1a1fda5dd382ecfda8aba7c92ff9ba11eb1bebc62c1ea857c8cc756a6e816cd793280570e3fed0b3baa1e7",
+      "outcome": "positive"
+    },
+    {
+      "file": "receipt.json",
+      "sha3_512": "36aca8a5f6c7b8db16cb221b4501619c49277fd628497b5f10bb04f638b1b40cf36d3b9408db86903f2f6c052472281050408f24234efde2d967078bec0c1525",
+      "outcome": "positive"
+    }
+  ]
+}

@@ -143,6 +143,33 @@ fn report(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).expect("JSON report")
 }
 
+#[test]
+fn relative_inputs_remain_usable_when_publication_enters_its_private_parent() {
+    let scratch = Scratch::new("relative");
+    distribution(&scratch);
+    let parent = scratch.private_dir("output");
+    let result = Command::new(cli())
+        .current_dir(&scratch.0)
+        .args([
+            "--json",
+            "v3",
+            "restore",
+            "--capsule",
+            "capsule-0.qvct",
+            "capsule-1.qvct",
+            "--intent",
+            "pin.json",
+            "--output",
+            "output/recovered",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(report(&result)["pathConfirmed"], true);
+    assert_eq!(fs::read(parent.join("recovered")).unwrap(), EXPECTED);
+    assert!(scratch.leftovers().is_empty());
+}
+
 /// The per-position input statuses of a report, success or refusal.
 fn statuses(output: &Output) -> Vec<String> {
     report(output)["inputs"]
@@ -1385,4 +1412,61 @@ fn the_advertised_maximum_restores_with_the_protected_key_backup() {
             "status": "passed-exploratory-disabled",
         })
     );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn orphan_cleanup_checks_layout_and_excludes_live_restores() {
+    let scratch = Scratch::new("orphan");
+    let name = ".qv-v3-restore-v1-0123456789abcdef0123456789abcdef";
+    let stage = scratch.private_dir(name);
+    let spools = stage.join("spools");
+    DirBuilder::new().mode(0o700).create(&spools).unwrap();
+    let output = stage.join("output.stage");
+    let spool = spools.join("reconstructed-qvpl-before-payload-authentication-0.spool");
+    for f in [&output, &spool] {
+        fs::write(f, b"fixture").unwrap();
+        fs::set_permissions(f, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let committed = scratch.path("published");
+    fs::hard_link(&output, &committed).unwrap();
+    let clean = |path: &Path| {
+        Command::new(cli())
+            .args(["--json", "v3", "clean-orphan", "--stage"])
+            .arg(path)
+            .output()
+            .unwrap()
+    };
+
+    let writer = fs::File::open(&scratch.0).unwrap();
+    writer.try_lock_shared().unwrap();
+    assert_eq!(clean(&stage).status.code(), Some(9));
+    assert!(spool.exists() && output.exists());
+    drop(writer);
+
+    let foreign = spools.join("foreign");
+    fs::write(&foreign, b"keep").unwrap();
+    assert_eq!(clean(&stage).status.code(), Some(9));
+    assert!(spool.exists() && output.exists());
+    fs::remove_file(&foreign).unwrap();
+    let link = spools.join("validated-qvrp-before-stage12-release-0.spool");
+    symlink(&committed, &link).unwrap();
+    assert_eq!(clean(&stage).status.code(), Some(9));
+    assert!(spool.exists() && output.exists());
+    fs::remove_file(&link).unwrap();
+    let alias = scratch.path(".qv-v3-restore-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    symlink(&stage, &alias).unwrap();
+    assert_eq!(clean(&alias).status.code(), Some(9));
+    let old = scratch.private_dir(".qv-v3-restore-0123456789abcdef0123456789abcdef");
+    assert_eq!(clean(&old).status.code(), Some(9));
+    assert!(old.exists());
+
+    let done = clean(&stage);
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&done.stdout).unwrap()["cleanup"],
+        "complete"
+    );
+    assert!(!stage.exists());
+    assert_eq!(fs::read(&committed).unwrap(), b"fixture");
 }

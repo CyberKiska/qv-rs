@@ -6,15 +6,31 @@ use anyhow::Result;
 
 use super::super::{CliContext, V3RestoreArgs, V3VerifyArgs};
 
-pub(super) fn run_v3_restore(args: V3RestoreArgs, ctx: CliContext) -> Result<()> {
+/// Restore owns the process working directory. Finish the transaction, drop its
+/// resources, then exit without returning that directory to another command.
+pub(super) fn run_v3_restore(args: V3RestoreArgs, ctx: CliContext) -> ! {
     #[cfg(unix)]
     {
-        unix::restore(args, ctx)
+        crate::finish(unix::restore(args, ctx))
     }
     #[cfg(not(unix))]
     {
         let _ = (args, ctx);
-        anyhow::bail!("v3 restore requires a Unix platform with positional file reads")
+        crate::finish(Err(anyhow::anyhow!(
+            "v3 restore requires a Unix platform with positional file reads"
+        )))
+    }
+}
+
+pub(super) fn run_clean_orphan(stage: &std::path::Path, ctx: CliContext) -> ! {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    crate::finish(unix::orphan::clean(stage, ctx));
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (stage, ctx);
+        crate::finish(Err(anyhow::anyhow!(
+            "Rust orphan cleanup requires macOS or Linux"
+        )));
     }
 }
 
@@ -31,11 +47,21 @@ pub(super) fn run_v3_verify(args: V3VerifyArgs, ctx: CliContext) -> Result<()> {
 }
 
 #[cfg(unix)]
+pub(super) use unix::read_bounded_control;
+
+#[cfg(unix)]
 mod unix {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) mod orphan;
+    mod tree;
     use std::cell::{Cell, OnceCell};
-    use std::fs::{self, DirBuilder, File, OpenOptions};
+    use std::fs::{self, File};
+    #[cfg(test)]
+    use std::fs::{DirBuilder, OpenOptions};
     use std::io::{Read, Write};
-    use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
+    #[cfg(test)]
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::os::unix::fs::{FileExt, MetadataExt};
     use std::path::{Component, Path, PathBuf};
     use std::rc::Rc;
 
@@ -95,7 +121,7 @@ mod unix {
     const KEM_SUITE_ID: &str = "ML-KEM-1024-FIPS203-v1";
     const KEY_OBJECT_GENERATION: &str = "QV-KEY-OBJECT-GENERATION-1";
     const KEY_ENCODING_ID: &str = "ML-KEM-1024-RFC9935-SEED-ONEASYMMETRICKEY-v1";
-    const STAGING_PREFIX: &str = ".qv-v3-restore-";
+    const STAGING_PREFIX: &str = ".qv-v3-restore-v1-";
 
     #[derive(Clone, Copy, Eq, PartialEq)]
     enum CapsuleKind {
@@ -225,7 +251,8 @@ mod unix {
         if !before.file_type().is_file() {
             return Err(refuse(format!("{role}: input must be a regular file")));
         }
-        let file = File::open(&path).with_context(|| format!("{role}: input is unreadable"))?;
+        let file = qvault_directory::regular_path(&path)
+            .with_context(|| format!("{role}: input is unreadable"))?;
         let opened = file
             .metadata()
             .with_context(|| format!("{role}: input is unreadable"))?;
@@ -242,7 +269,15 @@ mod unix {
     }
 
     fn read_control(path: &Path, role: &str) -> Result<Zeroizing<Vec<u8>>> {
-        let (file, identity) = open_regular(path, role, MAXIMUM_CONTROL_BYTES)?;
+        read_bounded_control(path, role, MAXIMUM_CONTROL_BYTES)
+    }
+
+    pub(in super::super) fn read_bounded_control(
+        path: &Path,
+        role: &str,
+        maximum: u64,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        let (file, identity) = open_regular(path, role, maximum)?;
         let mut bytes = Zeroizing::new(vec![0_u8; identity.length as usize]);
         file.read_exact_at(&mut bytes, 0)
             .with_context(|| format!("{role}: input is unreadable"))?;
@@ -285,6 +320,7 @@ mod unix {
         file: Option<File>,
         length: u64,
         path: PathBuf,
+        directory: Option<File>,
     }
 
     impl ExploratoryTransactionalStore for FileStore {
@@ -325,6 +361,21 @@ mod unix {
         }
 
         fn remove(&mut self) -> SpoolOperationResult<bool> {
+            if let Some(dir) = &self.directory {
+                let Some(held) = self.file.take() else {
+                    return Ok(true);
+                };
+                let name = self.path.file_name().ok_or(SpoolOperationError)?;
+                let current =
+                    qvault_directory::regular(dir, name).map_err(|_| SpoolOperationError)?;
+                let a = current.metadata().map_err(|_| SpoolOperationError)?;
+                let b = held.metadata().map_err(|_| SpoolOperationError)?;
+                if a.ino() != b.ino() || a.dev() != b.dev() || a.nlink() != 1 {
+                    return Err(SpoolOperationError);
+                }
+                qvault_directory::remove(dir, name, false).map_err(|_| SpoolOperationError)?;
+                return Ok(true);
+            }
             drop(self.file.take());
             match fs::remove_file(&self.path) {
                 Ok(()) => Ok(true),
@@ -334,36 +385,93 @@ mod unix {
         }
     }
 
+    #[cfg(test)]
     fn private_file(path: &Path) -> std::io::Result<File> {
-        OpenOptions::new()
+        let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(path)
+            .open(path)?;
+        qvault_directory::no_extended_acl(&file)?;
+        Ok(file)
     }
 
     struct Staged {
         file: Option<File>,
-        path: PathBuf,
         expected: u64,
         written: u64,
     }
 
     struct Transaction {
+        single: Option<(File, [u8; 64])>,
+        tree: Option<tree::Tree>,
+        #[cfg(test)]
         staged: PathBuf,
         aggregate: u64,
         entries: u32,
     }
 
+    struct OutputParent {
+        requested: PathBuf,
+        directory: File,
+        owner: u32,
+    }
+
+    impl OutputParent {
+        fn open(requested: &Path) -> Result<Self> {
+            let observed = fs::symlink_metadata(requested)
+                .context("output: the parent directory must already exist")?;
+            // The trailing dot requires a directory during open.
+            let parent = Self {
+                requested: requested.to_owned(),
+                directory: File::open(requested.join("."))?,
+                owner: observed.uid(),
+            };
+            if !parent.matches(&observed) {
+                return Err(refuse(
+                    "output: the parent must be a directory private to its owner (mode 0700)",
+                ));
+            }
+            Ok(parent)
+        }
+
+        fn matches(&self, observed: &fs::Metadata) -> bool {
+            self.directory.metadata().is_ok_and(|held| {
+                qvault_directory::no_extended_acl(&self.directory).is_ok()
+                    && observed.is_dir()
+                    && observed.mode() & 0o077 == 0
+                    && observed.uid() == self.owner
+                    && held.mode() & 0o077 == 0
+                    && held.uid() == self.owner
+                    && held.dev() == observed.dev()
+                    && held.ino() == observed.ino()
+            })
+        }
+
+        fn enter(&self) -> Result<()> {
+            std::env::set_current_dir(&self.requested)?;
+            if !self.matches(&fs::metadata(".")?) {
+                return Err(refuse("output: parent changed before staging"));
+            }
+            Ok(())
+        }
+
+        fn name_is_current(&self) -> bool {
+            explicit_path(&self.requested, "output").is_ok()
+                && fs::symlink_metadata(&self.requested).is_ok_and(|m| self.matches(&m))
+        }
+    }
+
     /// One output file, committed by a no-replace hard link from a private stage.
     struct SingleFilePublication {
+        directory_output: bool,
         output: PathBuf,
-        parent: PathBuf,
+        parent: OutputParent,
         staging: Rc<OnceCell<Staging>>,
         memory_remaining: Rc<Cell<usize>>,
         inputs: Vec<(File, FileIdentity)>,
-        committed: bool,
+        committed_file: Option<File>,
         cleanup_incomplete: bool,
         entry_bytes: u64,
     }
@@ -380,6 +488,17 @@ mod unix {
         fn inputs_unchanged(&self) -> bool {
             inputs_unchanged(&self.inputs)
         }
+
+        fn path_confirmed(&self, requested: &Path) -> bool {
+            self.parent.name_is_current()
+                && self.committed_file.as_ref().is_some_and(|file| {
+                    file.metadata().is_ok_and(|held| {
+                        fs::symlink_metadata(requested).is_ok_and(|named| {
+                            named.dev() == held.dev() && named.ino() == held.ino()
+                        })
+                    })
+                })
+        }
     }
 
     impl ExploratoryQvrpStagedPublication for SingleFilePublication {
@@ -390,18 +509,32 @@ mod unix {
             &mut self,
             authorization: QvrpPublicationAuthorization,
         ) -> SpoolOperationResult<Transaction> {
-            if authorization.entry_count != 1
+            if !(1..=if self.directory_output {
+                tree::FILES as u32
+            } else {
+                1
+            })
+                .contains(&authorization.entry_count)
                 || authorization.aggregate_entry_bytes > MAXIMUM_ENTRY_BYTES
             {
                 return Err(SpoolOperationError);
             }
+            let stage = self.staging.get().ok_or(SpoolOperationError)?;
+            let tree = if self.directory_output {
+                let name = stage.path.file_name().ok_or(SpoolOperationError)?;
+                let held = stage.held.try_clone().map_err(|_| SpoolOperationError)?;
+                Some(
+                    tree::Tree::create(held, name.to_str().ok_or(SpoolOperationError)?)
+                        .map_err(|_| SpoolOperationError)?,
+                )
+            } else {
+                None
+            };
             Ok(Transaction {
-                staged: self
-                    .staging
-                    .get()
-                    .ok_or(SpoolOperationError)?
-                    .path
-                    .join("output.stage"),
+                single: None,
+                tree,
+                #[cfg(test)]
+                staged: stage.path.join("output.stage"),
                 aggregate: 0,
                 entries: 0,
             })
@@ -413,13 +546,32 @@ mod unix {
             context: QvrpEntryPublicationContext<'_>,
         ) -> SpoolOperationResult<Staged> {
             // Authenticated entry names never select the destination.
-            if context.index != 0 || context.expected_byte_length > MAXIMUM_ENTRY_BYTES {
+            if context.index != transaction.entries
+                || (transaction.tree.is_none() && context.index != 0)
+                || context.expected_byte_length > MAXIMUM_ENTRY_BYTES
+            {
                 return Err(SpoolOperationError);
             }
-            let file = private_file(&transaction.staged).map_err(|_| SpoolOperationError)?;
+            let file = if let Some(tree) = &mut transaction.tree {
+                tree.entry(
+                    context.logical_name,
+                    context.expected_byte_length,
+                    *context.representation_entry_digest,
+                )
+            } else {
+                let stage = self.staging.get().ok_or(SpoolOperationError)?;
+                qvault_directory::make_file(&stage.held, "output.stage".as_ref())
+            }
+            .map_err(|_| SpoolOperationError)?;
+            qvault_directory::no_extended_acl(&file).map_err(|_| SpoolOperationError)?;
+            if transaction.tree.is_none() {
+                transaction.single = Some((
+                    file.try_clone().map_err(|_| SpoolOperationError)?,
+                    *context.representation_entry_digest,
+                ));
+            }
             Ok(Staged {
                 file: Some(file),
-                path: transaction.staged.clone(),
                 expected: context.expected_byte_length,
                 written: 0,
             })
@@ -427,23 +579,75 @@ mod unix {
 
         fn rollback_entry(
             &mut self,
-            _transaction: &mut Transaction,
+            transaction: &mut Transaction,
             entry: &mut Staged,
         ) -> SpoolOperationResult<bool> {
             drop(entry.file.take());
-            remove_if_present(&entry.path)
+            if transaction.tree.is_some() {
+                return Ok(true);
+            }
+            remove_staged(
+                self.staging.get(),
+                transaction.single.as_ref().map(|(file, _)| file),
+            )
         }
 
         fn commit(&mut self, transaction: &mut Transaction) -> SpoolOperationResult<bool> {
             let staging = self.staging.get().ok_or(SpoolOperationError)?;
-            let spools_remain = self.memory_remaining.get() != SPOOL_MEMORY_BYTES
-                || fs::read_dir(staging.path.join("spools"))
-                    .map(|mut entries| entries.next().is_some())
-                    .unwrap_or(true);
-            if self.committed || spools_remain || !self.inputs_unchanged() {
+            let named = qvault_directory::directory(
+                &self.parent.directory,
+                staging.path.file_name().ok_or(SpoolOperationError)?,
+            )
+            .map_err(|_| SpoolOperationError)?
+            .metadata()
+            .map_err(|_| SpoolOperationError)?;
+            let held = staging.held.metadata().map_err(|_| SpoolOperationError)?;
+            if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
                 return Ok(false);
             }
-            match fs::hard_link(&transaction.staged, &self.output) {
+            let spools_remain = self.memory_remaining.get() != SPOOL_MEMORY_BYTES
+                || qvault_directory::directory(&staging.held, "spools".as_ref())
+                    .and_then(|d| qvault_directory::names(&d, 0))
+                    .is_err();
+            if self.committed_file.is_some()
+                || spools_remain
+                || !self.inputs_unchanged()
+                || !self.parent.name_is_current()
+            {
+                return Ok(false);
+            }
+            if let Some(tree) = &transaction.tree {
+                match tree.check_and_commit(&self.parent.directory, self.output.as_os_str()) {
+                    Ok(file) => self.committed_file = Some(file),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+                    Err(_) => return Err(SpoolOperationError),
+                }
+                self.cleanup_incomplete |= self.parent.directory.sync_all().is_err();
+                return Ok(true);
+            }
+            let (held, digest) = transaction.single.as_mut().ok_or(SpoolOperationError)?;
+            tree::verify_contents(
+                held,
+                transaction.aggregate,
+                digest,
+                &mut Zeroizing::new(vec![0; CHUNK]),
+            )
+            .map_err(|_| SpoolOperationError)?;
+            let file = qvault_directory::regular(&staging.held, "output.stage".as_ref())
+                .map_err(|_| SpoolOperationError)?;
+            if FileIdentity::of(&file.metadata().map_err(|_| SpoolOperationError)?)
+                != FileIdentity::of(&held.metadata().map_err(|_| SpoolOperationError)?)
+                || qvault_directory::no_extended_acl(&file).is_err()
+            {
+                return Ok(false);
+            }
+
+            match qvault_directory::link_file(
+                &staging.held,
+                "output.stage".as_ref(),
+                &self.parent.directory,
+                self.output.file_name().ok_or(SpoolOperationError)?,
+            ) {
                 Ok(()) => {}
                 // The output exists: never replaced, nothing became visible.
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -453,9 +657,10 @@ mod unix {
             }
             // Visible from here on: never report rollback. Cleanup and the directory
             // sync are observations, and a failure of either is only reported.
-            self.committed = true;
-            self.cleanup_incomplete |= fs::remove_file(&transaction.staged).is_err();
-            self.cleanup_incomplete |= sync_directory(&self.parent).is_err();
+            self.committed_file = Some(file);
+            self.cleanup_incomplete |=
+                qvault_directory::remove(&staging.held, "output.stage".as_ref(), false).is_err();
+            self.cleanup_incomplete |= self.parent.directory.sync_all().is_err();
             Ok(true)
         }
 
@@ -480,7 +685,7 @@ mod unix {
             };
             file.sync_all().map_err(|_| SpoolOperationError)?;
             let length = file.metadata().map_err(|_| SpoolOperationError)?.len();
-            drop(file);
+
             if entry.written != entry.expected
                 || entry.expected != context.expected_byte_length
                 || length != entry.expected
@@ -499,8 +704,15 @@ mod unix {
         }
 
         fn rollback(&mut self, transaction: &mut Transaction) -> SpoolOperationResult<bool> {
+            // The outer transaction owns strict, plan-bound directory cleanup.
+            if transaction.tree.is_some() {
+                return Ok(true);
+            }
             // Only the private stage is removed; a committed output is never touched.
-            remove_if_present(&transaction.staged)
+            remove_staged(
+                self.staging.get(),
+                transaction.single.as_ref().map(|(file, _)| file),
+            )
         }
 
         fn write_entry(
@@ -652,6 +864,7 @@ mod unix {
     /// same single-entry bounds, nothing is stored, and the commit boundary only
     /// records that it was reached with every input unchanged.
     struct DiscardPublication {
+        directory: bool,
         inputs: Vec<(File, FileIdentity)>,
         committed: bool,
     }
@@ -662,6 +875,7 @@ mod unix {
     }
 
     struct DiscardTotals {
+        layout: Option<tree::Layout>,
         aggregate: u64,
         entries: u32,
     }
@@ -674,12 +888,13 @@ mod unix {
             &mut self,
             authorization: QvrpPublicationAuthorization,
         ) -> SpoolOperationResult<DiscardTotals> {
-            if authorization.entry_count != 1
+            if !(1..=tree::FILES as u32).contains(&authorization.entry_count)
                 || authorization.aggregate_entry_bytes > MAXIMUM_ENTRY_BYTES
             {
                 return Err(SpoolOperationError);
             }
             Ok(DiscardTotals {
+                layout: self.directory.then(tree::Layout::default),
                 aggregate: 0,
                 entries: 0,
             })
@@ -687,11 +902,18 @@ mod unix {
 
         fn begin_entry(
             &mut self,
-            _transaction: &mut DiscardTotals,
+            transaction: &mut DiscardTotals,
             context: QvrpEntryPublicationContext<'_>,
         ) -> SpoolOperationResult<DiscardEntry> {
-            if context.index != 0 || context.expected_byte_length > MAXIMUM_ENTRY_BYTES {
+            if context.index != transaction.entries
+                || context.expected_byte_length > MAXIMUM_ENTRY_BYTES
+            {
                 return Err(SpoolOperationError);
+            }
+            if let Some(layout) = &mut transaction.layout {
+                layout
+                    .add(context.logical_name)
+                    .map_err(|_| SpoolOperationError)?;
             }
             Ok(DiscardEntry {
                 expected: context.expected_byte_length,
@@ -767,45 +989,88 @@ mod unix {
         }
     }
 
-    fn remove_if_present(path: &Path) -> SpoolOperationResult<bool> {
-        match fs::remove_file(path) {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+    fn remove_staged(stage: Option<&Staging>, held: Option<&File>) -> SpoolOperationResult<bool> {
+        let directory = &stage.ok_or(SpoolOperationError)?.held;
+        match qvault_directory::regular(directory, "output.stage".as_ref()) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Ok(named) => {
+                let m = named.metadata().map_err(|_| SpoolOperationError)?;
+                let h = held
+                    .ok_or(SpoolOperationError)?
+                    .metadata()
+                    .map_err(|_| SpoolOperationError)?;
+                if (m.dev(), m.ino()) != (h.dev(), h.ino()) {
+                    return Err(SpoolOperationError);
+                }
+                qvault_directory::remove(directory, "output.stage".as_ref(), false)
+                    .map_err(|_| SpoolOperationError)?;
+                Ok(true)
+            }
             Err(_) => Err(SpoolOperationError),
         }
     }
 
-    fn sync_directory(path: &Path) -> std::io::Result<()> {
-        File::open(path)?.sync_all()
-    }
-
-    /// The private working directory next to the output. Removed on every exit.
+    /// The private working directory next to the output.
     struct Staging {
+        held: File,
         path: PathBuf,
+        cleanup_attempted: Cell<bool>,
     }
 
     impl Staging {
-        fn create_for_restore(parent: &Path, owner: u32) -> Result<Self> {
-            let stage = Self::create(parent)?;
-            if fs::symlink_metadata(&stage.path)?.uid() != owner {
+        fn create_for_restore(parent: &Path, owner: u32, directory_output: bool) -> Result<Self> {
+            let stage = Self::create_with_prefix(
+                parent,
+                if directory_output {
+                    tree::PREFIX
+                } else {
+                    STAGING_PREFIX
+                },
+            )?;
+            if let Err(error) = stage.prepare_for_restore(owner) {
+                if stage.cleanup().is_err() {
+                    return Err(error.context("restore stage cleanup incomplete"));
+                }
+                return Err(error);
+            }
+            Ok(stage)
+        }
+
+        fn prepare_for_restore(&self, owner: u32) -> Result<()> {
+            if fs::symlink_metadata(&self.path)?.uid() != owner {
                 return Err(refuse(
                     "output: the parent is not owned by the current user",
                 ));
             }
-            DirBuilder::new()
-                .mode(0o700)
-                .create(stage.path.join("spools"))?;
-            Ok(stage)
+            qvault_directory::no_extended_acl(&self.held)?;
+            let spools = qvault_directory::make_directory(&self.held, "spools".as_ref())?;
+            qvault_directory::no_extended_acl(&spools)?;
+            Ok(())
         }
 
+        #[cfg(test)]
         fn create(parent: &Path) -> Result<Self> {
+            Self::create_with_prefix(parent, STAGING_PREFIX)
+        }
+
+        fn create_with_prefix(parent: &Path, prefix: &str) -> Result<Self> {
             for _ in 0..4 {
                 let mut name = [0_u8; 16];
                 getrandom::fill(&mut name)
                     .map_err(|_| coded(QvCode::EntropyFailed, "OS randomness is unavailable"))?;
-                let path = parent.join(format!("{STAGING_PREFIX}{}", to_hex(&name)));
-                match DirBuilder::new().mode(0o700).create(&path) {
-                    Ok(()) => return Ok(Self { path }),
+                let path = parent.join(format!("{prefix}{}", to_hex(&name)));
+                let created = qvault_directory::make_directory(
+                    &File::open(parent)?,
+                    path.file_name().unwrap(),
+                );
+                match created {
+                    Ok(held) => {
+                        return Ok(Self {
+                            held,
+                            path,
+                            cleanup_attempted: Cell::new(false),
+                        })
+                    }
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                     Err(error) => {
                         return Err(error).context("output directory cannot hold a private stage")
@@ -814,11 +1079,36 @@ mod unix {
             }
             bail!("could not create a private stage")
         }
+
+        fn cleanup(&self) -> std::io::Result<()> {
+            self.cleanup_attempted.set(true);
+            let name = self
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or(std::io::ErrorKind::InvalidInput)?;
+            let parent = File::open(self.path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
+            let check = || {
+                let named = qvault_directory::directory(&parent, name.as_ref())?.metadata()?;
+                let held = self.held.metadata()?;
+                if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                Ok::<(), std::io::Error>(())
+            };
+            check()?;
+            tree::clean_contents(&self.held, name)?;
+            check()?;
+            qvault_directory::remove(&parent, name.as_ref(), true)?;
+            parent.sync_all()
+        }
     }
 
     impl Drop for Staging {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
+            if !self.cleanup_attempted.get() {
+                let _ = self.cleanup();
+            }
         }
     }
 
@@ -893,6 +1183,7 @@ mod unix {
     /// recovery; that is acceptable at 16 inputs or fewer.
     fn classify_inputs<S: ExploratoryTransactionalStore>(
         kind: CapsuleKind,
+        intent: &RecoveryIntent,
         sources: &mut [FileSource],
         positions: &[usize],
         candidates: &[QvcsCandidate<'_>],
@@ -932,6 +1223,16 @@ mod unix {
                     InputStatus::Opened
                 }
             };
+        }
+        if (intent.requires_transparent_carriers() || intent.requires_multi_entry())
+            && statuses.iter().any(|status| {
+                *status != InputStatus::Opened
+                    && (*status != InputStatus::Duplicate || intent.requires_distinct_inputs())
+            })
+        {
+            return Err(refuse(
+                "the pinned profile requires every selected capsule to authenticate and meet its distinctness policy",
+            ));
         }
         Ok(())
     }
@@ -1073,6 +1374,40 @@ mod unix {
         })
     }
 
+    #[cfg(target_os = "macos")]
+    fn is_anonymous_secret_pipe(file: &File) -> std::io::Result<bool> {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::{fs::FileTypeExt, net::UnixStream};
+
+        let metadata = file.metadata()?;
+        if metadata.file_type().is_socket() {
+            let stream = UnixStream::from(OwnedFd::from(file.try_clone()?));
+            return Ok(stream.local_addr()?.is_unnamed() && stream.peer_addr()?.is_unnamed());
+        }
+        Ok(metadata.file_type().is_fifo() && metadata.dev() == 0 && metadata.nlink() == 0)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_anonymous_secret_pipe(file: &File) -> std::io::Result<bool> {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::fs::FileTypeExt;
+
+        let metadata = file.metadata()?;
+        if !metadata.file_type().is_fifo() {
+            return Ok(false);
+        }
+        // Anonymous Linux pipes belong to pipefs, even when the caller's named
+        // FIFO was unlinked. Compare against the kernel's own pipefs device.
+        let (reader, _writer) = std::io::pipe()?;
+        let reference = File::from(OwnedFd::from(reader)).metadata()?;
+        Ok(metadata.dev() == reference.dev())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn is_anonymous_secret_pipe(_file: &File) -> std::io::Result<bool> {
+        Ok(false)
+    }
+
     /// One line per key, in the order of the keys, on fd 3, the anonymous descriptor
     /// a calling supervisor or password manager opens: exactly 64 lowercase
     /// hexadecimal characters and one line feed each, so `65 x count` bytes and
@@ -1092,6 +1427,9 @@ mod unix {
         std::thread::spawn(move || {
             let read = (|| -> std::io::Result<Zeroizing<Vec<u8>>> {
                 let mut file = File::open("/dev/fd/3")?;
+                if !is_anonymous_secret_pipe(&file)? {
+                    return Err(std::io::ErrorKind::InvalidInput.into());
+                }
                 let mut bytes = Zeroizing::new(vec![0_u8; expected + 1]);
                 let mut total = 0;
                 while total < bytes.len() {
@@ -1211,7 +1549,14 @@ mod unix {
         #[cfg(not(feature = "deterministic-test-vectors"))]
         let test_seed = false;
         let key = key_input(&args.key_backup, &args.key_ref, test_seed)?;
-        restore_with(&args.capsules, &args.intent, &args.output, key, ctx)
+        restore_with_output(
+            &args.capsules,
+            &args.intent,
+            &args.output,
+            args.output_directory,
+            key,
+            ctx,
+        )
     }
 
     pub(super) fn verify(args: V3VerifyArgs, ctx: CliContext) -> Result<()> {
@@ -1300,6 +1645,22 @@ mod unix {
                 ctx,
             ));
         };
+        if (intent.requires_transparent_carriers()
+            && kinds
+                .iter()
+                .any(|candidate| *candidate != CapsuleKind::Transparent))
+            || ((intent.requires_transparent_carriers() || intent.requires_multi_entry())
+                && statuses.iter().any(|status| {
+                    *status != InputStatus::NotEvaluated
+                        && (*status != InputStatus::Duplicate || intent.requires_distinct_inputs())
+                }))
+        {
+            return Err(refusal(
+                refuse("the pinned profile requires readable capsules of its declared kind"),
+                &statuses,
+                ctx,
+            ));
+        }
         if kinds.iter().any(|candidate| *candidate != kind) {
             return Err(refusal(
                 refuse("capsules of different kinds cannot be restored together"),
@@ -1350,8 +1711,11 @@ mod unix {
         };
         let random_bytes = |_: SpoolPurpose, _: usize, output: &mut [u8]| random_into(output);
         let authorize_publication = |authorization: QvrpPublicationAuthorization| {
-            authorization.entry_count == 1
-                && authorization.aggregate_entry_bytes <= MAXIMUM_ENTRY_BYTES
+            (if intent.requires_multi_entry() {
+                (2..=tree::FILES as u32).contains(&authorization.entry_count)
+            } else {
+                authorization.entry_count == 1
+            }) && authorization.aggregate_entry_bytes <= MAXIMUM_ENTRY_BYTES
         };
         let mut counters = RecoveryPublicationCounters::default();
         if candidates.is_empty() {
@@ -1403,10 +1767,21 @@ mod unix {
             .collect()
     }
 
+    #[cfg(test)]
     fn restore_with(
         capsule_paths: &[PathBuf],
         intent_path: &Path,
         output_path: &Path,
+        key: KeyInput<'_>,
+        ctx: CliContext,
+    ) -> Result<()> {
+        restore_with_output(capsule_paths, intent_path, output_path, false, key, ctx)
+    }
+    fn restore_with_output(
+        capsule_paths: &[PathBuf],
+        intent_path: &Path,
+        output_path: &Path,
+        directory_output: bool,
         key: KeyInput<'_>,
         ctx: CliContext,
     ) -> Result<()> {
@@ -1426,13 +1801,16 @@ mod unix {
             }
             Err(error) => return Err(error).context("output: destination unusable"),
         }
-        let parent_metadata = fs::symlink_metadata(&parent)
-            .context("output: the parent directory must already exist")?;
-        if !parent_metadata.file_type().is_dir() || parent_metadata.mode() & 0o077 != 0 {
+        if directory_output
+            && output
+                .file_name()
+                .is_some_and(|s| s.as_encoded_bytes().starts_with(b".qv-v3-"))
+        {
             return Err(refuse(
-                "output: the parent must be a directory private to its owner (mode 0700)",
+                "output: directory name is reserved for recovery staging",
             ));
         }
+        let parent = OutputParent::open(&parent)?;
 
         let Loaded {
             intent,
@@ -1442,12 +1820,17 @@ mod unix {
             mut statuses,
             kind,
         } = load_inputs(capsule_paths, intent_path, ctx)?;
+        if intent.requires_multi_entry() && !directory_output {
+            return Err(refuse("multi-entry recovery requires --output-directory"));
+        }
+
         let (candidate_material, key_label) = resolve_key(kind, key)?;
 
         let memory = Rc::new(Cell::new(SPOOL_MEMORY_BYTES));
         let candidates = candidates_of(&candidate_material)?;
         if let Err(error) = classify_inputs(
             kind,
+            &intent,
             &mut sources,
             &positions,
             &candidates,
@@ -1468,13 +1851,23 @@ mod unix {
             ));
         }
         let staging = Rc::new(OnceCell::new());
+        let output_name = output
+            .file_name()
+            .ok_or_else(|| refuse("output: a file name is required"))?;
+        // No more relative inputs are opened after this single-command process changes cwd.
+        parent.directory.try_lock_shared().map_err(|_| {
+            refuse("output: cannot acquire the restore lock on the private output directory")
+        })?;
+        parent.enter()?;
+        let owner = parent.owner;
         let mut publication = SingleFilePublication {
-            output: output.clone(),
-            parent: parent.clone(),
+            directory_output,
+            output: PathBuf::from(output_name),
+            parent,
             staging: staging.clone(),
             memory_remaining: memory.clone(),
             inputs,
-            committed: false,
+            committed_file: None,
             cleanup_incomplete: false,
             entry_bytes: 0,
         };
@@ -1491,11 +1884,12 @@ mod unix {
                     // The core requests its first reconstruction spool only after it has
                     // checked the independent pin, disclosure floor and threshold.
                     if staging.get().is_none() {
-                        let stage = Staging::create_for_restore(&parent, parent_metadata.uid())
-                            .map_err(|error| {
-                                setup_error = Some(error);
-                                SpoolOperationError
-                            })?;
+                        let stage =
+                            Staging::create_for_restore(Path::new("."), owner, directory_output)
+                                .map_err(|error| {
+                                    setup_error = Some(error);
+                                    SpoolOperationError
+                                })?;
                         staging.set(stage).map_err(|_| SpoolOperationError)?;
                     }
                     let stage = staging.get().ok_or(SpoolOperationError)?;
@@ -1503,8 +1897,16 @@ mod unix {
                         .path
                         .join("spools")
                         .join(format!("{}-{index}.spool", purpose.as_str()));
-                    let file = private_file(&path).map_err(|_| SpoolOperationError)?;
+                    let directory = qvault_directory::directory(&stage.held, "spools".as_ref())
+                        .map_err(|_| SpoolOperationError)?;
+                    let file = qvault_directory::make_file(
+                        &directory,
+                        path.file_name().ok_or(SpoolOperationError)?,
+                    )
+                    .map_err(|_| SpoolOperationError)?;
+                    qvault_directory::no_extended_acl(&file).map_err(|_| SpoolOperationError)?;
                     Ok(RestoreStore::Reconstruction(FileStore {
+                        directory: Some(directory),
                         file: Some(file),
                         length: 0,
                         path,
@@ -1518,21 +1920,27 @@ mod unix {
             &intent,
             create_store,
             &mut publication,
-        )
-        .map_err(|error| {
-            setup_error.unwrap_or_else(|| refusal(recovery_failure(error), &statuses, ctx))
+        );
+        let stage_cleanup = staging.get().map(Staging::cleanup).transpose();
+        let result = result.map_err(|error| {
+            let error = setup_error.unwrap_or_else(|| recovery_failure(error));
+            let error = if stage_cleanup.is_err() {
+                error.context("restore stage cleanup incomplete")
+            } else {
+                error
+            };
+            refusal(error, &statuses, ctx)
         })?;
-        let stage = staging.get().context("committed restore has no stage")?;
-        let _ = fs::remove_dir(stage.path.join("spools"));
         let cleanup_complete =
-            !publication.cleanup_incomplete && !stage.path.join("output.stage").exists();
-        if !result.publication.committed || !publication.committed {
+            matches!(stage_cleanup, Ok(Some(()))) && !publication.cleanup_incomplete;
+        if !result.publication.committed || publication.committed_file.is_none() {
             return Err(refusal(
                 anyhow::anyhow!("v3 restore refused: locked-or-incomplete"),
                 &statuses,
                 ctx,
             ));
         }
+        let path_confirmed = publication.path_confirmed(&output);
         let report = json!({
             "command": "v3 restore",
             "ok": true,
@@ -1545,6 +1953,7 @@ mod unix {
             "inputs": statuses.iter().map(|status| status.as_str()).collect::<Vec<_>>(),
             "keyInput": key_label,
             "outputBytes": publication.entry_bytes,
+            "pathConfirmed": path_confirmed,
             "cleanup": if cleanup_complete { "complete" } else { "incomplete" },
             "stateOrigin": result.state_origin(),
             "distributionOrigin": result.distribution_origin(),
@@ -1552,12 +1961,19 @@ mod unix {
         if ctx.json {
             println!("{}", serde_json::to_string_pretty(&report)?);
         } else if !ctx.quiet {
-            println!(
-                "Restored {} bytes from {count} {} capsules to {}",
-                publication.entry_bytes,
-                kind.as_str(),
-                output.display()
-            );
+            if path_confirmed {
+                println!(
+                    "Restored {} bytes from {count} {} capsules to {}",
+                    publication.entry_bytes,
+                    kind.as_str(),
+                    output.display()
+                );
+            } else {
+                println!("Output committed in the selected directory; requested path could not be confirmed.");
+            }
+            if !cleanup_complete {
+                eprintln!("Output committed; restore stage cleanup or directory sync incomplete.");
+            }
         }
         Ok(())
     }
@@ -1596,6 +2012,7 @@ mod unix {
         let memory = Rc::new(Cell::new(SPOOL_MEMORY_BYTES));
         if let Err(error) = classify_inputs(
             kind,
+            &intent,
             &mut sources,
             &positions,
             &candidates,
@@ -1605,6 +2022,7 @@ mod unix {
             return Err(refusal(error, &statuses, ctx));
         }
         let mut publication = DiscardPublication {
+            directory: intent.requires_multi_entry(),
             inputs,
             committed: false,
         };
@@ -1676,6 +2094,28 @@ mod unix {
 
         const EXPECTED: &[u8] = b"authenticated recovery output\n";
 
+        // Production restore uses its process cwd as a kernel-held directory.
+        // Give tests that invoke it directly a single-test child process too.
+        fn delegated_to_child() -> bool {
+            let thread = std::thread::current();
+            let name = thread.name().expect("test name");
+            const CHILD: &str = "QV_TEST_RESTORE_CWD";
+            if std::env::var(CHILD).as_deref() == Ok(name) {
+                return false;
+            }
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env(CHILD, name)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+            true
+        }
+
         struct Scratch(PathBuf);
 
         impl Scratch {
@@ -1697,6 +2137,53 @@ mod unix {
         impl Drop for Scratch {
             fn drop(&mut self) {
                 let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[test]
+        fn secret_transport_accepts_anonymous_pipes_and_rejects_filesystem_inputs() {
+            use std::os::fd::OwnedFd;
+
+            let (reader, _writer) = std::io::pipe().expect("anonymous pipe");
+            let anonymous = File::from(OwnedFd::from(reader));
+            assert!(is_anonymous_secret_pipe(&anonymous).unwrap());
+
+            let scratch = Scratch::new("transport");
+            let regular = private_file(&scratch.0.join("regular")).unwrap();
+            assert!(!is_anonymous_secret_pipe(&regular).unwrap());
+
+            let path = scratch.0.join("fifo");
+            assert!(std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success());
+            let fifo = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            assert!(!is_anonymous_secret_pipe(&fifo).unwrap());
+            fs::remove_file(path).unwrap();
+            assert!(!is_anonymous_secret_pipe(&fifo).unwrap());
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn secret_transport_accepts_only_unnamed_local_socket_peers() {
+            use std::os::fd::OwnedFd;
+            use std::os::unix::net::{UnixListener, UnixStream};
+
+            let (local, _peer) = UnixStream::pair().unwrap();
+            assert!(is_anonymous_secret_pipe(&File::from(OwnedFd::from(local))).unwrap());
+            let scratch = Scratch::new("socket");
+            let path = scratch.0.join("s");
+            let listener = UnixListener::bind(&path).unwrap();
+            let client = UnixStream::connect(path).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            for end in [client, server] {
+                assert!(!is_anonymous_secret_pipe(&File::from(OwnedFd::from(end))).unwrap());
             }
         }
 
@@ -1760,6 +2247,9 @@ mod unix {
 
         #[test]
         fn sealed_capsules_restore_with_the_candidate_key_from_every_threshold_subset() {
+            if delegated_to_child() {
+                return;
+            }
             let scratch = Scratch::new("sealed");
             let (capsules, key) = sealed();
             for (name, picks) in [
@@ -1799,6 +2289,9 @@ mod unix {
 
         #[test]
         fn sealed_refusals_name_only_non_secret_causes_and_publish_nothing() {
+            if delegated_to_child() {
+                return;
+            }
             let scratch = Scratch::new("sealed-refusals");
             let (capsules, key) = sealed();
             let output = scratch.0.join("restored");
@@ -1919,14 +2412,17 @@ mod unix {
             let output = parent.join("restored");
             Fixture {
                 publication: SingleFilePublication {
+                    directory_output: false,
                     output: output.clone(),
-                    parent,
+                    parent: OutputParent::open(&parent).unwrap(),
                     staging: Rc::new(OnceCell::from(Staging {
+                        held: File::open(&stage_directory).unwrap(),
                         path: stage_directory,
+                        cleanup_attempted: Cell::new(false),
                     })),
                     memory_remaining: Rc::new(Cell::new(SPOOL_MEMORY_BYTES)),
                     inputs: vec![(file, identity)],
-                    committed: false,
+                    committed_file: None,
                     cleanup_incomplete: false,
                     entry_bytes: 0,
                 },
@@ -1935,6 +2431,32 @@ mod unix {
                 spool,
                 output,
             }
+        }
+
+        #[test]
+        fn explicit_stage_cleanup_removes_the_tree_and_observes_removal_failures() {
+            let scratch = Scratch::new("cleanup");
+            let stage = Staging::create(&scratch.0).unwrap();
+            let path = stage.path.clone();
+            let output = scratch.0.join("committed");
+            let staged_output = stage.path.join("output.stage");
+            private_file(&staged_output)
+                .unwrap()
+                .write_all(b"synthetic")
+                .unwrap();
+            fs::hard_link(&staged_output, &output).unwrap();
+            stage.cleanup().unwrap();
+            assert!(!path.exists());
+            assert_eq!(fs::read(&output).unwrap(), b"synthetic");
+
+            // Once cleanup returned, dropping the guard cannot touch a new entry.
+            fs::create_dir(&path).unwrap();
+            drop(stage);
+            assert!(path.is_dir());
+            let stage = Staging::create(&scratch.0).unwrap();
+            fs::remove_dir(&stage.path).unwrap();
+            assert!(stage.cleanup().is_err());
+            assert!(output.is_file());
         }
 
         fn authorization(bytes: u64, entries: u32) -> QvrpPublicationAuthorization {
@@ -1959,7 +2481,9 @@ mod unix {
 
         /// Stage one five-byte entry and stop right before the visibility boundary.
         fn staged(fixture: &mut Fixture) -> Transaction {
-            let digest = [0_u8; 64];
+            let mut hash = qvault_core::v3::digest::begin_representation_entry_digest(5).unwrap();
+            hash.update(b"hello").unwrap();
+            let digest = hash.finalize().unwrap();
             let context = QvrpEntryPublicationContext {
                 expected_byte_length: 5,
                 index: 0,
@@ -2005,6 +2529,40 @@ mod unix {
         }
 
         #[test]
+        fn moved_stage_cannot_substitute_single_file_at_commit() {
+            let mut f = fixture("moved-stage");
+            let mut tx = staged(&mut f);
+            let stage = tx.staged.parent().unwrap().to_path_buf();
+            fs::rename(&stage, stage.with_extension("held")).unwrap();
+            fs::create_dir(&stage).unwrap();
+            fs::write(&tx.staged, b"other").unwrap();
+            assert!(!f.publication.commit(&mut tx).unwrap_or(false));
+            assert!(!f.output.exists());
+            assert_eq!(fs::read(&tx.staged).unwrap(), b"other");
+        }
+
+        #[test]
+        fn changed_staged_content_or_inode_refuses_publication() {
+            for replace in [true, false] {
+                let mut fixture = fixture("staged-change");
+                let mut transaction = staged(&mut fixture);
+                if replace {
+                    fs::remove_file(&transaction.staged).unwrap();
+                }
+                fs::write(
+                    &transaction.staged,
+                    if replace { b"hello" } else { b"other" },
+                )
+                .unwrap();
+                assert!(!fixture
+                    .publication
+                    .commit(&mut transaction)
+                    .unwrap_or(false));
+                assert!(!fixture.output.exists());
+            }
+        }
+
+        #[test]
         fn commit_publishes_one_private_file_without_replacing_anything() {
             let mut fixture = fixture("commit");
             let mut transaction = staged(&mut fixture);
@@ -2019,6 +2577,7 @@ mod unix {
             );
             assert!(!transaction.staged.exists(), "the stage link is removed");
             assert_eq!(fs::metadata(&fixture.output).expect("metadata").nlink(), 1);
+            assert!(fixture.publication.path_confirmed(&fixture.output));
             // A rollback after visibility never removes the committed output.
             assert!(fixture
                 .publication
@@ -2030,6 +2589,9 @@ mod unix {
                 .publication
                 .commit(&mut transaction)
                 .expect("commit"));
+            fs::remove_file(&fixture.output).unwrap();
+            fs::write(&fixture.output, b"different file").unwrap();
+            assert!(!fixture.publication.path_confirmed(&fixture.output));
         }
 
         #[test]
@@ -2054,6 +2616,29 @@ mod unix {
                 .publication
                 .rollback(&mut transaction)
                 .expect("idempotent"));
+        }
+
+        #[test]
+        fn private_stage_stays_with_the_selected_directory_if_its_name_changes() {
+            if delegated_to_child() {
+                return;
+            }
+            let scratch = Scratch::new("parent-binding");
+            let selected = scratch.0.join("selected");
+            let renamed = scratch.0.join("renamed");
+            DirBuilder::new().mode(0o700).create(&selected).unwrap();
+            let parent = OutputParent::open(&selected).unwrap();
+            parent.enter().unwrap();
+            assert!(parent.name_is_current());
+            let stage = Staging::create_for_restore(Path::new("."), parent.owner, false).unwrap();
+            fs::rename(&selected, &renamed).unwrap();
+            DirBuilder::new().mode(0o700).create(&selected).unwrap();
+            assert!(!parent.name_is_current());
+            assert!(parent.matches(&fs::metadata(".").unwrap()));
+            assert_eq!(fs::read_dir(&selected).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(&renamed).unwrap().count(), 1);
+            stage.cleanup().unwrap();
+            assert_eq!(fs::read_dir(&renamed).unwrap().count(), 0);
         }
 
         #[test]

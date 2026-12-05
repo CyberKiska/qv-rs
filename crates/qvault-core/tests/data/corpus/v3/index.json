@@ -1,4 +1,28 @@
 {
+  "personalReshareCorpus": {
+    "format": "quantum-vault-v31-personal-reshare-corpus/v1",
+    "path": "docs/schema/corpus/v3/m2/personal-reshare/index.json",
+    "sha3_512": "0fe2061b42d7fec3f74fb47e41dc2768509bdf0eacf09e7796c55b349620ef3d78924617828e74f76f4142a0fed7e20cfcc71a55d21d14565c91c0135d404fb0",
+    "status": "exploratory-disabled"
+  },
+  "multiEntryCorpus": {
+    "format": "quantum-vault-v31-multi-entry-corpus/v1",
+    "path": "docs/schema/corpus/v3/m2/multi-entry/index.json",
+    "sha3_512": "48968fc36318b7d59e8dd062810d719318b0a81629ef4cb98656dc8cd5f126787d8bbc9ee1b127816c60c330e319921a0378130445102d4fb0457748dfce5ef3",
+    "status": "exploratory-disabled"
+  },
+  "personalThresholdCorpus": {
+    "format": "quantum-vault-v31-personal-threshold-corpus/v1",
+    "path": "docs/schema/corpus/v3/m2/personal-threshold/index.json",
+    "sha3_512": "24b80ae5ac0b4b4f83409091a76ef05a1f18618263a6f50ba762988af1c2a5ea5bcaeee326b782010b941dc79fac3baa8bd3ebd1db3fc6e1f09f10005064aa74",
+    "status": "exploratory-disabled"
+  },
+  "deepArchiveCorpus": {
+    "format": "quantum-vault-v31-deep-archive-corpus/v1",
+    "path": "docs/schema/corpus/v3/m2/deep-archive/index.json",
+    "sha3_512": "66d39e061302ec3d5e9d2348af20979cefaded86dc4ba6eb8e2f46d394647a0a4daa6fc7ccde3de71d1bb845514e31287a6a6da32939ef2ff661095f8d7b8b76",
+    "status": "exploratory-disabled"
+  },
   "m2RecoveryIntentCorpus": {
     "format": "quantum-vault-v3-m2-recovery-intent/v1",
     "path": "docs/schema/corpus/v3/m2/recovery-intent/index.json",

@@ -23,7 +23,11 @@ For a real drill, supply your own independently retained canonical `RecoveryInte
 | `v3 verify --capsule FILE… --intent PIN` | Accepts 1–16 capsules of one kind. Runs recovery with a discard sink. Read the exit status, `recoverable` and the per-input `inputs` array. A custodian can check whether their single capsule opened even when the threshold requires more. |
 | `v3 restore --capsule FILE… --intent PIN --output NEW_FILE` | Accepts 2–16 capsules of one kind. After authentication, it publishes one file at a previously unused path in an existing directory owned by the caller with mode 0700. Check the exit status and the cleanup result. |
 
-A foreign pin is reported as `unanchored`. Inputs that cannot be opened with the supplied keys are reported as `locked-or-corrupt`; an insufficient set can yield `locked-or-incomplete`. Copies of an authenticated capsule count once. The `inputs` array preserves argument order. `--json` selects machine-readable output, and `--help` on each command lists its options.
+A foreign pin is reported as `unanchored`. Inputs that cannot be opened with the supplied keys are reported as `locked-or-corrupt`; an insufficient set can yield `locked-or-incomplete`. The default profile counts copies once. The named personal threshold and multi-entry profiles refuse duplicate coordinates and require every selected capsule to authenticate. A 3-of-4 cohort requires three distinct coordinates. The `inputs` array preserves argument order. `--json` selects machine-readable output, and `--help` on each command lists its options.
+
+After a successful restore, `pathConfirmed` records whether the requested path
+still named the committed file when checked. If the directory moved after
+publication, the file stays in the originally selected directory.
 
 ## Exit status
 
@@ -40,7 +44,10 @@ Statuses 4, 6, 7, 8, 10, 11 and 12 are reserved. No V3 command returns them, and
 
 ## Sealed capsules
 
-For QVCS inputs, supply one to three protected `--key-backup FILE` options and the same number of canonical public `--key-ref FILE` options. The nth backup pairs with the nth reference. A protected backup is a 198-byte container. The caller supplies one line of 64 lowercase hex characters plus a newline per key, in order, through an anonymous pipe on descriptor 3. Have your secret provider write only those lines to the pipe. Keep their contents out of command arguments, environment variables and logs.
+For QVCS inputs, supply one to three protected `--key-backup FILE` options and the same number of canonical public `--key-ref FILE` options. The nth backup pairs with the nth reference. A protected backup is a 198-byte container. The caller supplies one line of 64 lowercase hex characters plus a newline per key, in order, through an anonymous pipe on descriptor 3. On macOS an unnamed local socket pair, as used for a Node child-process pipe,
+is also supported. The reader refuses a regular file, terminal, named FIFO
+(including one that was unlinked) or named socket on fd 3 before reading
+secret bytes. Have your secret provider write only those lines to the pipe. Keep their contents out of command arguments, environment variables and logs.
 
 In this shell example `provide_backup_secret` stands for the caller's local secret provider. The shell gives the reader's descriptor 3 the pipe and connects its ordinary stdin to `/dev/null`. The same options and descriptor apply to `restore`.
 
@@ -52,8 +59,50 @@ provide_backup_secret | "$QV" --json v3 verify \
 
 A QVCT transparent kit uses capsule files and the independent pin alone. Its envelope exposes inner metadata. For older archive families, use the [historical readers](README.md#historical-archives).
 
+## Recover several entries
+
+Use `v3 restore --output-directory --output "$out/new-directory"` with the capsule and intent arguments for a multi-entry kit. The final name must be absent and the parent private. The reader authenticates the representation before staging plaintext, checks each staged file against its length-bound digest, and publishes the whole directory with an exclusive rename. It creates directories with mode 0700 and files with mode 0600. It copies only names and bytes. Timestamps, ownership, xattrs and ACLs from the source are discarded. The local limit is 128 files and 512 directories including the root.
+
+An interrupted directory restore can leave authenticated plaintext and names under `.qv-v3-tree-v1-<32 lowercase hex digits>`. Use `v3 clean-orphan --stage "$stage"` in a separate invocation. The cleaner checks the private journal and inode receipts before removing the tree. It refuses unexpected objects. After publication a cleanup failure leaves the complete destination available.
+
 ## After an interrupted restore
 
-A restore stages its output in a private `.qv-v3-restore-<32 hex digits>` directory beside the output path and removes it on every normal exit, including refusal. If the process is killed or the machine loses power, that directory can remain. It holds `output.stage` (mode 0600), which can contain recovered plaintext, and spool files under `spools/`. The reader does not resume or clean it up. A committed output file is separate and is not affected.
+A restore stages its output in a private `.qv-v3-restore-v1-<32 lowercase hex digits>` directory beside the output path. It attempts removal before reporting a result, including on refusal. A successful restore reports `cleanup: complete` only after stage removal and output-directory synchronization succeed. An incomplete cleanup after publication leaves the committed output in place. A refusal reports any cleanup failure.
 
-Make sure no restore is still running, then check that the entry is a real directory owned by you (not a symbolic link) and delete it yourself, for example `ls -ld "$out"/.qv-v3-restore-*` and then `rm -r "$out"/.qv-v3-restore-<name>`. Deleting the names does not prove the data is physically erased. The JavaScript reader has its own `clean-orphan` command for its different `.qv-v3-transaction-<uuid>` stage.
+If cleanup fails, the process is killed or the machine loses power, the directory can remain. It holds `output.stage` (mode 0600), which can contain recovered plaintext, and spool files under `spools/`. The reader does not resume an interrupted restore.
+
+On macOS or Linux, pass the exact stage path to the Rust reader:
+
+```sh
+"$QV" --json v3 clean-orphan --stage "$out/.qv-v3-restore-v1-<32 lowercase hex digits>"
+```
+
+Use the actual directory name in place of the placeholder. The cleaner refuses
+while any restore in the same output directory is active. It also refuses an
+unexpected name, owner, permission, link or directory entry. A committed file
+stays in place. Deleting names does not prove physical erasure.
+
+Older Rust stages named `.qv-v3-restore-<32 hex digits>` predate locking.
+After confirming that their writer has exited, inspect those stages and
+remove them manually. JavaScript stages have their own `qv clean-orphan`.
+
+## Audit a detached governed-state approval
+
+Use the named engineering profile and independently authenticated current
+pins. The state digest is the typed ArchiveState identity. The checkpoint
+digest is the local policy identity specified in the architecture notes.
+For a previously issued checkpoint, establish that it is still current
+before using it. All paths name explicit regular files.
+
+```sh
+"$QV" --json v3 audit-approval \
+  --profile QV-LOCAL-GOVERNED-APPROVAL-EXPERIMENT-v1 \
+  --state "$state" --expected-state-digest "$state_digest" \
+  --checkpoint "$checkpoint" --current-checkpoint-digest "$checkpoint_digest" \
+  --current-epoch "$epoch" --response "$first_qsig" --response "$second_qsig"
+```
+
+An integrity-only checkpoint takes no responses. Read `signatureRuleSatisfied`
+and the per-family observations in the JSON audit. An unsatisfied signature
+rule exits 1; integrity-only reports a null signature verdict. The command
+has no restore or output-file option.

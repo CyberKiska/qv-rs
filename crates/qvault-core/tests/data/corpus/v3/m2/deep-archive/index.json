@@ -1,0 +1,67 @@
+{
+  "format": "quantum-vault-v31-deep-archive-corpus/v1",
+  "status": "exploratory-disabled",
+  "vectors": [
+    {
+      "file": "positive-pin.json",
+      "sha3_512": "75706cf46880d0acdce7454ff3bb934d319ea6d959ea3e06db5b3fd1dce7f1196f4a8aa83756ac0b5e747b59c4ed9ee20da84783f3f6897b84930eb258debd42",
+      "outcome": "positive"
+    },
+    {
+      "file": "positive-0.qvct",
+      "sha3_512": "f9366b06bbec1ed6fad1ceec054da8a8774449277ce98a6d5776f31a9b061987e619e9ad51a9d0a2267723794eafe8a0161817f3f7e64eca2524b2133a112198",
+      "outcome": "positive"
+    },
+    {
+      "file": "positive-1.qvct",
+      "sha3_512": "8c6960931b2fc051cd14e6d210ba747460e170ffc8b48472430a2d3261dfd706fbc3d7f0d6cb864778ae21b4cdf2267cacf627de0f986839ae09b0f90cd317b2",
+      "outcome": "positive"
+    },
+    {
+      "file": "positive-2.qvct",
+      "sha3_512": "612c884646be36db3cebcf1fec7db23b80a2599a4e3e57c9f495942660512ab54a9b041d9c23752818586f031886fe14a821af56a45cc32dc85b483b4ca811ef",
+      "outcome": "positive"
+    },
+    {
+      "file": "extra-slot-pin.json",
+      "sha3_512": "30e7f3766fd7e6aede9a09664098b6c6a1027b57dedcf17bf9c33ee5217519bc037efe5fa2ccb19da79b4351f2f2b8ba525217a7602bba1a7a90b426f07e7c87",
+      "outcome": "positive"
+    },
+    {
+      "file": "extra-slot-0.qvct",
+      "sha3_512": "ff95e8eb4a4f26125b5adfab04505850e77e89234846372d2ed183c68beed39b33ace94d6f13f7bd8b9455c76856c930316f855ce55a5dabda6f5f1db905f4b6",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "publicErrorClass": "policy-ineligible",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 17,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "extra-slot-1.qvct",
+      "sha3_512": "58643c7ab19d440f97cebb8f52d529bc2f980344726ab514946cb71bcef0c9a3c85ed4bc889fb41c84d004f39e63eea72a6d91f5ef99bb7f6aef7321757c8f0b",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "publicErrorClass": "policy-ineligible",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 17,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "extra-slot-2.qvct",
+      "sha3_512": "08191340a91aa533210a1add02ecdb1dcc64317100d5e2a8dcc3decfd76019e2ede843ff83807982db15b2d78b4e2ec52ec5a7f366c2da99edb84be535c3ed6d",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "publicErrorClass": "policy-ineligible",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 17,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    }
+  ]
+}

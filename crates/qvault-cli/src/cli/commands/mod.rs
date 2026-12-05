@@ -2,13 +2,16 @@ use anyhow::Result;
 
 use super::{CliContext, Command, V3Command};
 
+mod v3_approval;
 mod v3_inspect;
 mod v3_restore;
 
 pub(super) fn run(command: Command, ctx: CliContext) -> Result<()> {
     match command {
         Command::V3(args) => match args.command {
+            V3Command::AuditApproval(args) => v3_approval::run(args, ctx),
             V3Command::Inspect(args) => v3_inspect::run_v3_inspect(args, ctx),
+            V3Command::CleanOrphan { stage } => v3_restore::run_clean_orphan(&stage, ctx),
             V3Command::Restore(args) => v3_restore::run_v3_restore(args, ctx),
             V3Command::Verify(args) => v3_restore::run_v3_verify(args, ctx),
         },
