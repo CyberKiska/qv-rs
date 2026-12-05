@@ -664,3 +664,45 @@ fn inherited_acl_refuses_file_and_directory_output_before_staging() {
         assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
     }
 }
+
+#[test]
+fn personal_reshare_epoch_one_preserves_old_state_and_separates_the_quorums() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../qvault-core/tests/data/corpus/v3/m2/personal-reshare")
+        .canonicalize()
+        .unwrap();
+    let scratch = Scratch::new("personal-reshare");
+    let output = scratch.0.join("restore");
+    for (prefix, threshold) in [("old", 2usize), ("new", 3)] {
+        let pin = root.join(format!("{prefix}.json"));
+        let files = [0, 1, 2, 3].map(|i| root.join(format!("{prefix}{i}.qvct")));
+        for mask in 1u8..16 {
+            if mask.count_ones() as usize != threshold {
+                continue;
+            }
+            let quorum: Vec<_> = files
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, file)| file.as_path())
+                .collect();
+            let result = run("restore", &quorum, &[], &pin, Some(&output));
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(fs::read(&output).unwrap(), vec![0u8; 3333]);
+            fs::remove_file(&output).unwrap();
+        }
+    }
+    let [old, new1, new2] = ["old0.qvct", "new1.qvct", "new2.qvct"].map(|p| root.join(p));
+    for pin in ["old.json", "new.json"] {
+        assert!(!run(
+            "restore",
+            &[&old, &new1, &new2],
+            &[],
+            &root.join(pin),
+            Some(&output)
+        )
+        .status
+        .success());
+        assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
+    }
+}

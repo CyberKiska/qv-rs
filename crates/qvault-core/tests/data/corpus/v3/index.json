@@ -1,4 +1,10 @@
 {
+  "personalReshareCorpus": {
+    "format": "quantum-vault-v31-personal-reshare-corpus/v1",
+    "path": "docs/schema/corpus/v3/m2/personal-reshare/index.json",
+    "sha3_512": "8d584fa5d6a02e31359050df5b27c2426d63622a779bec84a4c811605af6bbb5a7effd6ff5504222f8fa05dc740d25f40270fc73875761be916db3a39e112168",
+    "status": "exploratory-disabled"
+  },
   "multiEntryCorpus": {
     "format": "quantum-vault-v31-multi-entry-corpus/v1",
     "path": "docs/schema/corpus/v3/m2/multi-entry/index.json",
