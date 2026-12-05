@@ -4,6 +4,13 @@
 
 ## From a capsule to a file
 
+The supported secret transport for protected backups is an anonymous pipe on
+descriptor 3. On macOS, the unnamed local socket pair used for a Node child
+process pipe is also supported. The reader checks the open descriptor before
+reading any bytes.
+Regular files, terminals, named FIFOs and unidentified descriptor types must
+fail before the key provider runs.
+
 1. Inspection reads the clear outer framing. A QVCS envelope reveals its padded size class and record count. QVCT exposes the inner capsule. Successful inspection establishes only the framing facts in its report.
 2. Recovery opens each input independently, records its status, and excludes unusable and duplicate inputs. It authenticates the surviving capsules together and checks their cohort against the caller's independent canonical recovery intent, the disclosure policy and the threshold.
 3. Until these checks pass, candidate ciphertext stays in zeroizing memory. The probes and authenticated fragment stores share a 512 MiB ciphertext budget. That bound covers store contents; allocator overhead, parser state and process RSS are separate.

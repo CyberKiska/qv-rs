@@ -1073,6 +1073,40 @@ mod unix {
         })
     }
 
+    #[cfg(target_os = "macos")]
+    fn is_anonymous_secret_pipe(file: &File) -> std::io::Result<bool> {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::{fs::FileTypeExt, net::UnixStream};
+
+        let metadata = file.metadata()?;
+        if metadata.file_type().is_socket() {
+            let stream = UnixStream::from(OwnedFd::from(file.try_clone()?));
+            return Ok(stream.local_addr()?.is_unnamed() && stream.peer_addr()?.is_unnamed());
+        }
+        Ok(metadata.file_type().is_fifo() && metadata.dev() == 0 && metadata.nlink() == 0)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_anonymous_secret_pipe(file: &File) -> std::io::Result<bool> {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::fs::FileTypeExt;
+
+        let metadata = file.metadata()?;
+        if !metadata.file_type().is_fifo() {
+            return Ok(false);
+        }
+        // Anonymous Linux pipes belong to pipefs, even when the caller's named
+        // FIFO was unlinked. Compare against the kernel's own pipefs device.
+        let (reader, _writer) = std::io::pipe()?;
+        let reference = File::from(OwnedFd::from(reader)).metadata()?;
+        Ok(metadata.dev() == reference.dev())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn is_anonymous_secret_pipe(_file: &File) -> std::io::Result<bool> {
+        Ok(false)
+    }
+
     /// One line per key, in the order of the keys, on fd 3, the anonymous descriptor
     /// a calling supervisor or password manager opens: exactly 64 lowercase
     /// hexadecimal characters and one line feed each, so `65 x count` bytes and
@@ -1092,6 +1126,9 @@ mod unix {
         std::thread::spawn(move || {
             let read = (|| -> std::io::Result<Zeroizing<Vec<u8>>> {
                 let mut file = File::open("/dev/fd/3")?;
+                if !is_anonymous_secret_pipe(&file)? {
+                    return Err(std::io::ErrorKind::InvalidInput.into());
+                }
                 let mut bytes = Zeroizing::new(vec![0_u8; expected + 1]);
                 let mut total = 0;
                 while total < bytes.len() {
@@ -1697,6 +1734,53 @@ mod unix {
         impl Drop for Scratch {
             fn drop(&mut self) {
                 let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[test]
+        fn secret_transport_accepts_anonymous_pipes_and_rejects_filesystem_inputs() {
+            use std::os::fd::OwnedFd;
+
+            let (reader, _writer) = std::io::pipe().expect("anonymous pipe");
+            let anonymous = File::from(OwnedFd::from(reader));
+            assert!(is_anonymous_secret_pipe(&anonymous).unwrap());
+
+            let scratch = Scratch::new("transport");
+            let regular = private_file(&scratch.0.join("regular")).unwrap();
+            assert!(!is_anonymous_secret_pipe(&regular).unwrap());
+
+            let path = scratch.0.join("fifo");
+            assert!(std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success());
+            let fifo = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            assert!(!is_anonymous_secret_pipe(&fifo).unwrap());
+            fs::remove_file(path).unwrap();
+            assert!(!is_anonymous_secret_pipe(&fifo).unwrap());
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn secret_transport_accepts_only_unnamed_local_socket_peers() {
+            use std::os::fd::OwnedFd;
+            use std::os::unix::net::{UnixListener, UnixStream};
+
+            let (local, _peer) = UnixStream::pair().unwrap();
+            assert!(is_anonymous_secret_pipe(&File::from(OwnedFd::from(local))).unwrap());
+            let scratch = Scratch::new("socket");
+            let path = scratch.0.join("s");
+            let listener = UnixListener::bind(&path).unwrap();
+            let client = UnixStream::connect(path).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            for end in [client, server] {
+                assert!(!is_anonymous_secret_pipe(&File::from(OwnedFd::from(end))).unwrap());
             }
         }
 
