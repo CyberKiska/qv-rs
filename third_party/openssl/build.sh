@@ -44,7 +44,7 @@ set -- "$target" --prefix=/qv-openssl --libdir=lib --openssldir=/var/empty/qv-op
 case "$target" in darwin*) set -- "$@" -mmacosx-version-min=11.0 ;; esac
 run() { /usr/bin/env -i PATH=/usr/bin:/bin SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" ZERO_AR_DATE=1 "$@"; }
 run /usr/bin/perl ./Configure "$@"
-run /usr/bin/make -j"$(getconf _NPROCESSORS_ONLN)" build_libs
+(umask 022; run /usr/bin/make -j"$(getconf _NPROCESSORS_ONLN)" build_libs)
 run /usr/bin/make install_dev DESTDIR="$work/dest"
 mv "$work/dest/qv-openssl" "$prefix"
 {
