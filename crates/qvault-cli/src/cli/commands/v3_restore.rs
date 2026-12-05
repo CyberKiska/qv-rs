@@ -22,6 +22,18 @@ pub(super) fn run_v3_restore(args: V3RestoreArgs, ctx: CliContext) -> ! {
     }
 }
 
+pub(super) fn run_clean_orphan(stage: &std::path::Path, ctx: CliContext) -> ! {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    crate::finish(unix::orphan::clean(stage, ctx));
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (stage, ctx);
+        crate::finish(Err(anyhow::anyhow!(
+            "Rust orphan cleanup requires macOS or Linux"
+        )));
+    }
+}
+
 pub(super) fn run_v3_verify(args: V3VerifyArgs, ctx: CliContext) -> Result<()> {
     #[cfg(unix)]
     {
@@ -36,6 +48,8 @@ pub(super) fn run_v3_verify(args: V3VerifyArgs, ctx: CliContext) -> Result<()> {
 
 #[cfg(unix)]
 mod unix {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) mod orphan;
     use std::cell::{Cell, OnceCell};
     use std::fs::{self, DirBuilder, File, OpenOptions};
     use std::io::{Read, Write};
@@ -99,7 +113,7 @@ mod unix {
     const KEM_SUITE_ID: &str = "ML-KEM-1024-FIPS203-v1";
     const KEY_OBJECT_GENERATION: &str = "QV-KEY-OBJECT-GENERATION-1";
     const KEY_ENCODING_ID: &str = "ML-KEM-1024-RFC9935-SEED-ONEASYMMETRICKEY-v1";
-    const STAGING_PREFIX: &str = ".qv-v3-restore-";
+    const STAGING_PREFIX: &str = ".qv-v3-restore-v1-";
 
     #[derive(Clone, Copy, Eq, PartialEq)]
     enum CapsuleKind {
@@ -1622,6 +1636,9 @@ mod unix {
             .file_name()
             .ok_or_else(|| refuse("output: a file name is required"))?;
         // No more relative inputs are opened after this single-command process changes cwd.
+        parent.directory.try_lock_shared().map_err(|_| {
+            refuse("output: cannot acquire the restore lock on the private output directory")
+        })?;
         parent.enter()?;
         let owner = parent.owner;
         let mut publication = SingleFilePublication {

@@ -61,8 +61,21 @@ A QVCT transparent kit uses capsule files and the independent pin alone. Its env
 
 ## After an interrupted restore
 
-A restore stages its output in a private `.qv-v3-restore-<32 hex digits>` directory beside the output path. It attempts removal before reporting a result, including on refusal. A successful restore reports `cleanup: complete` only after stage removal and output-directory synchronization succeed. An incomplete cleanup after publication leaves the committed output in place. A refusal reports any cleanup failure.
+A restore stages its output in a private `.qv-v3-restore-v1-<32 lowercase hex digits>` directory beside the output path. It attempts removal before reporting a result, including on refusal. A successful restore reports `cleanup: complete` only after stage removal and output-directory synchronization succeed. An incomplete cleanup after publication leaves the committed output in place. A refusal reports any cleanup failure.
 
 If cleanup fails, the process is killed or the machine loses power, the directory can remain. It holds `output.stage` (mode 0600), which can contain recovered plaintext, and spool files under `spools/`. The reader does not resume an interrupted restore.
 
-Make sure no restore is still running, then check that the entry is a real directory owned by you (not a symbolic link) and delete it yourself, for example `ls -ld "$out"/.qv-v3-restore-*` and then `rm -r "$out"/.qv-v3-restore-<name>`. Deleting the names does not prove the data is physically erased. The JavaScript reader has its own `clean-orphan` command for its different `.qv-v3-transaction-<uuid>` stage.
+On macOS or Linux, pass the exact stage path to the Rust reader:
+
+```sh
+"$QV" --json v3 clean-orphan --stage "$out/.qv-v3-restore-v1-<32 lowercase hex digits>"
+```
+
+Use the actual directory name in place of the placeholder. The cleaner refuses
+while any restore in the same output directory is active. It also refuses an
+unexpected name, owner, permission, link or directory entry. A committed file
+stays in place. Deleting names does not prove physical erasure.
+
+Older Rust stages named `.qv-v3-restore-<32 hex digits>` predate locking.
+After confirming that their writer has exited, inspect those stages and
+remove them manually. JavaScript stages have their own `qv clean-orphan`.

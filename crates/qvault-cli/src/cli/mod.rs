@@ -43,6 +43,12 @@ struct V3Args {
 #[derive(Subcommand)]
 enum V3Command {
     Inspect(V3InspectArgs),
+    /// Remove one abandoned Rust restore stage after its writer exits.
+    CleanOrphan {
+        /// Exact versioned stage path inside its private output directory.
+        #[arg(long)]
+        stage: PathBuf,
+    },
     Restore(V3RestoreArgs),
     Verify(V3VerifyArgs),
 }

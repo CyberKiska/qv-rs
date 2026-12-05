@@ -32,6 +32,22 @@ commit does not roll back the published file.
 
 The local reader limits each capsule and the recovered entry to 17 MiB and accepts at most 16 input capsules. It reports cleanup separately after a successful commit. Crash durability and production qualification remain open. Build without `deterministic-test-vectors` for the ordinary CLI. The optional feature exists for the reviewed corpus tests.
 
+### Interrupted Rust publication
+
+New restore stages use a versioned name under the selected private output
+directory. Restore holds a shared kernel lock on that directory from before
+the stage can exist through final cleanup. The explicit orphan cleaner takes
+an exclusive non-blocking lock on the same directory. A kernel process exit
+releases the lock. Two restores can run concurrently; cleanup waits for the
+owner to retry after all restores in that directory exit.
+
+The cleaner accepts one exact versioned name, checks the owner against a fresh
+anonymous pipe from the process, and validates each directory and file before
+deletion. It pins the parent, stage and spool directory identities while
+walking them. Only the writer's fixed filenames can be unlinked. A legacy
+stage, an unknown entry or a symbolic link fails closed. The cleaner never
+follows an archived pathname and never attempts recursive removal.
+
 ### Experimental Deep Archive
 
 The local canonical recovery intent for Deep Archive pins
