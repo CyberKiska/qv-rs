@@ -72,7 +72,13 @@ pub fn regular_path(path: &std::path::Path) -> io::Result<File> {
         if parts.peek().is_none() {
             return regular(&parent, name);
         }
-        parent = directory(&parent, name)?;
+        #[cfg(target_os = "macos")]
+        let flags = libc::O_SEARCH;
+        #[cfg(target_os = "linux")]
+        let flags = libc::O_PATH | libc::O_DIRECTORY;
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+        parent = open(&parent, &component(name)?, flags)?;
     }
     Err(io::ErrorKind::InvalidInput.into())
 }
