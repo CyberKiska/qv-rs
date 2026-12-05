@@ -25,11 +25,14 @@ fn identity(f: &File) -> io::Result<Identity> {
     Ok((m.dev(), m.ino()))
 }
 fn private(file: &File, owner: u32, dir: bool) -> io::Result<()> {
+    private_with_links(file, owner, dir, 1)
+}
+fn private_with_links(file: &File, owner: u32, dir: bool, max_links: u64) -> io::Result<()> {
     let m = file.metadata()?;
     if m.uid() != owner
         || m.mode() & 0o077 != 0
         || (dir && !m.is_dir())
-        || (!dir && (!m.is_file() || m.nlink() != 1))
+        || (!dir && (!m.is_file() || !(1..=max_links).contains(&m.nlink())))
     {
         return Err(invalid());
     }
@@ -44,7 +47,7 @@ fn header(stage: &File, stage_name: &str) -> io::Result<String> {
 }
 
 #[derive(Default)]
-struct Layout {
+pub(super) struct Layout {
     files: BTreeSet<String>,
     // Each directory maps its exact spelling to its immediate children.
     dirs: BTreeMap<String, BTreeSet<String>>,
@@ -52,7 +55,7 @@ struct Layout {
     receipts: BTreeMap<String, Identity>,
 }
 impl Layout {
-    fn add(&mut self, path: &str) -> io::Result<()> {
+    pub(super) fn add(&mut self, path: &str) -> io::Result<()> {
         validate_portable_entry_name(path).map_err(|_| invalid())?;
         if self.files.len() >= FILES || self.files.last().is_some_and(|p| p.as_str() >= path) {
             return Err(invalid());
@@ -347,7 +350,12 @@ impl Removal {
         } else {
             at::regular(&parent, name.as_ref())?
         };
-        private(&current, owner, self.dir)?;
+        private_with_links(
+            &current,
+            owner,
+            self.dir,
+            if self.path == "output.stage" { 2 } else { 1 },
+        )?;
         if identity(&current)? != self.id {
             return Err(invalid());
         }
@@ -391,12 +399,18 @@ pub(super) fn clean_contents(stage: &File, name: &str) -> io::Result<()> {
     let owner = stage.metadata()?.uid();
     private(stage, owner, true)?;
     let names = at::names(stage, 4)?;
-    let layout = read_layout(stage, name, owner, names.iter().any(|n| n == ROOT))?;
+    let tree = name.starts_with(PREFIX);
+    let layout = if tree {
+        read_layout(stage, name, owner, names.iter().any(|n| n == ROOT))?
+    } else {
+        Layout::default()
+    };
+
     let mut removals = Vec::new();
     for item in names {
         let local = item.to_str().ok_or_else(invalid)?;
         match local {
-            ROOT => {
+            ROOT if tree => {
                 let root = at::directory(stage, &item)?;
                 private(&root, owner, true)?;
                 if layout.receipts.get("@") != Some(&identity(&root)?) {
@@ -424,7 +438,7 @@ pub(super) fn clean_contents(stage: &File, name: &str) -> io::Result<()> {
                 }
                 removals.push(Removal::new(local.to_owned(), &spools, true)?);
             }
-            "pending" => {
+            "pending" if tree => {
                 let (file, dir) = match at::directory(stage, &item) {
                     Ok(folder) => {
                         if !at::names(&folder, 0)?.is_empty() {
@@ -443,7 +457,12 @@ pub(super) fn clean_contents(stage: &File, name: &str) -> io::Result<()> {
                 private(&file, owner, dir)?;
                 removals.push(Removal::new(local.to_owned(), &file, dir)?);
             }
-            PLAN => {
+            "output.stage" if !tree => {
+                let file = at::regular(stage, &item)?;
+                private_with_links(&file, owner, false, 2)?;
+                removals.push(Removal::new(local.to_owned(), &file, false)?);
+            }
+            PLAN if tree => {
                 let f = at::regular(stage, &item)?;
                 private(&f, owner, false)?;
             }

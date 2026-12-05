@@ -1,32 +1,14 @@
 //! Remove one managed stage from a directory without an active publisher.
 //! Cwd is a directory handle here. The binary exits after this operation.
-use super::{explicit_path, refuse, CliContext, OutputParent, SpoolPurpose, STAGING_PREFIX};
+use super::{explicit_path, refuse, CliContext, OutputParent, STAGING_PREFIX};
 use anyhow::Result;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 fn changed() -> anyhow::Error {
     refuse("clean-orphan: stage layout, mode, owner or identity changed")
-}
-
-fn same_private_file(name: &Path, initial: &Metadata, owner: u32) -> bool {
-    fs::symlink_metadata(name).is_ok_and(|m| {
-        m.is_file()
-            && m.uid() == owner
-            && m.mode() & 0o077 == 0
-            && m.dev() == initial.dev()
-            && m.ino() == initial.ino()
-    })
-}
-
-fn enter_parent(expected: &OutputParent) -> Result<()> {
-    std::env::set_current_dir("..")?;
-    if !expected.matches(&fs::metadata(".")?) {
-        return Err(changed());
-    }
-    Ok(())
 }
 
 pub(in super::super) fn clean(path: &Path, ctx: CliContext) -> Result<()> {
@@ -68,95 +50,11 @@ pub(in super::super) fn clean(path: &Path, ctx: CliContext) -> Result<()> {
     if stage.owner != owner {
         return Err(changed());
     }
-    if tree {
-        super::tree::clean_contents(&stage.directory, name)?;
-        if !stage.matches(&fs::symlink_metadata(name)?) {
-            return Err(changed());
-        }
-        qvault_directory::remove(&parent.directory, name.as_ref(), true)?;
-        parent.directory.sync_all()?;
-        if ctx.json {
-            println!(
-                "{}",
-                serde_json::json!({"command":"v3 clean-orphan","ok":true,"cliSchemaVersion":1,"cleanup":"complete"})
-            );
-        } else if !ctx.quiet {
-            println!("Removed abandoned Rust restore stage.");
-        }
-        return Ok(());
-    }
-    stage.enter()?;
-
-    // Preflight the complete two-level grammar. No recursion or arbitrary name
-    // is admitted, and no name is removed before the preflight succeeds.
-    let output = Path::new("output.stage");
-    let mut staged_file = None;
-    let mut spools = None;
-    for (i, entry) in fs::read_dir(".")?.enumerate() {
-        if i >= 2 {
-            return Err(changed());
-        }
-        match entry?.file_name().to_str() {
-            Some("output.stage") => {
-                let m = fs::symlink_metadata(output)?;
-                if !same_private_file(output, &m, owner) {
-                    return Err(changed());
-                }
-                staged_file = Some(m);
-            }
-            Some("spools") => {
-                let dir = OutputParent::open(Path::new("spools"))?;
-                if dir.owner != owner {
-                    return Err(changed());
-                }
-                spools = Some(dir);
-            }
-            _ => return Err(changed()),
-        }
-    }
-    if let Some(spools) = spools {
-        let allowed = [
-            SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication,
-            SpoolPurpose::ValidatedQvrpBeforeStage12Release,
-        ]
-        .map(|p| format!("{}-0.spool", p.as_str()));
-        spools.enter()?;
-        let mut files = Vec::new();
-        for (i, entry) in fs::read_dir(".")?.enumerate() {
-            if i >= allowed.len() {
-                return Err(changed());
-            }
-            let entry = entry?;
-            let name = entry.file_name().into_string().map_err(|_| changed())?;
-            let m = fs::symlink_metadata(&name)?;
-            if !allowed.contains(&name) || !same_private_file(Path::new(&name), &m, owner) {
-                return Err(changed());
-            }
-            files.push((name, m));
-        }
-        for (name, m) in files {
-            if !same_private_file(Path::new(&name), &m, owner) {
-                return Err(changed());
-            }
-            fs::remove_file(name)?;
-        }
-        enter_parent(&stage)?;
-        if !spools.matches(&fs::symlink_metadata("spools")?) {
-            return Err(changed());
-        }
-        fs::remove_dir("spools")?;
-    }
-    if let Some(m) = staged_file {
-        if !same_private_file(output, &m, owner) {
-            return Err(changed());
-        }
-        fs::remove_file(output)?;
-    }
-    enter_parent(&parent)?;
+    super::tree::clean_contents(&stage.directory, name).map_err(|_| changed())?;
     if !stage.matches(&fs::symlink_metadata(name)?) {
         return Err(changed());
     }
-    fs::remove_dir(name)?;
+    qvault_directory::remove(&parent.directory, name.as_ref(), true)?;
     parent.directory.sync_all()?;
     if ctx.json {
         println!(

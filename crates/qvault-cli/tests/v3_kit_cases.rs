@@ -632,3 +632,35 @@ fn multi_entry_directory_recovers_all_quorums_and_refuses_untrusted_inputs_or_de
     assert!(!invoke(&[a, b, c], &pin).status.success());
     assert_eq!(fs::read_link(&dest).unwrap(), copy);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn inherited_acl_refuses_file_and_directory_output_before_staging() {
+    use std::process::Command;
+    let scratch = Scratch::new("acl");
+    assert!(Command::new("/bin/chmod")
+        .args([
+            "+a",
+            "everyone allow readattr,file_inherit,directory_inherit"
+        ])
+        .arg(&scratch.0)
+        .status()
+        .unwrap()
+        .success());
+    let kit = transparent();
+    let dest = scratch.0.join("out");
+    for mode in [false, true] {
+        let mut cmd = Command::new(cli());
+        cmd.args(["--json", "v3", "restore", "--capsule"])
+            .args(paths(&kit, &[0, 1]))
+            .arg("--intent")
+            .arg(&kit.pin)
+            .arg("--output")
+            .arg(&dest);
+        if mode {
+            cmd.arg("--output-directory");
+        }
+        assert!(!cmd.output().unwrap().status.success());
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
+    }
+}
