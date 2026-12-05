@@ -8,7 +8,7 @@ The supported secret transport for protected backups is an anonymous pipe on
 descriptor 3. On macOS, the unnamed local socket pair used for a Node child
 process pipe is also supported. The reader checks the open descriptor before
 reading any bytes.
-Regular files, terminals, named FIFOs and unidentified descriptor types must
+Regular files, terminals, named FIFOs, named sockets and unidentified descriptor types must
 fail before the key provider runs.
 
 1. Inspection reads the clear outer framing. A QVCS envelope reveals its padded size class and record count. QVCT exposes the inner capsule. Successful inspection establishes only the framing facts in its report.
@@ -21,6 +21,10 @@ Restore holds the validated output parent open. After opening all inputs and
 keys, the single-command process enters that directory and verifies its device,
 inode, owner and private permissions against the held descriptor. Staging,
 publication and cleanup use names relative to that pinned working directory.
+The binary dispatches restore through a non-returning process entry point. It
+finishes cleanup and produces its result before exiting, on success or refusal.
+The reusable core and the verify command never select a process working
+directory. An application invoking restore must run the CLI as a child.
 The requested parent must still resolve to the held directory before the
 no-replace link. After a successful link the reader checks the requested name
 again and reports the result as `pathConfirmed`. Losing that name after the

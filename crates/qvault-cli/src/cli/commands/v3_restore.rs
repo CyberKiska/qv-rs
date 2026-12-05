@@ -6,15 +6,19 @@ use anyhow::Result;
 
 use super::super::{CliContext, V3RestoreArgs, V3VerifyArgs};
 
-pub(super) fn run_v3_restore(args: V3RestoreArgs, ctx: CliContext) -> Result<()> {
+/// Restore owns the process working directory. Finish the transaction, drop its
+/// resources, then exit without returning that directory to another command.
+pub(super) fn run_v3_restore(args: V3RestoreArgs, ctx: CliContext) -> ! {
     #[cfg(unix)]
     {
-        unix::restore(args, ctx)
+        crate::finish(unix::restore(args, ctx))
     }
     #[cfg(not(unix))]
     {
         let _ = (args, ctx);
-        anyhow::bail!("v3 restore requires a Unix platform with positional file reads")
+        crate::finish(Err(anyhow::anyhow!(
+            "v3 restore requires a Unix platform with positional file reads"
+        )))
     }
 }
 

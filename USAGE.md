@@ -44,7 +44,10 @@ Statuses 4, 6, 7, 8, 10, 11 and 12 are reserved. No V3 command returns them, and
 
 ## Sealed capsules
 
-For QVCS inputs, supply one to three protected `--key-backup FILE` options and the same number of canonical public `--key-ref FILE` options. The nth backup pairs with the nth reference. A protected backup is a 198-byte container. The caller supplies one line of 64 lowercase hex characters plus a newline per key, in order, through an anonymous pipe on descriptor 3. Have your secret provider write only those lines to the pipe. Keep their contents out of command arguments, environment variables and logs.
+For QVCS inputs, supply one to three protected `--key-backup FILE` options and the same number of canonical public `--key-ref FILE` options. The nth backup pairs with the nth reference. A protected backup is a 198-byte container. The caller supplies one line of 64 lowercase hex characters plus a newline per key, in order, through an anonymous pipe on descriptor 3. On macOS an unnamed local socket pair, as used for a Node child-process pipe,
+is also supported. The reader refuses a regular file, terminal, named FIFO
+(including one that was unlinked) or named socket on fd 3 before reading
+secret bytes. Have your secret provider write only those lines to the pipe. Keep their contents out of command arguments, environment variables and logs.
 
 In this shell example `provide_backup_secret` stands for the caller's local secret provider. The shell gives the reader's descriptor 3 the pipe and connects its ordinary stdin to `/dev/null`. The same options and descriptor apply to `restore`.
 
