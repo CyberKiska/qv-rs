@@ -779,23 +779,34 @@ mod unix {
         File::open(path)?.sync_all()
     }
 
-    /// The private working directory next to the output. Removed on every exit.
+    /// The private working directory next to the output.
     struct Staging {
         path: PathBuf,
+        cleanup_attempted: Cell<bool>,
     }
 
     impl Staging {
         fn create_for_restore(parent: &Path, owner: u32) -> Result<Self> {
             let stage = Self::create(parent)?;
-            if fs::symlink_metadata(&stage.path)?.uid() != owner {
+            if let Err(error) = stage.prepare_for_restore(owner) {
+                if stage.cleanup().is_err() {
+                    return Err(error.context("restore stage cleanup incomplete"));
+                }
+                return Err(error);
+            }
+            Ok(stage)
+        }
+
+        fn prepare_for_restore(&self, owner: u32) -> Result<()> {
+            if fs::symlink_metadata(&self.path)?.uid() != owner {
                 return Err(refuse(
                     "output: the parent is not owned by the current user",
                 ));
             }
             DirBuilder::new()
                 .mode(0o700)
-                .create(stage.path.join("spools"))?;
-            Ok(stage)
+                .create(self.path.join("spools"))?;
+            Ok(())
         }
 
         fn create(parent: &Path) -> Result<Self> {
@@ -805,7 +816,12 @@ mod unix {
                     .map_err(|_| coded(QvCode::EntropyFailed, "OS randomness is unavailable"))?;
                 let path = parent.join(format!("{STAGING_PREFIX}{}", to_hex(&name)));
                 match DirBuilder::new().mode(0o700).create(&path) {
-                    Ok(()) => return Ok(Self { path }),
+                    Ok(()) => {
+                        return Ok(Self {
+                            path,
+                            cleanup_attempted: Cell::new(false),
+                        })
+                    }
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                     Err(error) => {
                         return Err(error).context("output directory cannot hold a private stage")
@@ -814,11 +830,19 @@ mod unix {
             }
             bail!("could not create a private stage")
         }
+
+        fn cleanup(&self) -> std::io::Result<()> {
+            self.cleanup_attempted.set(true);
+            fs::remove_dir_all(&self.path)?;
+            sync_directory(self.path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)
+        }
     }
 
     impl Drop for Staging {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
+            if !self.cleanup_attempted.get() {
+                let _ = self.cleanup();
+            }
         }
     }
 
@@ -1555,14 +1579,19 @@ mod unix {
             &intent,
             create_store,
             &mut publication,
-        )
-        .map_err(|error| {
-            setup_error.unwrap_or_else(|| refusal(recovery_failure(error), &statuses, ctx))
+        );
+        let stage_cleanup = staging.get().map(Staging::cleanup).transpose();
+        let result = result.map_err(|error| {
+            let error = setup_error.unwrap_or_else(|| recovery_failure(error));
+            let error = if stage_cleanup.is_err() {
+                error.context("restore stage cleanup incomplete")
+            } else {
+                error
+            };
+            refusal(error, &statuses, ctx)
         })?;
-        let stage = staging.get().context("committed restore has no stage")?;
-        let _ = fs::remove_dir(stage.path.join("spools"));
         let cleanup_complete =
-            !publication.cleanup_incomplete && !stage.path.join("output.stage").exists();
+            matches!(stage_cleanup, Ok(Some(()))) && !publication.cleanup_incomplete;
         if !result.publication.committed || !publication.committed {
             return Err(refusal(
                 anyhow::anyhow!("v3 restore refused: locked-or-incomplete"),
@@ -1595,6 +1624,9 @@ mod unix {
                 kind.as_str(),
                 output.display()
             );
+            if !cleanup_complete {
+                eprintln!("Output committed; restore stage cleanup or directory sync incomplete.");
+            }
         }
         Ok(())
     }
@@ -2007,6 +2039,7 @@ mod unix {
                     parent,
                     staging: Rc::new(OnceCell::from(Staging {
                         path: stage_directory,
+                        cleanup_attempted: Cell::new(false),
                     })),
                     memory_remaining: Rc::new(Cell::new(SPOOL_MEMORY_BYTES)),
                     inputs: vec![(file, identity)],
@@ -2019,6 +2052,29 @@ mod unix {
                 spool,
                 output,
             }
+        }
+
+        #[test]
+        fn explicit_stage_cleanup_removes_the_tree_and_observes_removal_failures() {
+            let scratch = Scratch::new("cleanup");
+            let stage = Staging::create(&scratch.0).unwrap();
+            let path = stage.path.clone();
+            let output = scratch.0.join("committed");
+            let staged_output = stage.path.join("output.stage");
+            fs::write(&staged_output, b"synthetic").unwrap();
+            fs::hard_link(&staged_output, &output).unwrap();
+            stage.cleanup().unwrap();
+            assert!(!path.exists());
+            assert_eq!(fs::read(&output).unwrap(), b"synthetic");
+
+            // Once cleanup returned, dropping the guard cannot touch a new entry.
+            fs::create_dir(&path).unwrap();
+            drop(stage);
+            assert!(path.is_dir());
+            let stage = Staging::create(&scratch.0).unwrap();
+            fs::remove_dir(&stage.path).unwrap();
+            assert!(stage.cleanup().is_err());
+            assert!(output.is_file());
         }
 
         fn authorization(bytes: u64, entries: u32) -> QvrpPublicationAuthorization {
