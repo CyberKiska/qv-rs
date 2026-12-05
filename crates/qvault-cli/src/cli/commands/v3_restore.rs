@@ -47,6 +47,9 @@ pub(super) fn run_v3_verify(args: V3VerifyArgs, ctx: CliContext) -> Result<()> {
 }
 
 #[cfg(unix)]
+pub(super) use unix::read_bounded_control;
+
+#[cfg(unix)]
 mod unix {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(super) mod orphan;
@@ -261,7 +264,15 @@ mod unix {
     }
 
     fn read_control(path: &Path, role: &str) -> Result<Zeroizing<Vec<u8>>> {
-        let (file, identity) = open_regular(path, role, MAXIMUM_CONTROL_BYTES)?;
+        read_bounded_control(path, role, MAXIMUM_CONTROL_BYTES)
+    }
+
+    pub(in super::super) fn read_bounded_control(
+        path: &Path,
+        role: &str,
+        maximum: u64,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        let (file, identity) = open_regular(path, role, maximum)?;
         let mut bytes = Zeroizing::new(vec![0_u8; identity.length as usize]);
         file.read_exact_at(&mut bytes, 0)
             .with_context(|| format!("{role}: input is unreadable"))?;

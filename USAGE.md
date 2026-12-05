@@ -85,3 +85,24 @@ stays in place. Deleting names does not prove physical erasure.
 Older Rust stages named `.qv-v3-restore-<32 hex digits>` predate locking.
 After confirming that their writer has exited, inspect those stages and
 remove them manually. JavaScript stages have their own `qv clean-orphan`.
+
+## Audit a detached governed-state approval
+
+Use the named engineering profile and independently authenticated current
+pins. The state digest is the typed ArchiveState identity. The checkpoint
+digest is the local policy identity specified in the architecture notes.
+For a previously issued checkpoint, establish that it is still current
+before using it. All paths name explicit regular files.
+
+```sh
+"$QV" --json v3 audit-approval \
+  --profile QV-LOCAL-GOVERNED-APPROVAL-EXPERIMENT-v1 \
+  --state "$state" --expected-state-digest "$state_digest" \
+  --checkpoint "$checkpoint" --current-checkpoint-digest "$checkpoint_digest" \
+  --current-epoch "$epoch" --response "$first_qsig" --response "$second_qsig"
+```
+
+An integrity-only checkpoint takes no responses. Read `signatureRuleSatisfied`
+and the per-family observations in the JSON audit. An unsatisfied signature
+rule exits 1; integrity-only reports a null signature verdict. The command
+has no restore or output-file option.

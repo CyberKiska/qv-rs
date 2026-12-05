@@ -43,6 +43,8 @@ struct V3Args {
 #[derive(Subcommand)]
 enum V3Command {
     Inspect(V3InspectArgs),
+    /// Audit detached signatures on a separately pinned governed state.
+    AuditApproval(V3ApprovalArgs),
     /// Remove one abandoned Rust restore stage after its writer exits.
     CleanOrphan {
         /// Exact versioned stage path inside its private output directory.
@@ -51,6 +53,25 @@ enum V3Command {
     },
     Restore(V3RestoreArgs),
     Verify(V3VerifyArgs),
+}
+
+#[derive(Parser)]
+struct V3ApprovalArgs {
+    #[arg(long)]
+    profile: String,
+    #[arg(long)]
+    state: PathBuf,
+    #[arg(long)]
+    expected_state_digest: String,
+    #[arg(long)]
+    checkpoint: PathBuf,
+    #[arg(long)]
+    current_checkpoint_digest: String,
+    #[arg(long)]
+    current_epoch: u64,
+    /// One detached QSIG per submitted family (at most two).
+    #[arg(long)]
+    response: Vec<PathBuf>,
 }
 
 #[derive(Parser)]

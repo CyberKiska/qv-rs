@@ -92,3 +92,18 @@ The CI workflow also checks dependency advisories, licenses and sources. Its opt
 Directory restore is an explicitly selected output transaction for authenticated QVRP names. The caller supplies an unused destination in a private directory. Each archive path has already passed the portable ASCII grammar, ordering, uniqueness and prefix checks. Filesystem operations independently limit the walk to ordinary components, 128 files, 512 directories including the root and 32 levels. Follow no symbolic links. Create private directories and regular files exclusively relative to held directory descriptors. Preserve only names and verified bytes. No archive owner, time, ACL, mode or xattr becomes filesystem metadata.
 
 Synchronize and validate the private tree, remove encrypted scratch and revalidate input identity before committing the entire directory with macOS RENAME_EXCL or Linux RENAME_NOREPLACE. A syscall or filesystem without that operation refuses. Preserve the existing regular-file hard-link publication. A crash before the directory rename may leave private recovered names and bytes; a crash after the rename may leave the entire destination. Cleanup must hold the writer exclusion lock, limit traversal to recorded names and types, and refuse symlinks, hard-linked files, an unexpected entry or an identity mismatch. Synchronize the parent after publication and report the actual cleanup outcome. This design does not establish power-loss qualification.
+### Detached governed-state approval audit
+
+The explicitly named `QV-LOCAL-GOVERNED-APPROVAL-EXPERIMENT-v1` audit takes
+an independently pinned canonical state identity and current local checkpoint
+digest and epoch. It checks a governed state's root and policy identity
+before verifying a maximum of two detached QSIG responses against the
+checkpoint roster. The candidate policy digest is SHA3-512 over the ASCII
+profile name, a zero octet, and the complete canonical checkpoint bytes.
+The report separates signature validity, trusted key, current algorithm eligibility
+and permission to approve archives. It can evaluate an any-eligible rule or a
+named set of required families. Integrity-only yields no approval. The
+caller must supply the current checkpoint through an authenticated,
+rollback-resistant external channel. Verification supplies no evidence of time
+and never authorizes plaintext release. The current kit closure requires null
+governance references at stage 9 join 19.2.
