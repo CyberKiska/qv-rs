@@ -53,8 +53,8 @@
       "outcome": "positive"
     },
     {
-      "file": "owner.der",
-      "sha3_512": "a99882f541224d4a652455c9769549770a777aa8bc7973acbf802f2cdf34c395e305592bc955b458e1a35d8f70c284d3cf92fee21ef3d2c733dbb0eba5c3a111",
+      "file": "owner-spki.json",
+      "sha3_512": "86d006284cf3e34a2ed5f9a416a4c83f2e56e9d72e1a1fda5dd382ecfda8aba7c92ff9ba11eb1bebc62c1ea857c8cc756a6e816cd793280570e3fed0b3baa1e7",
       "outcome": "positive"
     },
     {
