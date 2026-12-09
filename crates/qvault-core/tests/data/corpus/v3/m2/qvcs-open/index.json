@@ -105,6 +105,29 @@
       "publicErrorClass": "locked-or-corrupt",
       "quarantineTreatment": "terminal-no-release",
       "sha3_512": "84d19252023a2960633ad4871cc2cfd610812afe53090edbe851f88785d5e56970bfab44c21a8e51dfb0c1ca99380f798c6aaa1a5d31bc7e149526e1a55780b3"
+    },
+    {
+      "allocationCeilingBytes": 17825792,
+      "cancellationInjectionPoint": null,
+      "expectedInnerCapsuleCallbackCount": 1,
+      "expectedPlaintextCallbackCount": 0,
+      "expectedProviderCallCount": 11,
+      "expectedWorkCount": 1,
+      "expectedWork": {
+        "preflightCalls": 1,
+        "seedExpandCalls": 1,
+        "pairwiseEncapsulationCalls": 1,
+        "pairwiseDecapsulationCalls": 1,
+        "carrierDecapsulationCalls": 1,
+        "kmac256Calls": 5,
+        "gcmDecryptCalls": 1
+      },
+      "file": "nonminimal-class.qvcs",
+      "firstFailingStage": null,
+      "outcome": "positive",
+      "publicErrorClass": null,
+      "quarantineTreatment": "not-applicable",
+      "sha3_512": "83d6a34ccb7dd02166bf0da5fb7d5e683a19d0c804dc44fe4f670580f4d6197a3c860ea0aee17d709b5ecd5f7c1c1b1fb66803cf02583d5e823b859ec256cd1d"
     }
   ]
 }

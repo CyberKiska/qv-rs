@@ -125,7 +125,7 @@
   "m2QvcsOpenCorpus": {
     "format": "quantum-vault-v3-m2-qvcs-open/v1",
     "path": "docs/schema/corpus/v3/m2/qvcs-open/index.json",
-    "sha3_512": "dc2865374b3aaf3b4228b307c5766608c2ce4b3473412fa307a5abb294d2ef971007e8ae3d048677d7ec61ef184e14fd21a313821f4b016ebc6a8463736766ef",
+    "sha3_512": "1b9d2b793f99891fec3167a337623015c5999a595444fd7f9b85589b609e82fba023e2dbf875037981218b9fe3b0f1f20a87544215af5860cce8c078a3f99d3c",
     "status": "exploratory-disabled"
   },
   "m2SealedRecoveryCorpus": {
