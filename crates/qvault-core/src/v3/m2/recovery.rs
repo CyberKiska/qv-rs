@@ -7,8 +7,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::bytes::timing_safe_equal;
 use crate::manifest::jcs::canonicalize_json_to_bytes;
 use crate::v3::archive_objects::archive_state::{
-    pinned_profile, DEEP_ARCHIVE_PROFILE_ID, MULTI_ENTRY_PROFILE_ID, PERSONAL_THRESHOLD_PROFILE_ID,
-    TRANSPARENT_DISCLOSURE_PROFILE_ID,
+    pinned_profile, DEEP_ARCHIVE_PROFILE_ID, INVENTORY_PROFILE_ID, MULTI_ENTRY_PROFILE_ID,
+    PERSONAL_THRESHOLD_PROFILE_ID, TRANSPARENT_DISCLOSURE_PROFILE_ID,
 };
 use crate::v3::archive_objects::TypedReference;
 use crate::v3::digest::{encode_hash_frame, HashField, HashFieldValue, PAYLOAD_ID};
@@ -152,7 +152,7 @@ impl RecoveryIntent {
     pub fn requires_transparent_carriers(&self) -> bool {
         matches!(
             self.profile,
-            Some(DEEP_ARCHIVE_PROFILE_ID | PERSONAL_THRESHOLD_PROFILE_ID)
+            Some(DEEP_ARCHIVE_PROFILE_ID | PERSONAL_THRESHOLD_PROFILE_ID | INVENTORY_PROFILE_ID)
         )
     }
 
@@ -163,7 +163,7 @@ impl RecoveryIntent {
     pub fn requires_distinct_inputs(&self) -> bool {
         matches!(
             self.profile,
-            Some(PERSONAL_THRESHOLD_PROFILE_ID | MULTI_ENTRY_PROFILE_ID)
+            Some(PERSONAL_THRESHOLD_PROFILE_ID | MULTI_ENTRY_PROFILE_ID | INVENTORY_PROFILE_ID)
         )
     }
 

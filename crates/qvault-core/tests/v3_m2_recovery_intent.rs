@@ -254,3 +254,44 @@ fn personal_threshold_vectors_bind_the_profile_and_equal_recovery_thresholds() {
         }
     }
 }
+
+#[test]
+fn inventory_vectors_authenticate_the_listed_cohort_against_the_pinned_root() {
+    let fixture = root().parent().unwrap().join("inventory");
+    let index: Value =
+        serde_json::from_slice(&fs::read(fixture.join("index.json")).unwrap()).unwrap();
+    let vectors = index["vectors"].as_array().unwrap();
+    for vector in vectors {
+        let name = vector["file"].as_str().unwrap();
+        let bytes = fs::read(fixture.join(name)).unwrap();
+        assert_eq!(
+            hex::encode(sha3_512(&bytes)),
+            vector["sha3_512"].as_str().unwrap()
+        );
+        if name.ends_with(".json") {
+            let intent = RecoveryIntent::from_canonical_json(&bytes, || false).unwrap();
+            assert!(intent.requires_transparent_carriers() && intent.requires_distinct_inputs());
+            assert_eq!(intent.to_canonical_json(|| false).unwrap(), bytes);
+            continue;
+        }
+        let checked = verify_qvic(&bytes[16..], || false);
+        if vector["outcome"] == "positive" {
+            let verified = checked.unwrap();
+            let trace = &verified.ordered_join_trace;
+            assert_eq!(trace.last().unwrap(), "20.4", "{name}");
+            for negative in vectors.iter().filter(|v| v["failingSubcheck"].is_string()) {
+                let position = trace
+                    .iter()
+                    .position(|label| *label == negative["failingSubcheck"])
+                    .unwrap();
+                assert_eq!(negative["expectedWorkCount"], position + 1);
+            }
+        } else {
+            assert_eq!(
+                checked.unwrap_err().code().as_str(),
+                vector["publicErrorClass"].as_str().unwrap(),
+                "{name}"
+            );
+        }
+    }
+}

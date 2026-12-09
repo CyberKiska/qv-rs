@@ -3,11 +3,14 @@ use zeroize::Zeroizing;
 
 use crate::bytes::timing_safe_equal;
 use crate::v3::archive_objects::archive_state::{
-    pinned_profile, MULTI_ENTRY_PROFILE_ID, PERSONAL_MAXIMUM_CAPSULES,
-    PERSONAL_THRESHOLD_PROFILE_ID, TRANSPARENT_DISCLOSURE_PROFILE_ID,
+    pinned_profile, INVENTORY_DESCRIPTOR_PROFILE_ID, INVENTORY_PROFILE_ID, MULTI_ENTRY_PROFILE_ID,
+    PERSONAL_MAXIMUM_CAPSULES, PERSONAL_THRESHOLD_PROFILE_ID, TRANSPARENT_DISCLOSURE_PROFILE_ID,
 };
 use crate::v3::format::{decode_canonical_json, JsonDecoderLimits};
-use crate::v3::merkle::{verify_proof, MerkleErrorCode, MerkleRootDescriptor};
+use crate::v3::merkle::{
+    hash_leaf, root_from_leaf_hashes, verify_proof, MerkleError, MerkleErrorCode,
+    MerkleRootDescriptor,
+};
 
 use super::{
     exact_fields, exact_string, fail, map_decoder, member, read_qvcl, read_qvfr, read_qvsh,
@@ -198,7 +201,8 @@ fn parse_qvic_descriptor(descriptor_bytes: &[u8]) -> M2Result<ParsedQvicDescript
     let decoded = decode_canonical_json(
         descriptor_bytes,
         JsonDecoderLimits {
-            maximum_array_items: 0,
+            // Only the inventory list is an array; the personal maximum bounds it.
+            maximum_array_items: PERSONAL_MAXIMUM_CAPSULES as usize,
             maximum_bytes: 1_048_544,
             maximum_depth: 4,
             maximum_object_members: LEAF_FIELDS.len(),
@@ -206,13 +210,30 @@ fn parse_qvic_descriptor(descriptor_bytes: &[u8]) -> M2Result<ParsedQvicDescript
         },
     )
     .map_err(map_decoder)?;
-    exact_fields(&decoded.value, DESCRIPTOR_FIELDS)?;
+    let inventory = decoded.value["profileId"] == INVENTORY_DESCRIPTOR_PROFILE_ID;
+    if inventory {
+        let mut fields = DESCRIPTOR_FIELDS.to_vec();
+        fields.push("cohortLeafHashesHex");
+        exact_fields(&decoded.value, &fields)?;
+        let listed = member(&decoded.value, "cohortLeafHashesHex")?
+            .as_array()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        if listed.len() < 3
+            || !listed
+                .iter()
+                .all(|hash| hash.as_str().is_some_and(|hash| lower_hex(hash, 64)))
+        {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+    } else {
+        exact_fields(&decoded.value, DESCRIPTOR_FIELDS)?;
+    }
     exact_string(
         &decoded.value,
         "schema",
         "quantum-vault-inner-capsule-descriptor/v3",
     )?;
-    if decoded.value["profileId"] != "QV-PERSONAL-RESHARED-CAPSULE-v1" {
+    if !inventory && decoded.value["profileId"] != "QV-PERSONAL-RESHARED-CAPSULE-v1" {
         exact_string(&decoded.value, "profileId", "QV-INNER-CAPSULE-v1")?;
     }
     exact_string(
@@ -640,23 +661,34 @@ fn verify_parsed_qvic<'a>(
     );
     let profile = pinned_profile(&state["archiveStateProfileId"]);
     let reshared = descriptor["profileId"] == "QV-PERSONAL-RESHARED-CAPSULE-v1";
-    if profile.is_some() || reshared {
+    let inventory = descriptor["profileId"] == INVENTORY_DESCRIPTOR_PROFILE_ID;
+    let inventory_state = profile == Some(INVENTORY_PROFILE_ID);
+    if profile.is_some() || reshared || inventory {
         let n = cohort["shareCount"].as_u64().unwrap_or(0);
         let t = cohort["shareThreshold"].as_u64().unwrap_or(0);
+        let multi_entry = profile == Some(MULTI_ENTRY_PROFILE_ID);
+        let transparent_required = !multi_entry || reshared || inventory;
         checked!(
             "12.3",
             slots.len() == 1
-                && (if profile == Some(MULTI_ENTRY_PROFILE_ID) {
-                    (carrier == QvicCarrier::Transparent)
+                && (!multi_entry
+                    || (carrier == QvicCarrier::Transparent)
                         == (state["minimumDisclosureProfileId"]
-                            == TRANSPARENT_DISCLOSURE_PROFILE_ID)
-                } else {
-                    carrier == QvicCarrier::Transparent
-                })
+                            == TRANSPARENT_DISCLOSURE_PROFILE_ID))
+                && (!transparent_required || carrier == QvicCarrier::Transparent)
                 && (!matches!(
                     profile,
-                    Some(PERSONAL_THRESHOLD_PROFILE_ID | MULTI_ENTRY_PROFILE_ID)
+                    Some(
+                        PERSONAL_THRESHOLD_PROFILE_ID
+                            | MULTI_ENTRY_PROFILE_ID
+                            | INVENTORY_PROFILE_ID
+                    )
                 ) || cohort["shareThreshold"] == cohort["fragmentRecoveryCount"])
+                // Either side of the inventory pairing admits only personal holders and at most 16 capsules.
+                && (!(inventory || inventory_state)
+                    || (cohort["participantSetRef"].is_null()
+                        && cohort["ceremonyResultRef"].is_null()
+                        && n <= PERSONAL_MAXIMUM_CAPSULES))
                 && (!reshared
                     || (profile == Some(PERSONAL_THRESHOLD_PROFILE_ID)
                         && cohort["participantSetRef"].is_null()
@@ -716,9 +748,11 @@ fn verify_parsed_qvic<'a>(
                 && leaf["participantId"].is_null()
                 && leaf["participantAuthenticationKeyRef"].is_null()
         );
+        // The inventory descriptor and state require each other.
         checked!(
             "14.3",
             cohort["shareEpoch"].as_u64() == Some(u64::from(reshared))
+                && inventory == inventory_state
         );
         if let QvicCarrier::Sealed(binding) = carrier {
             checked!(
@@ -881,6 +915,40 @@ fn verify_parsed_qvic<'a>(
         })
     })?;
     trace.push("20.3".to_owned());
+    if inventory {
+        // The list is outside the leaf's own proof: only rebuilding the pinned root authenticates it.
+        let merkle_failure = |error: MerkleError| {
+            M2Error::new(if error.code() == MerkleErrorCode::ResourceLimit {
+                M2ErrorCode::ResourceLimit
+            } else {
+                M2ErrorCode::FixityFailed
+            })
+        };
+        let listed = descriptor["cohortLeafHashesHex"]
+            .as_array()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?
+            .iter()
+            .map(|hash| {
+                hex::decode(hash.as_str().unwrap_or_default())
+                    .ok()
+                    .and_then(|bytes| <[u8; 64]>::try_from(bytes).ok())
+                    .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))
+            })
+            .collect::<M2Result<Vec<_>>>()?;
+        let capsule_index = usize::from(capsule.fragment.fragment_index);
+        let rebuilt = root_from_leaf_hashes(&listed).map_err(merkle_failure)?;
+        let own = hash_leaf(&leaf_bytes, merkle_descriptor.leaf_count, capsule_index)
+            .map_err(merkle_failure)?;
+        checked!(
+            "20.4",
+            listed.len() == merkle_descriptor.leaf_count
+                && rebuilt == merkle_descriptor
+                && listed
+                    .get(capsule_index)
+                    .is_some_and(|hash| timing_safe_equal(hash, &own)),
+            M2ErrorCode::FixityFailed
+        );
+    }
     Ok(VerifiedQvicResult {
         capsule,
         closure,

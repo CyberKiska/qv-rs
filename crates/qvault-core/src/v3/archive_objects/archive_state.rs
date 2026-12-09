@@ -14,6 +14,9 @@ pub const PROFILE_ID: &str = "QV-ARCHIVE-STATE-v1";
 pub const DEEP_ARCHIVE_PROFILE_ID: &str = "QV-DEEP-ARCHIVE-THRESHOLD-QVCT-v1";
 pub const PERSONAL_THRESHOLD_PROFILE_ID: &str = "QV-PERSONAL-TRANSPARENT-THRESHOLD-v1";
 pub const MULTI_ENTRY_PROFILE_ID: &str = "QV-PERSONAL-MULTI-ENTRY-v1";
+/// The auditable variant: every capsule lists the leaf hashes of the whole cohort.
+pub const INVENTORY_PROFILE_ID: &str = "QV-PERSONAL-TRANSPARENT-INVENTORY-v1";
+pub const INVENTORY_DESCRIPTOR_PROFILE_ID: &str = "QV-INNER-CAPSULE-INVENTORY-v1";
 /// Personal creation and resharing admit t of n capsules with 2 <= t < n <= 16; the wire admits wider cohorts.
 pub const PERSONAL_MAXIMUM_CAPSULES: u64 = 16;
 pub const TRANSPARENT_DISCLOSURE_PROFILE_ID: &str = "QV-DISCLOSURE-TRANSPARENT-AUDIT-v1";
@@ -59,6 +62,7 @@ pub(crate) fn pinned_profile(value: &serde_json::Value) -> Option<&'static str> 
         DEEP_ARCHIVE_PROFILE_ID => Some(DEEP_ARCHIVE_PROFILE_ID),
         PERSONAL_THRESHOLD_PROFILE_ID => Some(PERSONAL_THRESHOLD_PROFILE_ID),
         MULTI_ENTRY_PROFILE_ID => Some(MULTI_ENTRY_PROFILE_ID),
+        INVENTORY_PROFILE_ID => Some(INVENTORY_PROFILE_ID),
         _ => None,
     }
 }
@@ -67,7 +71,7 @@ fn validate_profiles(state: &serde_json::Value) -> ArchiveObjectResult<()> {
     match string_member(state, "archiveStateProfileId")? {
         PROFILE_ID => {}
         MULTI_ENTRY_PROFILE_ID if state["operatingProfileId"] == PERSONAL_OPERATING_PROFILE => {}
-        DEEP_ARCHIVE_PROFILE_ID | PERSONAL_THRESHOLD_PROFILE_ID
+        DEEP_ARCHIVE_PROFILE_ID | PERSONAL_THRESHOLD_PROFILE_ID | INVENTORY_PROFILE_ID
             if state["minimumDisclosureProfileId"] == TRANSPARENT_DISCLOSURE_PROFILE_ID
                 && state["operatingProfileId"] == PERSONAL_OPERATING_PROFILE => {}
         _ => return fail(ArchiveObjectErrorCode::UnsupportedProfile),

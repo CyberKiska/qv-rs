@@ -661,6 +661,54 @@ fn personal_transparent_threshold_recovers_every_triple_and_refuses_downgrades_a
 }
 
 #[test]
+fn personal_inventory_recovers_every_triple_and_refuses_corrupted_lists_and_pairings() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../qvault-core/tests/data/corpus/v3/m2/inventory")
+        .canonicalize()
+        .unwrap();
+    let positives = [0, 1, 2, 3].map(|i| root.join(format!("positive-{i}.qvct")));
+    let pin = root.join("positive-pin.json");
+    let scratch = Scratch::new("inventory");
+    let dest = scratch.0.join("output");
+    for omitted in 0..4 {
+        let quorum: Vec<_> = positives
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != omitted)
+            .map(|(_, path)| path.as_path())
+            .collect();
+        let outcome = run("restore", &quorum, &[], &pin, Some(&dest));
+        assert!(outcome.status.success(), "{outcome:?}");
+        assert_eq!(fs::read(&dest).unwrap(), b"authenticated recovery output\n");
+        fs::remove_file(&dest).unwrap();
+    }
+    let disallowed = |inputs: &[&Path], pin: &Path| {
+        for (verb, output) in [("verify", None), ("restore", Some(dest.as_path()))] {
+            assert!(!run(verb, inputs, &[], pin, output).status.success());
+            assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
+        }
+    };
+    let [a, b, c, _] = positives.each_ref().map(|p| p.as_path());
+    disallowed(&[a, b], &pin);
+    disallowed(&[a, b, c, a], &pin);
+    disallowed(&[a, b, c], &root.join("foreign-pin.json"));
+    for variant in [
+        "altered",
+        "reordered",
+        "unlisted",
+        "foreign",
+        "unprofiled",
+        "missing",
+    ] {
+        let carriers = [0, 1, 2].map(|i| root.join(format!("{variant}-{i}.qvct")));
+        disallowed(
+            &carriers.each_ref().map(|p| p.as_path()),
+            &root.join(format!("{variant}-pin.json")),
+        );
+    }
+}
+
+#[test]
 fn multi_entry_directory_recovers_all_quorums_and_refuses_untrusted_inputs_or_destinations() {
     use std::os::unix::fs::{symlink, MetadataExt};
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -397,6 +397,31 @@ fn tree_hash_range(
     result
 }
 
+/// The leaf hash of one validated leaf entry, for comparison with an inventory list.
+pub fn hash_leaf(
+    canonical_leaf_entry: &[u8],
+    leaf_count: usize,
+    capsule_index: usize,
+) -> MerkleResult<[u8; HASH_BYTES]> {
+    let leaf = parse_leaf(
+        canonical_leaf_entry,
+        checked_leaf_count(leaf_count)?,
+        capsule_index,
+    )?;
+    Ok(hash_leaf_bytes(&leaf.canonical_bytes))
+}
+
+/// The root descriptor that a complete list of leaf hashes, in capsule-index order, commits to.
+pub fn root_from_leaf_hashes(
+    leaf_hashes: &[[u8; HASH_BYTES]],
+) -> MerkleResult<MerkleRootDescriptor> {
+    let leaf_count = checked_leaf_count(leaf_hashes.len())?;
+    wrap_root(
+        leaf_count,
+        &tree_hash_range(leaf_hashes, 0, leaf_count, &mut HashMap::new()),
+    )
+}
+
 fn proof_path(
     leaf_hashes: &[[u8; HASH_BYTES]],
     index: usize,

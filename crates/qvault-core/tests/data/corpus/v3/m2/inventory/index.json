@@ -1,0 +1,365 @@
+{
+  "format": "quantum-vault-v31-inventory-corpus/v1",
+  "status": "exploratory-disabled",
+  "vectors": [
+    {
+      "file": "positive-pin.json",
+      "sha3_512": "5f9d82507b0bbf3d972fc9695118a2bf60574152a4597831206cb50b4dbe2ea5cc91faee50091e9952093af42849fbb63ee5d4762ad9717043e92bb17f08f55e",
+      "outcome": "positive"
+    },
+    {
+      "file": "positive-0.qvct",
+      "sha3_512": "58a4e8f3cf396d95a5ff8adb11d7b85d77f339b27cc7ad94757eb44a05f53bb22dc82316667529c03d1b5e5e710c423347f2677af78ebd91aeac9c32f2e9d4cb",
+      "outcome": "positive"
+    },
+    {
+      "file": "positive-1.qvct",
+      "sha3_512": "c3c6f4af59856e234827f0be949aaa805c4f7f1631fcb49e117118cdaa9b0162663c2e40d2b89f115bdee262f75d20cf6be59e0b6e4ba613e8ea2f1ace85ff0b",
+      "outcome": "positive"
+    },
+    {
+      "file": "positive-2.qvct",
+      "sha3_512": "c8849dcc4ee6b15bfc52a2d480722aa2de35c3add28ea9238538e493684cd59e78b1e718655c573fede15751b1ada3207641f29a7872d4f04a821be51b136c47",
+      "outcome": "positive"
+    },
+    {
+      "file": "positive-3.qvct",
+      "sha3_512": "4f26b540207869a25eb6c80d752fae01475e8e199a64ddb48d61dcfe94cdd1099ff51a66c294e24d36e2535642ebf1e34faf3e0d038a08ff7ad7e0fb48b0337a",
+      "outcome": "positive"
+    },
+    {
+      "file": "altered-pin.json",
+      "sha3_512": "5f9d82507b0bbf3d972fc9695118a2bf60574152a4597831206cb50b4dbe2ea5cc91faee50091e9952093af42849fbb63ee5d4762ad9717043e92bb17f08f55e",
+      "outcome": "positive"
+    },
+    {
+      "file": "altered-0.qvct",
+      "sha3_512": "4efd5fa37e46dd0e57849596c6229b8289f3dd50dbab23f07a827aacb5369e7cd805947be7cc54ae3c0a091601dd4a9ed8ab91c0525f9c895c242e4de2ff4de3",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "20.4",
+      "publicErrorClass": "fixity-failed",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 32,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "altered-1.qvct",
+      "sha3_512": "5e389daf6decc840616b23f41632b996e9583e40707bd27a99643c2ecb412683e105210f977618ad6324019506dc3e721724bdda7638acf9a8e562cd52506d3e",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "20.4",
+      "publicErrorClass": "fixity-failed",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 32,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "altered-2.qvct",
+      "sha3_512": "95559799ba091dbe46b9fc567b6ca8d9f70d9bf9ffe037ea3a1b0a515b8f8afa4635d13c310ffb0511841e076965f8b0f828f12b0ac7bb8f18b91e64fb68cb57",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "20.4",
+      "publicErrorClass": "fixity-failed",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 32,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "altered-3.qvct",
+      "sha3_512": "868849ab70705c943975e247a0bc9c80890fd26972279e643999efad0af4123adf6326223b3d7be19395a51c2241d1d22570743e042503c87314f44e66244c60",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "20.4",
+      "publicErrorClass": "fixity-failed",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 32,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "reordered-pin.json",
+      "sha3_512": "5f9d82507b0bbf3d972fc9695118a2bf60574152a4597831206cb50b4dbe2ea5cc91faee50091e9952093af42849fbb63ee5d4762ad9717043e92bb17f08f55e",
+      "outcome": "positive"
+    },
+    {
+      "file": "reordered-0.qvct",
+      "sha3_512": "fff373d0b38996543a86adccfddc98d13821a73f30afe91cceba78555e2d5bca0e0167042d08f3f7576f83fe3ee9a839c74fd997afca9d5a69eefc18043612b8",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "20.4",
+      "publicErrorClass": "fixity-failed",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 32,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "reordered-1.qvct",
+      "sha3_512": "ffec211a0ec4e5422361077c2c245424500cdf267e8edcde8d12d9d0cd0d9c81c6bb92211f89445065c8811d177c85da8cbc526c514f0e08e6cc1f84a379d6cc",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "20.4",
+      "publicErrorClass": "fixity-failed",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 32,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "reordered-2.qvct",
+      "sha3_512": "80c7a676659608a2a00a6a91740d25cf6b6c4844a8fad556cbd7269c7fd913272d4a12e57e31f8f4a5a75ce2b9861fb7f94e12fd6cc8c152513dde591b360133",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "20.4",
+      "publicErrorClass": "fixity-failed",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 32,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "reordered-3.qvct",
+      "sha3_512": "3bcdd56bd279517ffdbe5d0b5fa8ea115e19cc1c37e9e3d1633407a683ebcfa5654939ee34d1a977c6fc4b1df3fd710741efc2bb79c9de420a1484393f8c4443",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "20.4",
+      "publicErrorClass": "fixity-failed",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 32,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "unlisted-pin.json",
+      "sha3_512": "5f9d82507b0bbf3d972fc9695118a2bf60574152a4597831206cb50b4dbe2ea5cc91faee50091e9952093af42849fbb63ee5d4762ad9717043e92bb17f08f55e",
+      "outcome": "positive"
+    },
+    {
+      "file": "unlisted-0.qvct",
+      "sha3_512": "7138873b6b49ad325109d8b75af558690fe22c4ff8528aa210facb663c9dc2ae230fc1030718c6f43bc186ee5874b7a73a5e14f00dbfe2fcc0920db4b61a1fc6",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "14.3",
+      "publicErrorClass": "context-mismatch",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 26,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "unlisted-1.qvct",
+      "sha3_512": "9f6f76f02c059775f94e0959b42674fa871c324f4b9a676f40845d971d3cd0ff12655fd742529a54ade9ac48baa507ef06ddb8ecbeecb11b81a08806256b804e",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "14.3",
+      "publicErrorClass": "context-mismatch",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 26,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "unlisted-2.qvct",
+      "sha3_512": "1da1666980d4b7f3d964feec64992a6ecb11f8dff1ba64d8cd2734c4d1a4532378c19fec27c5ae60139f0ea27da54e8d99783de954e158356a53481a6077cf98",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "14.3",
+      "publicErrorClass": "context-mismatch",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 26,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "unlisted-3.qvct",
+      "sha3_512": "bb5416b1d42138a100df5a2e23c830c3e2554c991e9b397a69b0b74b641aa1578e7d2825a6e16d1a4d28860b50038d12b8ce525e8d641e03c8a17ff91b902658",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "14.3",
+      "publicErrorClass": "context-mismatch",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 26,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "foreign-pin.json",
+      "sha3_512": "6156caa3a79a54be3ef789d31602d22f8821deb9341f98aa56c3a04a04603751f9dd7c04c9db235c94433128ac976bb88e60f96e4721ceb27f4ab60bb017494f",
+      "outcome": "positive"
+    },
+    {
+      "file": "foreign-0.qvct",
+      "sha3_512": "87d8c04df5b6335edffe9536ff18e4880dc25e05ccc451e7b9b2048e3bd4fbcd889bc0c63eda8568980c7a8b20f17ce6d13fd7930b12c53e2b04befa8be88a21",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "14.3",
+      "publicErrorClass": "context-mismatch",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 26,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "foreign-1.qvct",
+      "sha3_512": "c2f599c7e7d111a5a77315bb24efa8e81d31cfaff6872547d4202dcebba2acefd383a6d0ebdcf31f3ba41aadf86221f7a1011e5e801c35da7b6b0d7aec8d6ba5",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "14.3",
+      "publicErrorClass": "context-mismatch",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 26,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "foreign-2.qvct",
+      "sha3_512": "3f0d6f98e45c63a15490e6096312ffeb6de703c8271c15a0f8aac87b6815948d2c9e2a7814a0ea1ff261a63d0f945f637fcc32f36574714f832dd197206e63dc",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "14.3",
+      "publicErrorClass": "context-mismatch",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 26,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "foreign-3.qvct",
+      "sha3_512": "48694fe23f90666910226e2c19b326625da256cedda49a361cafb353d169fcab573e80bf59523069b3c8a26e29ca4d0d7cb49b99f138a6ff0a1d9dcac102496c",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "failingSubcheck": "14.3",
+      "publicErrorClass": "context-mismatch",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 26,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "unprofiled-pin.json",
+      "sha3_512": "5f9d82507b0bbf3d972fc9695118a2bf60574152a4597831206cb50b4dbe2ea5cc91faee50091e9952093af42849fbb63ee5d4762ad9717043e92bb17f08f55e",
+      "outcome": "positive"
+    },
+    {
+      "file": "unprofiled-0.qvct",
+      "sha3_512": "dba9e83b8006ac7c121ea87a0b245280412d119cfeae684eafcc714cf9f8aca39d4aaedfe7ec459aa81240112748b82201612af73dbcfba0db8b1e09936e1cce",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "publicErrorClass": "format-invalid",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "unprofiled-1.qvct",
+      "sha3_512": "cd9e3e7cce2c98d41827cccd4ae934663fa58703e068424a1e53ce6f09f12a52f723e5a48099d9667a4c9011773c559911caaae91afe4be9f9e679158afe560a",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "publicErrorClass": "format-invalid",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "unprofiled-2.qvct",
+      "sha3_512": "7607ffbdeb00332f3f0ab8bb859b4b2baff1bdaad939ffa8bc6ce51a22802c1891c86fbf3731531083cebee645e40331dd76139d7cfa3fe7b57ba9684ba3a843",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "publicErrorClass": "format-invalid",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "unprofiled-3.qvct",
+      "sha3_512": "746eb0442f2afa0c24ff41bb25d49592b3b5a21937adf0ff45a6a49a8da24c58d68087da70513681410b5240c0b51bac7ab5123fd91689bfd63c4deb3fa47b00",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "publicErrorClass": "format-invalid",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "missing-pin.json",
+      "sha3_512": "5f9d82507b0bbf3d972fc9695118a2bf60574152a4597831206cb50b4dbe2ea5cc91faee50091e9952093af42849fbb63ee5d4762ad9717043e92bb17f08f55e",
+      "outcome": "positive"
+    },
+    {
+      "file": "missing-0.qvct",
+      "sha3_512": "21db7a36f122c77c79c96cb4698991ed8385f64c248dadb915ecb9b37681746e709506c5659cec226f56e83b7c20b76b78403eccc388aaa8f4f04a45e34be5f9",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "publicErrorClass": "format-invalid",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "missing-1.qvct",
+      "sha3_512": "4dbbbf89518bfdb507e98a82cfb7ce744908f8b56222473dd8b1c61d861019f77f1c6d599bc1dd0f8ff04499dd43244067976f27fb37a693ba1e8411c7fdf2f4",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "publicErrorClass": "format-invalid",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "missing-2.qvct",
+      "sha3_512": "af6ab3b102442c3d404dc3f9e5c9ede8aebcc71e5a605c53002b32741321a4aedb1c6733455b031d7f66fc5498a9e038c5a2398a3411f810177debd23f23352e",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "publicErrorClass": "format-invalid",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "missing-3.qvct",
+      "sha3_512": "0e337c5ebbfd106a2798e220bd0bb8269e9c5a7086b769dd44545ae688111a6f490860d7044af7b6f386b3a74d59fee39b2ee61b7528220ff7306a9b39d82c39",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "publicErrorClass": "format-invalid",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    }
+  ]
+}

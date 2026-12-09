@@ -1,7 +1,8 @@
 use qvault_core::hash::sha3_512_hex;
 use qvault_core::v3::merkle::{
-    build_tree, hash_node, verify_proof, wrap_root, CapsuleCounter, MerkleError, MerkleResult,
-    HASH_ALGORITHM_ID, STATUS, TREE_PROFILE_ID,
+    build_tree, hash_leaf, hash_node, root_from_leaf_hashes, verify_proof, wrap_root,
+    CapsuleCounter, MerkleError, MerkleErrorCode, MerkleResult, HASH_ALGORITHM_ID, STATUS,
+    TREE_PROFILE_ID,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -139,6 +140,21 @@ fn rust_matches_all_committed_roots_and_294_proofs() {
         let tree = build_tree(&leaves).expect("tree builds");
         assert_eq!(hex::encode(tree.recursive_root), vector.recursive_root_hex);
         assert_eq!(hex::encode(tree.descriptor.root), vector.root_hex);
+        // An inventory list rebuilds the same root from the leaf hashes alone.
+        assert_eq!(
+            root_from_leaf_hashes(&tree.leaf_hashes).unwrap(),
+            tree.descriptor
+        );
+        for (index, leaf) in leaves.iter().enumerate() {
+            assert_eq!(
+                hash_leaf(leaf, vector.leaf_count, index).unwrap(),
+                tree.leaf_hashes[index]
+            );
+        }
+        assert_eq!(
+            root_from_leaf_hashes(&[]).unwrap_err().code(),
+            MerkleErrorCode::InvalidRoot
+        );
         assert_eq!(tree.proofs.len(), vector.proofs.len());
         assert_eq!(tree.status, STATUS);
         assert!(!tree.conforming_bytes_enabled);
