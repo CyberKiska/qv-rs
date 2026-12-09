@@ -454,6 +454,53 @@ fn raw_record<'a>(verified: &'a VerifiedQvicResult<'a>, reference: &Value) -> M2
         .ok_or_else(|| M2Error::new(M2ErrorCode::ContextMismatch))
 }
 
+/// What one transparent capsule shows without a key: its framing, closure, cohort root and,
+/// for an inventory, its listed leaf hashes are authenticated. Nothing is opened, combined or
+/// recovered.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuditedCapsule {
+    /// A grouping key only: an audit report names cohorts by ordinal.
+    pub cohort_digest: [u8; 64],
+    pub capsule_index: u64,
+    pub share_count: u64,
+    pub share_threshold: u64,
+    pub listed: bool,
+    /// Whether the supplied pin names this cohort and its state profile.
+    pub pinned: Option<bool>,
+}
+
+pub fn audit_transparent_capsule(
+    bytes: &[u8],
+    intent: Option<&RecoveryIntent>,
+    cancel: impl FnMut() -> bool,
+) -> M2Result<AuditedCapsule> {
+    let inner = usize::try_from(super::read_qvct_structure(bytes)?)
+        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    let verified = super::verify_qvic(&bytes[bytes.len() - inner..], cancel)?;
+    let cohort_ref = root(&verified, "cohort")?;
+    let cohort = verified_record(&verified, cohort_ref)?;
+    let state = verified_record(&verified, &cohort["stateRef"])?;
+    // An absent pinned profile names the ordinary state, as in recovery.
+    let profile = pinned_profile(&state["archiveStateProfileId"]);
+    let cohort_digest = fixed_hex::<64>(&cohort_ref["digestValue"])?;
+    let number = |value: &Value| {
+        value
+            .as_u64()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))
+    };
+    Ok(AuditedCapsule {
+        cohort_digest,
+        capsule_index: number(&verified.capsule.descriptor["capsuleIndex"])?,
+        share_count: number(&cohort["shareCount"])?,
+        share_threshold: number(&cohort["shareThreshold"])?,
+        listed: profile == Some(INVENTORY_PROFILE_ID),
+        pinned: intent.map(|intent| {
+            timing_safe_equal(intent.expected_cohort_digest.as_slice(), &cohort_digest)
+                && intent.profile == profile
+        }),
+    })
+}
+
 fn context(verified: &VerifiedQvicResult<'_>) -> M2Result<RecoveryContext> {
     let cohort_ref = root(verified, "cohort")?.clone();
     let cohort = verified_record(verified, &cohort_ref)?;

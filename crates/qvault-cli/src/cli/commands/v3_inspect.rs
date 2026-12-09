@@ -18,7 +18,7 @@ pub(super) fn run_v3_inspect(args: V3InspectArgs, ctx: CliContext) -> Result<()>
 }
 
 #[cfg(unix)]
-mod unix {
+pub(super) mod unix {
     use std::io::Read;
     use std::path::Path;
 
@@ -37,7 +37,7 @@ mod unix {
 
     /// Whole bytes of a regular file: no symbolic-link component and no more
     /// than the local carrier bound. `None` is reported as `unreadable`.
-    fn read_artifact(path: &Path) -> Option<Vec<u8>> {
+    pub(in super::super) fn read_artifact(path: &Path) -> Option<Vec<u8>> {
         let file = qvault_directory::regular_path(path).ok()?;
         let opened = file.metadata().ok()?;
         if opened.len() > MAXIMUM_ARTIFACT_BYTES {

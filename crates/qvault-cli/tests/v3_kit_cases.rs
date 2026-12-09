@@ -709,6 +709,70 @@ fn personal_inventory_recovers_every_triple_and_refuses_corrupted_lists_and_pair
 }
 
 #[test]
+fn keyless_audit_groups_authentic_capsules_by_cohort_ordinal_without_naming_them() {
+    use serde_json::json;
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../qvault-core/tests/data/corpus/v3/m2")
+        .canonicalize()
+        .unwrap();
+    let files = [
+        "inventory/positive-0.qvct",
+        "inventory/positive-2.qvct",
+        "inventory/positive-2.qvct",
+        "inventory/altered-1.qvct",
+        "structural-readers/qvcs-positive.qvcs",
+        "inventory/absent.qvct",
+        "personal-threshold/positive-0.qvct",
+        "inventory/unlisted-0.qvct",
+    ]
+    .map(|name| corpus.join(name));
+    let audit = |pin: Option<&Path>| {
+        let mut command = Command::new(cli());
+        command
+            .args(["--json", "v3", "audit", "--capsule"])
+            .args(&files);
+        if let Some(pin) = pin {
+            command.arg("--intent").arg(pin);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        report(&output)
+    };
+    let pinned = audit(Some(&corpus.join("inventory/positive-pin.json")));
+    assert_eq!(
+        pinned["inputs"],
+        json!([
+            { "status": "authentic", "cohort": 0, "capsuleIndex": 0 },
+            { "status": "authentic", "cohort": 0, "capsuleIndex": 2 },
+            { "status": "authentic", "cohort": 0, "capsuleIndex": 2 },
+            { "status": "invalid" }, { "status": "sealed" }, { "status": "unreadable" },
+            { "status": "authentic", "cohort": 1, "capsuleIndex": 0 }, { "status": "invalid" }
+        ])
+    );
+    assert_eq!(
+        pinned["cohorts"],
+        json!([
+            { "cohort": 0, "pinned": true, "capsules": 4, "threshold": 3, "inventory": "listed",
+              "present": [0, 2], "missing": [1, 3], "repeated": [2], "thresholdMet": false },
+            { "cohort": 1, "pinned": false, "capsules": 4, "threshold": 3, "inventory": "absent",
+              "present": [0], "missing": [1, 2, 3], "repeated": [], "thresholdMet": false }
+        ])
+    );
+    assert_eq!(pinned["pinMatched"], true);
+    let unpinned = audit(None);
+    assert_eq!(unpinned["pinMatched"], Value::Null);
+    assert_eq!(unpinned["cohorts"][0]["pinned"], Value::Null);
+    let text = serde_json::to_string(&pinned).unwrap();
+    assert!(!text.contains('/') && !text.contains("qvct"));
+    let too_many = Command::new(cli())
+        .args(["--json", "v3", "audit", "--capsule"])
+        .args(std::iter::repeat_n(&files[0], 17))
+        .output()
+        .unwrap();
+    assert!(!too_many.status.success());
+}
+
+#[test]
 fn multi_entry_directory_recovers_all_quorums_and_refuses_untrusted_inputs_or_destinations() {
     use std::os::unix::fs::{symlink, MetadataExt};
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))

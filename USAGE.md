@@ -20,6 +20,7 @@ For a real drill, supply your own independently retained canonical `RecoveryInte
 | Command | Inputs and result |
 | --- | --- |
 | `v3 inspect --artifact FILE…` | Accepts 1–16 paths. Classifies the clear outer framing and reports sealed, transparent, invalid, unsupported or unreadable. Inspect can succeed with an unsupported input. |
+| `v3 audit --capsule FILE… [--intent PIN]` | Accepts 1–16 paths and needs no key. Authenticates each transparent capsule (and an inventory capsule's list) without recovering anything, and reports each input by position as authentic with a cohort ordinal and capsule index, invalid, sealed or unreadable. Each cohort reports its size, threshold, present, missing and repeated indices, whether the present ones meet the threshold, whether it carries an inventory and, with a pin, whether the pin names it. The report names no archive, cohort or path; meeting the threshold does not show the payload is recoverable. |
 | `v3 verify --capsule FILE… --intent PIN` | Accepts 1–16 capsules of one kind. Runs recovery with a discard sink. Read the exit status, `recoverable` and the per-input `inputs` array. A custodian can check whether their single capsule opened even when the threshold requires more. |
 | `v3 restore --capsule FILE… --intent PIN --output NEW_FILE` | Accepts 2–16 capsules of one kind. After authentication, it publishes one file at a previously unused path in an existing directory owned by the caller with mode 0700. Check the exit status and the cleanup result. |
 

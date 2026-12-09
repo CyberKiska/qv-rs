@@ -43,6 +43,8 @@ struct V3Args {
 #[derive(Subcommand)]
 enum V3Command {
     Inspect(V3InspectArgs),
+    /// Authenticate transparent capsules without a key and account for their cohorts.
+    Audit(V3AuditArgs),
     /// Audit detached signatures on a separately pinned governed state.
     AuditApproval(V3ApprovalArgs),
     /// Remove one abandoned Rust restore stage after its writer exits.
@@ -85,6 +87,24 @@ struct V3InspectArgs {
                 /tmp)"
     )]
     artifacts: Vec<PathBuf>,
+}
+
+#[derive(Parser)]
+struct V3AuditArgs {
+    #[arg(
+        long = "capsule",
+        num_args = 1..,
+        required = true,
+        help = "Explicit files to audit, one to sixteen; transparent capsules are authenticated, \
+                never opened; no directory discovery or symbolic-link component (on macOS use \
+                /private/tmp, not /tmp)"
+    )]
+    capsules: Vec<PathBuf>,
+    #[arg(
+        long,
+        help = "Optional independently retained canonical RecoveryIntent to compare cohorts with"
+    )]
+    intent: Option<PathBuf>,
 }
 
 #[derive(Parser)]
