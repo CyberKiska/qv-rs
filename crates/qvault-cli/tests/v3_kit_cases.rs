@@ -47,7 +47,7 @@ impl Drop for Scratch {
 
 /// One kit of the shared cases.
 struct Kit {
-    capsules: [PathBuf; 3],
+    capsules: Vec<PathBuf>,
     keys: Vec<(PathBuf, PathBuf)>,
     pin: PathBuf,
 }
@@ -55,7 +55,9 @@ struct Kit {
 fn owner() -> Kit {
     let root = cases().join("owner");
     Kit {
-        capsules: [1, 2, 3].map(|i| root.join(format!("capsule-{i}.qvcs"))),
+        capsules: [1, 2, 3]
+            .map(|i| root.join(format!("capsule-{i}.qvcs")))
+            .to_vec(),
         keys: vec![(root.join("key.p8"), root.join("key.p8.public-ref.json"))],
         pin: root.join("pin.json"),
     }
@@ -64,7 +66,9 @@ fn owner() -> Kit {
 fn custodian() -> Kit {
     let root = cases().join("custodian");
     Kit {
-        capsules: [1, 2, 3].map(|i| root.join(format!("capsule-{i}.qvcs"))),
+        capsules: [1, 2, 3]
+            .map(|i| root.join(format!("capsule-{i}.qvcs")))
+            .to_vec(),
         keys: [1, 2, 3]
             .map(|i| {
                 (
@@ -80,10 +84,46 @@ fn custodian() -> Kit {
 fn transparent() -> Kit {
     let root = cases().join("transparent");
     Kit {
-        capsules: [1, 2, 3].map(|i| root.join(format!("capsule-{i}.qvct"))),
+        capsules: [1, 2, 3]
+            .map(|i| root.join(format!("capsule-{i}.qvct")))
+            .to_vec(),
         keys: Vec::new(),
         pin: root.join("pin.json"),
     }
+}
+
+/// A wider kit: `count` capsules, and one owner key (`keys == 1`), one key per custodian, or none.
+fn wider(name: &str, count: usize, extension: &str, keys: usize) -> Kit {
+    let root = cases().join(name);
+    let key = |i: usize| {
+        if keys == 1 {
+            "key.p8".to_owned()
+        } else {
+            format!("key-{i}.p8")
+        }
+    };
+    Kit {
+        capsules: (1..=count)
+            .map(|i| root.join(format!("capsule-{i}.{extension}")))
+            .collect(),
+        keys: (1..=keys)
+            .map(|i| {
+                (
+                    root.join(key(i)),
+                    root.join(format!("{}.public-ref.json", key(i))),
+                )
+            })
+            .collect(),
+        pin: root.join("pin.json"),
+    }
+}
+
+/// Every `size`-subset of the positions `0..count`, each in increasing order.
+fn subsets(count: usize, size: usize) -> Vec<Vec<usize>> {
+    (0u32..1 << count)
+        .filter(|mask| mask.count_ones() as usize == size)
+        .map(|mask| (0..count).filter(|i| mask & (1 << i) != 0).collect())
+        .collect()
 }
 
 fn entry() -> Vec<u8> {
@@ -258,6 +298,76 @@ fn custodian_capsules_recover_with_their_own_keys_and_one_alone_does_not() {
         None,
     );
     assert_eq!(statuses(&drill), ["locked-or-corrupt"]);
+}
+
+#[test]
+fn wider_kits_recover_from_every_threshold_set_and_never_from_one_fewer() {
+    let scratch = Scratch::new("wider");
+    // The owner key opens every capsule; a custodian set takes each picked capsule's own key.
+    for (name, count, extension, keys, threshold) in [
+        ("owner-2-of-4", 4, "qvcs", 1, 2),
+        ("custodian-3-of-5", 5, "qvcs", 5, 3),
+        ("threshold-4-of-7", 7, "qvct", 0, 4),
+    ] {
+        let kit = wider(name, count, extension, keys);
+        let keys_for = |picks: &[usize]| -> Vec<&(PathBuf, PathBuf)> {
+            match keys {
+                0 => Vec::new(),
+                1 => vec![&kit.keys[0]],
+                _ => picks.iter().map(|i| &kit.keys[*i]).collect(),
+            }
+        };
+        for picks in subsets(count, threshold) {
+            let label = format!("{name}-{picks:?}").replace([' ', '[', ']', ','], "");
+            let result = restored(
+                &scratch,
+                &label,
+                &paths(&kit, &picks),
+                &keys_for(&picks),
+                &kit.pin,
+            );
+            assert_eq!(statuses(&result), vec!["opened"; threshold], "{label}");
+        }
+        for picks in subsets(count, threshold - 1) {
+            let drill = run(
+                "verify",
+                &paths(&kit, &picks),
+                &keys_for(&picks),
+                &kit.pin,
+                None,
+            );
+            assert!(!drill.status.success(), "{name} {picks:?}");
+            assert_eq!(report(&drill)["recoverable"], false);
+            assert_eq!(statuses(&drill), vec!["opened"; threshold - 1]);
+        }
+    }
+    // 8-of-16 has 12,870 quorums: the 16 cyclic windows the creator checks, all 16 together, and one window of 7.
+    let kit = wider("threshold-8-of-16", 16, "qvct", 0);
+    let window =
+        |start: usize, size: usize| -> Vec<usize> { (0..size).map(|i| (start + i) % 16).collect() };
+    for start in 0..16 {
+        let label = format!("threshold-8-of-16-{start}");
+        let result = restored(
+            &scratch,
+            &label,
+            &paths(&kit, &window(start, 8)),
+            &[],
+            &kit.pin,
+        );
+        assert_eq!(statuses(&result), vec!["opened"; 8], "{label}");
+    }
+    let all: Vec<usize> = (0..16).collect();
+    let result = restored(
+        &scratch,
+        "threshold-8-of-16-all",
+        &paths(&kit, &all),
+        &[],
+        &kit.pin,
+    );
+    assert_eq!(statuses(&result), vec!["opened"; 16]);
+    let drill = run("verify", &paths(&kit, &window(1, 7)), &[], &kit.pin, None);
+    assert!(!drill.status.success());
+    assert_eq!(report(&drill)["recoverable"], false);
 }
 
 #[test]

@@ -1,1 +1,1 @@
-{"expectedCohortRef":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"5cad147a57cf052a384d947652a62544803ad839f2051ca3945c3f77919e9859ff520554b4441da7f040bc409385ef12674b600f8815d76787c0e81b08472053","objectType":"custody-cohort"}}
+{"expectedCohortRef":{"digestAlgorithm":"QV-DIGEST-SHA3-512-v1","digestValue":"505a2a91d7a327efcb8abe4301119c487a3ccb09f1f1518bc38fe8b618dde0b74ecc237d247f1d78d0104fb4320114f96efc101d45b726677668263fbfcc9243","objectType":"custody-cohort"}}
