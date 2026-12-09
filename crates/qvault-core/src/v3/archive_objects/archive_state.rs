@@ -14,6 +14,8 @@ pub const PROFILE_ID: &str = "QV-ARCHIVE-STATE-v1";
 pub const DEEP_ARCHIVE_PROFILE_ID: &str = "QV-DEEP-ARCHIVE-THRESHOLD-QVCT-v1";
 pub const PERSONAL_THRESHOLD_PROFILE_ID: &str = "QV-PERSONAL-TRANSPARENT-THRESHOLD-v1";
 pub const MULTI_ENTRY_PROFILE_ID: &str = "QV-PERSONAL-MULTI-ENTRY-v1";
+/// Personal creation and resharing admit t of n capsules with 2 <= t < n <= 16; the wire admits wider cohorts.
+pub const PERSONAL_MAXIMUM_CAPSULES: u64 = 16;
 pub const TRANSPARENT_DISCLOSURE_PROFILE_ID: &str = "QV-DISCLOSURE-TRANSPARENT-AUDIT-v1";
 pub const CANONICALIZATION_PROFILE_ID: &str = "QV-JSON-RFC8785-v1";
 pub const CRYPTO_SUITE_ID: &str = "QV-ARCHIVE-CRYPTO-SUITE-v3-candidate-1";

@@ -3,8 +3,8 @@ use zeroize::Zeroizing;
 
 use crate::bytes::timing_safe_equal;
 use crate::v3::archive_objects::archive_state::{
-    pinned_profile, MULTI_ENTRY_PROFILE_ID, PERSONAL_THRESHOLD_PROFILE_ID,
-    TRANSPARENT_DISCLOSURE_PROFILE_ID,
+    pinned_profile, MULTI_ENTRY_PROFILE_ID, PERSONAL_MAXIMUM_CAPSULES,
+    PERSONAL_THRESHOLD_PROFILE_ID, TRANSPARENT_DISCLOSURE_PROFILE_ID,
 };
 use crate::v3::format::{decode_canonical_json, JsonDecoderLimits};
 use crate::v3::merkle::{verify_proof, MerkleErrorCode, MerkleRootDescriptor};
@@ -661,7 +661,7 @@ fn verify_parsed_qvic<'a>(
                     || (profile == Some(PERSONAL_THRESHOLD_PROFILE_ID)
                         && cohort["participantSetRef"].is_null()
                         && cohort["ceremonyResultRef"].is_null()
-                        && (3..=4).contains(&n)
+                        && n <= PERSONAL_MAXIMUM_CAPSULES
                         && (2..n).contains(&t))),
             M2ErrorCode::PolicyIneligible
         );

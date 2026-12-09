@@ -673,10 +673,13 @@ fn personal_reshare_epoch_one_preserves_old_state_and_separates_the_quorums() {
         .unwrap();
     let scratch = Scratch::new("personal-reshare");
     let output = scratch.0.join("restore");
-    for (prefix, threshold) in [("old", 2usize), ("new", 3)] {
+    // The 2-of-5 successor lies outside the first 2-of-3, 2-of-4 and 3-of-4 reshare geometries.
+    for (prefix, threshold, count) in [("old", 2usize, 4usize), ("new", 3, 4), ("wide", 2, 5)] {
         let pin = root.join(format!("{prefix}.json"));
-        let files = [0, 1, 2, 3].map(|i| root.join(format!("{prefix}{i}.qvct")));
-        for mask in 1u8..16 {
+        let files: Vec<_> = (0..count)
+            .map(|i| root.join(format!("{prefix}{i}.qvct")))
+            .collect();
+        for mask in 1u8..(1 << count) {
             if mask.count_ones() as usize != threshold {
                 continue;
             }
