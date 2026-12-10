@@ -51,7 +51,7 @@ Commands that may hold a secret disable core files first. A termination signal s
 | Status | Meaning (`qvCode` in a JSON refusal) |
 | --- | --- |
 | 0 | The command succeeded. For `verify`, the set is recoverable. |
-| 1 | The set is not recoverable or recovery was refused (`POLICY_NOT_SATISFIED`), or an unexpected failure occurred (`UNEXPECTED`). |
+| 1 | The set is not recoverable or recovery was refused: the pin does not anchor the capsules (`POLICY_NOT_SATISFIED`), or the set is locked or incomplete or the run was cancelled (`RECOVERY_REFUSED`). An unexpected failure also exits 1 (`UNEXPECTED`). |
 | 2 | Usage error (`USAGE`). |
 | 3 | The operating system's random source is unavailable (`ENTROPY_FAILED`). |
 | 5 | A supplied ML-KEM key was refused (`KEY_REJECTED`). |

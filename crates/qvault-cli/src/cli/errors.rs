@@ -135,7 +135,7 @@ mod tests {
         let bytes = serde_json::to_string(&entries).expect("golden JSON");
         assert_eq!(
             bytes,
-            r#"[{"exitCode":2,"qvCode":"USAGE"},{"exitCode":1,"qvCode":"UNEXPECTED"},{"exitCode":3,"qvCode":"ENTROPY_FAILED"},{"exitCode":5,"qvCode":"KEY_REJECTED"},{"exitCode":9,"qvCode":"AMBIGUOUS_INPUTS"},{"exitCode":1,"qvCode":"POLICY_NOT_SATISFIED"}]"#
+            r#"[{"exitCode":2,"qvCode":"USAGE"},{"exitCode":1,"qvCode":"RECOVERY_REFUSED"},{"exitCode":3,"qvCode":"ENTROPY_FAILED"},{"exitCode":5,"qvCode":"KEY_REJECTED"},{"exitCode":9,"qvCode":"AMBIGUOUS_INPUTS"},{"exitCode":1,"qvCode":"POLICY_NOT_SATISFIED"}]"#
         );
     }
 

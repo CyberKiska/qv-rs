@@ -7,6 +7,7 @@ pub enum QvCode {
     InvalidSelection,
     /// The selected pin does not anchor the supplied capsules.
     PolicyNotSatisfied,
+    /// Recovery was refused: the set is locked or incomplete, or the run was cancelled.
     RestoreFailed,
 }
 
@@ -18,7 +19,7 @@ impl QvCode {
             Self::KeyRejected => "KEY_REJECTED",
             Self::InvalidSelection => "AMBIGUOUS_INPUTS",
             Self::PolicyNotSatisfied => "POLICY_NOT_SATISFIED",
-            Self::RestoreFailed => "UNEXPECTED",
+            Self::RestoreFailed => "RECOVERY_REFUSED",
         }
     }
 }
