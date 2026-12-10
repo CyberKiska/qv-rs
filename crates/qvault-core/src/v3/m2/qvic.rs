@@ -488,6 +488,40 @@ fn record<'a>(closure: &'a VerifiedQvclResult<'_>, reference: &Value) -> Option<
         .map(|record| &record.value)
 }
 
+/// Write one in-memory QVIC from its descriptor, share, closure carrier and fragment, verified
+/// for `carrier` through every stage-9 join before it is returned. It holds a share and is
+/// zeroized on drop.
+pub fn write_qvic(
+    descriptor: &[u8],
+    share: &[u8; super::qvsh::BYTES],
+    closure: &[u8],
+    fragment: &[u8],
+    carrier: QvicCarrier,
+) -> M2Result<Zeroizing<Vec<u8>>> {
+    let total = HEADER_BYTES + descriptor.len() + share.len() + closure.len() + fragment.len();
+    if descriptor.is_empty() || total > LOCAL_MAXIMUM_BYTES {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let mut output = Zeroizing::new(Vec::with_capacity(total));
+    output.extend_from_slice(b"QVIC");
+    output.extend_from_slice(&3_u16.to_be_bytes());
+    output.extend_from_slice(&0_u16.to_be_bytes());
+    output.extend_from_slice(
+        &u32::try_from(descriptor.len())
+            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?
+            .to_be_bytes(),
+    );
+    output.extend_from_slice(&(share.len() as u16).to_be_bytes());
+    output.extend_from_slice(&0_u16.to_be_bytes());
+    output.extend_from_slice(&(closure.len() as u64).to_be_bytes());
+    output.extend_from_slice(&(fragment.len() as u64).to_be_bytes());
+    for part in [descriptor, share.as_slice(), closure, fragment] {
+        output.extend_from_slice(part);
+    }
+    verify_qvic_for_carrier(&output, carrier, || false)?;
+    Ok(output)
+}
+
 pub fn verify_qvic(
     bytes: &[u8],
     cancelled: impl FnMut() -> bool,

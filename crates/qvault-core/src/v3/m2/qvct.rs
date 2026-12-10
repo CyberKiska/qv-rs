@@ -233,6 +233,24 @@ pub fn read_qvct_source<S: ExploratoryImmutableByteSource + ?Sized>(
 }
 
 /// Outer QVCT framing only, as the JavaScript `readExploratoryV3QvctStructure`: no inner parsing.
+/// Wrap one QVIC in the transparent carrier after verifying it for that carrier. The capsule
+/// carries its share in clear, so the output is zeroized on drop.
+pub fn write_qvct(inner: &[u8]) -> M2Result<Zeroizing<Vec<u8>>> {
+    let total = HEADER_BYTES + inner.len();
+    if inner.is_empty() || total > LOCAL_MAXIMUM_BYTES {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    super::verify_qvic(inner, || false)?;
+    let mut output = Zeroizing::new(Vec::with_capacity(total));
+    output.extend_from_slice(b"QVCT");
+    output.extend_from_slice(&3_u16.to_be_bytes());
+    output.extend_from_slice(&0_u16.to_be_bytes());
+    output.extend_from_slice(&(inner.len() as u64).to_be_bytes());
+    output.extend_from_slice(inner);
+    read_qvct_structure(&output)?;
+    Ok(output)
+}
+
 pub fn read_qvct_structure(bytes: &[u8]) -> M2Result<u64> {
     let header: &[u8; HEADER_BYTES] = bytes
         .get(..HEADER_BYTES)

@@ -90,6 +90,41 @@ fn map_archive(error: ArchiveObjectError) -> M2Error {
     })
 }
 
+/// Write one in-memory QVCL: the canonical closure and snapshot, then each record after its
+/// length. The carrier is verified, every record parsed and every root and dependency joined,
+/// before it is returned.
+pub fn write_qvcl(closure: &[u8], snapshot: &[u8], records: &[&[u8]]) -> M2Result<Vec<u8>> {
+    if closure.is_empty() || snapshot.is_empty() || records.iter().any(|record| record.is_empty()) {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let area = records
+        .iter()
+        .try_fold(0_usize, |sum, record| sum.checked_add(8 + record.len()))
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    let total = HEADER_BYTES + closure.len() + snapshot.len() + area;
+    if total > LOCAL_MAXIMUM_BYTES {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let narrow =
+        |value: usize| u32::try_from(value).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit));
+    let mut output = Vec::with_capacity(total);
+    output.extend_from_slice(b"QVCL");
+    output.extend_from_slice(&3_u16.to_be_bytes());
+    output.extend_from_slice(&0_u16.to_be_bytes());
+    output.extend_from_slice(&narrow(closure.len())?.to_be_bytes());
+    output.extend_from_slice(&narrow(snapshot.len())?.to_be_bytes());
+    output.extend_from_slice(&narrow(records.len())?.to_be_bytes());
+    output.extend_from_slice(&(area as u64).to_be_bytes());
+    output.extend_from_slice(closure);
+    output.extend_from_slice(snapshot);
+    for record in records {
+        output.extend_from_slice(&(record.len() as u64).to_be_bytes());
+        output.extend_from_slice(record);
+    }
+    verify_qvcl(&output, || false)?;
+    Ok(output)
+}
+
 pub fn read_qvcl(bytes: &[u8]) -> M2Result<QvclResult<'_>> {
     let mut reader = Cursor::new(bytes, LOCAL_MAXIMUM_BYTES)?;
     let magic = reader.bytes(4)?;

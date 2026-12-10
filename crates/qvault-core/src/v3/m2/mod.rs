@@ -12,7 +12,8 @@ mod recovery_preflight;
 mod spool;
 
 pub use qvcl::{
-    read_qvcl, verify_qvcl, QvclEdgeTrace, QvclResult, VerifiedQvclRecord, VerifiedQvclResult,
+    read_qvcl, verify_qvcl, write_qvcl, QvclEdgeTrace, QvclResult, VerifiedQvclRecord,
+    VerifiedQvclResult,
 };
 pub use qvcs::{
     open_qvcs_source, read_qvcs_structure, read_qvcs_structure_source, QvcsCandidate,
@@ -20,12 +21,12 @@ pub use qvcs::{
     SourceBackedQvcsCapsuleInfo,
 };
 pub use qvct::{
-    read_qvct, read_qvct_source, read_qvct_structure, verify_qvct_source, QvctResult,
+    read_qvct, read_qvct_source, read_qvct_structure, verify_qvct_source, write_qvct, QvctResult,
     QvctSourceResult, VerifiedQvctSource, VerifiedQvctSourceInfo,
 };
 pub use qvfr::{read_qvfr, write_qvfr_set, QvfrResult};
 pub use qvic::{
-    read_qvic, verify_qvic, verify_qvic_for_carrier, QvicCarrier, QvicResult,
+    read_qvic, verify_qvic, verify_qvic_for_carrier, write_qvic, QvicCarrier, QvicResult,
     QvspParticipantBinding, VerifiedQvicResult,
 };
 pub use qvrp::{

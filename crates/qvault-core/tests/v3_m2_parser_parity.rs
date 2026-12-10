@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use qvault_core::hash::sha3_512;
 use qvault_core::v3::m2::{
     read_qvcl, read_qvcs_structure, read_qvct, read_qvfr, read_qvic, read_qvrp, read_qvsh,
-    representation_entry_digest, verify_qvcl, verify_qvic, write_qvfr_set, write_qvrp,
-    write_qvsh_set, M2Error, M2ErrorCode,
+    representation_entry_digest, verify_qvcl, verify_qvic, write_qvcl, write_qvct, write_qvfr_set,
+    write_qvic, write_qvrp, write_qvsh_set, M2Error, M2ErrorCode, QvicCarrier,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -238,6 +238,73 @@ fn rust_rewrites_the_shared_qvrp_frames_from_their_manifest_and_entries() {
             .code(),
         M2ErrorCode::ResourceLimit
     );
+}
+
+fn be(bytes: &[u8], at: usize, width: usize) -> usize {
+    bytes[at..at + width]
+        .iter()
+        .fold(0, |value, byte| (value << 8) | usize::from(*byte))
+}
+
+/// Every transparent kit capsule of the shared corpora is rewritten byte for byte from its
+/// parts: the closure carrier from its closure, snapshot and records, the inner capsule from
+/// its descriptor, share, closure carrier and fragment, and the carrier around it.
+#[test]
+fn rust_rewrites_every_shared_transparent_capsule_from_its_parts() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/corpus/v3/m2");
+    let mut rewritten = 0;
+    for directory in fs::read_dir(&root).unwrap() {
+        let directory = directory.unwrap().path();
+        if !directory.is_dir() {
+            continue;
+        }
+        for file in fs::read_dir(&directory).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_none_or(|extension| extension != "qvct") {
+                continue;
+            }
+            let bytes = fs::read(&path).unwrap();
+            let Ok(_) = read_qvct(&bytes) else { continue };
+            let inner = &bytes[16..];
+            if verify_qvic(inner, || false).is_err() {
+                continue;
+            }
+            let descriptor_end = 32 + be(inner, 8, 4);
+            let share_end = descriptor_end + be(inner, 12, 2);
+            let closure_end = share_end + be(inner, 16, 8);
+            let closure = &inner[share_end..closure_end];
+            let (closure_length, snapshot_length) = (be(closure, 8, 4), be(closure, 12, 4));
+            let mut records = Vec::new();
+            let mut offset = 28 + closure_length + snapshot_length;
+            while offset < closure.len() {
+                let length = be(closure, offset, 8);
+                records.push(&closure[offset + 8..offset + 8 + length]);
+                offset += 8 + length;
+            }
+            assert_eq!(
+                write_qvcl(
+                    &closure[28..28 + closure_length],
+                    &closure[28 + closure_length..28 + closure_length + snapshot_length],
+                    &records,
+                )
+                .unwrap(),
+                closure,
+                "{path:?} closure"
+            );
+            let written = write_qvic(
+                &inner[32..descriptor_end],
+                inner[descriptor_end..share_end].try_into().unwrap(),
+                closure,
+                &inner[closure_end..],
+                QvicCarrier::Transparent,
+            )
+            .unwrap();
+            assert_eq!(written.as_slice(), inner, "{path:?} inner");
+            assert_eq!(write_qvct(&written).unwrap().as_slice(), bytes.as_slice());
+            rewritten += 1;
+        }
+    }
+    assert!(rewritten >= 28, "{rewritten}");
 }
 
 #[test]
