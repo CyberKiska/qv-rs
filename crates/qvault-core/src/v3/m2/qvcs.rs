@@ -496,6 +496,15 @@ impl QvcsSourceStructure {
     }
 }
 
+/// Select the public sealed carrier generation and suite before any recipient work.
+pub fn admit_qvcs_open_selector(generation: u16, suite: u16) -> M2Result<()> {
+    if generation != 3 {
+        return fail(M2ErrorCode::UnsupportedGeneration);
+    }
+    admit("sealed", Selector::Code(suite), "open", None).map_err(M2Error::unsupported_suite)?;
+    Ok(())
+}
+
 pub(crate) fn read_qvcs_source_structure_internal<S: ExploratoryImmutableByteSource + ?Sized>(
     source: &mut S,
     cancel: &mut impl FnMut() -> bool,
@@ -534,10 +543,7 @@ pub(crate) fn read_qvcs_source_structure_internal<S: ExploratoryImmutableByteSou
     if &header[..4] != b"QVCS" || flags != 0 {
         return fail(M2ErrorCode::FormatInvalid);
     }
-    if generation != 3 {
-        return fail(M2ErrorCode::UnsupportedGeneration);
-    }
-    admit("sealed", Selector::Code(suite), "open", None).map_err(M2Error::unsupported_suite)?;
+    admit_qvcs_open_selector(generation, suite)?;
     let capacity = padded_size_class_id
         .checked_sub(1)
         .and_then(|index| PADDING_CAPACITIES.get(index as usize))
@@ -2192,10 +2198,7 @@ pub fn read_qvcs_structure(bytes: &[u8]) -> M2Result<QvcsResult<'_>> {
     if magic != b"QVCS" || flags != 0 {
         return fail(M2ErrorCode::FormatInvalid);
     }
-    if generation != 3 {
-        return fail(M2ErrorCode::UnsupportedGeneration);
-    }
-    admit("sealed", Selector::Code(suite), "open", None).map_err(M2Error::unsupported_suite)?;
+    admit_qvcs_open_selector(generation, suite)?;
     let capacity = padded_size_class_id
         .checked_sub(1)
         .and_then(|index| PADDING_CAPACITIES.get(index as usize))

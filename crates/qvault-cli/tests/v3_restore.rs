@@ -1473,3 +1473,60 @@ fn orphan_cleanup_checks_layout_and_excludes_live_restores() {
     assert!(!stage.exists());
     assert_eq!(fs::read(&committed).unwrap(), b"fixture");
 }
+
+#[test]
+fn public_sealed_selector_refuses_the_entire_batch_before_key_input_in_both_profiles() {
+    let scratch = Scratch::new("sealed-public-selector");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/v3-custodian");
+    let output = scratch.path("entry");
+    let third = scratch.path("selected.qvcs");
+    let original = fs::read(root.join("capsule-2.qvcs")).unwrap();
+    for (generation, suite, diagnostic) in [
+        (3u16, 2u16, "unsupported-suite: provider-unavailable"),
+        (3, 0x8000, "unsupported-suite: disabled-by-policy"),
+        (3, 49, "unsupported-suite: unknown"),
+        (4, 1, "unsupported-generation"),
+    ] {
+        let mut bytes = original.clone();
+        bytes[4..6].copy_from_slice(&generation.to_be_bytes());
+        bytes[8..10].copy_from_slice(&suite.to_be_bytes());
+        fs::write(&third, bytes).unwrap();
+        for op in ["verify", "restore"] {
+            for large in [false, true] {
+                let mut command = Command::new("/bin/sh");
+                command.args([
+                    "-c",
+                    r#"exec "$@" 3</dev/null"#,
+                    "sh",
+                    cli(),
+                    "--json",
+                    "v3",
+                    op,
+                ]);
+                if large {
+                    command.args(["--resource-profile", "large"]);
+                }
+                command
+                    .arg("--capsule")
+                    .arg(root.join("capsule-0.qvcs"))
+                    .arg(root.join("capsule-1.qvcs"))
+                    .arg(&third)
+                    .arg("--intent")
+                    .arg(root.join("pin.json"))
+                    .arg("--key-backup")
+                    .arg(root.join("key-0.p8"))
+                    .arg("--key-ref")
+                    .arg(root.join("key-0.public-ref.json"));
+                if op == "restore" {
+                    command.arg("--output").arg(&output);
+                }
+                let result = command.output().unwrap();
+                assert!(!result.status.success());
+                let found = report(&result);
+                assert_eq!(found["error"], diagnostic, "{found}");
+                assert_eq!(found["inputs"][2], diagnostic.split(':').next().unwrap());
+                assert!(!output.exists());
+            }
+        }
+    }
+}

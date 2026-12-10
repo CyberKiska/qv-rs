@@ -74,7 +74,7 @@ pub(crate) mod unix {
     use qvault_core::error::{coded, QvCode};
     use qvault_core::v3::archive_objects::TypedReference;
     use qvault_core::v3::m2::{
-        open_qvcs_source, read_qvcs_structure_source, read_qvct_source,
+        admit_qvcs_open_selector, open_qvcs_source, read_qvcs_structure_source, read_qvct_source,
         recover_qvcs_sources_to_transactional_publication,
         recover_qvct_sources_to_transactional_publication, sha3_512_source, verify_qvct_source,
         ByteSourceError, ExploratoryImmutableByteSource, ExploratoryQvrpStagedPublication,
@@ -1439,6 +1439,30 @@ pub(crate) mod unix {
                 Err(_) => statuses[position] = InputStatus::Unreadable,
                 Ok(None) => statuses[position] = InputStatus::Unsupported,
                 Ok(Some(kind)) => {
+                    if kind == CapsuleKind::Sealed && identity.length >= 10 {
+                        let mut header = [0u8; 6];
+                        if source.read_at(4, &mut header).ok() != Some(header.len()) {
+                            statuses[position] = InputStatus::Unreadable;
+                            continue;
+                        }
+                        if let Err(error) = admit_qvcs_open_selector(
+                            u16::from_be_bytes([header[0], header[1]]),
+                            u16::from_be_bytes([header[4], header[5]]),
+                        ) {
+                            statuses[position] = InputStatus::of_failure(error, &[])
+                                .ok_or_else(|| recovery_failure(error))?;
+                            let category = error.code().as_str();
+                            let diagnostic = error.detail().map_or_else(
+                                || category.to_owned(),
+                                |detail| format!("{category}: {detail}"),
+                            );
+                            return Err(refusal(
+                                coded(QvCode::RestoreFailed, diagnostic).into(),
+                                &statuses,
+                                ctx,
+                            ));
+                        }
+                    }
                     if large {
                         let preflight = match kind {
                             CapsuleKind::Sealed => read_qvcs_structure_source(
