@@ -274,7 +274,23 @@ fn exact_string(value: &Value, field: &str, expected: &str) -> QencResult<()> {
 }
 
 fn exact_suite(value: &Value, field: &str, expected: &str) -> QencResult<()> {
-    if string(value, field)? != expected {
+    let actual = string(value, field)?;
+    let family = match field {
+        "cryptoSuiteId" => "archive",
+        "payloadSuiteId" => "payload",
+        "slotSuiteId" => "slot",
+        "slotSetProfileId" => "slot-set",
+        _ => return fail(QencErrorCode::UnsupportedSuite),
+    };
+    if actual != expected
+        || crate::v3::suite_registry::admit(
+            family,
+            crate::v3::suite_registry::Selector::Id(actual),
+            "open",
+            None,
+        )
+        .is_err()
+    {
         return fail(QencErrorCode::UnsupportedSuite);
     }
     Ok(())

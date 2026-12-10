@@ -854,3 +854,30 @@ fn sealing_refuses_bad_inputs_before_drawing_a_salt() {
         M2ErrorCode::ProviderFailure
     );
 }
+
+#[test]
+fn reserved_sealed_suite_precedes_authorization_and_candidate_work() {
+    use qvault_core::v3::suite_registry::{SEALED_1, SEALED_2};
+    for row in [SEALED_1, SEALED_2] {
+        let mut bytes = vec![0; row.header_bytes.unwrap()];
+        bytes[..4].copy_from_slice(b"QVCS");
+        bytes[4..6].copy_from_slice(&3_u16.to_be_bytes());
+        bytes[8..10].copy_from_slice(&2_u16.to_be_bytes());
+        let mut counts = QvcsOpenCounters::default();
+        let err = open_qvcs_source(
+            &mut MemorySource::new(bytes),
+            &[],
+            0,
+            |_| panic!("authorization called"),
+            || -> Result<MemoryStore, _> { panic!("store created") },
+            |_| panic!("randomness used"),
+            &mut counts,
+            || false,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err.code(), M2ErrorCode::UnsupportedSuite);
+        assert_eq!(err.detail(), Some("provider-unavailable"));
+        assert_eq!(counts, QvcsOpenCounters::default());
+    }
+}

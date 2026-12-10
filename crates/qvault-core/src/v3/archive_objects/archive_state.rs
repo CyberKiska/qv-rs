@@ -22,7 +22,7 @@ pub const PERSONAL_MAXIMUM_CAPSULES: u64 = 16;
 pub const TRANSPARENT_DISCLOSURE_PROFILE_ID: &str = "QV-DISCLOSURE-TRANSPARENT-AUDIT-v1";
 pub const SEALED_DISCLOSURE_PROFILE_ID: &str = "QV-DISCLOSURE-SEALED-METADATA-MINIMIZED-v1";
 pub const CANONICALIZATION_PROFILE_ID: &str = "QV-JSON-RFC8785-v1";
-pub const CRYPTO_SUITE_ID: &str = "QV-ARCHIVE-CRYPTO-SUITE-v3-candidate-1";
+pub const CRYPTO_SUITE_ID: &str = crate::v3::suite_registry::ARCHIVE.id;
 pub const DISCLOSURE_POLICY_ID: &str = "QV-DISCLOSURE-FLOOR-SUCCESSOR-ONLY-EXPLICIT-EXPORT-v1";
 pub const REPRESENTATION_PROFILE_ID: &str = "QV-PRIVATE-REPRESENTATION-v1";
 pub const MAXIMUM_BYTES: usize = 16_384;
@@ -83,12 +83,13 @@ fn validate_profiles(state: &serde_json::Value) -> ArchiveObjectResult<()> {
         CANONICALIZATION_PROFILE_ID,
         ArchiveObjectErrorCode::UnsupportedProfile,
     )?;
-    require_exact_string(
-        state,
-        "cryptoSuiteId",
-        CRYPTO_SUITE_ID,
-        ArchiveObjectErrorCode::UnsupportedSuite,
-    )?;
+    crate::v3::suite_registry::admit(
+        "archive",
+        crate::v3::suite_registry::Selector::Id(string_member(state, "cryptoSuiteId")?),
+        "open",
+        None,
+    )
+    .map_err(|_| ArchiveObjectError::new(ArchiveObjectErrorCode::UnsupportedSuite))?;
     require_exact_string(
         state,
         "disclosurePolicyId",

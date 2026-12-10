@@ -177,6 +177,13 @@ pub fn create_personal_kit(
     mut random_bytes: impl FnMut(&mut [u8]) -> M2Result<()>,
     mut cancel: impl FnMut() -> bool,
 ) -> M2Result<PersonalKit> {
+    crate::v3::suite_registry::admit(
+        "archive",
+        crate::v3::suite_registry::Selector::Id(CRYPTO_SUITE_ID),
+        "create",
+        None,
+    )
+    .map_err(M2Error::unsupported_suite)?;
     let sealed = matches!(disclosure, Disclosure::Sealed { .. });
     let admitted: &[&str] = if sealed {
         &[DEFAULT_PROFILE_ID, MULTI_ENTRY_PROFILE_ID]

@@ -1,0 +1,312 @@
+{
+  "format": "qv-candidate-suite-registry/v2",
+  "authorization": "exploratory-disabled",
+  "rows": [
+    {
+      "family": "archive",
+      "id": "QV-ARCHIVE-CRYPTO-SUITE-v3-candidate-1",
+      "code": null,
+      "lifecycle": "enabled",
+      "operations": [
+        "create",
+        "open"
+      ],
+      "rank": 1,
+      "components": [
+        "QV-PAYLOAD-AES-256-GCM-CHUNKED-v1",
+        "QV-SLOT-SET-KMAC256-v1"
+      ],
+      "geometry": {},
+      "providers": {},
+      "symbol": "archive"
+    },
+    {
+      "family": "envelope",
+      "id": "QV-CRYPTO-AGILE-ENVELOPE-v1",
+      "code": null,
+      "lifecycle": "enabled",
+      "operations": [
+        "create",
+        "open"
+      ],
+      "rank": 1,
+      "components": [
+        "QV-SLOT-SET-KMAC256-v1"
+      ],
+      "geometry": {},
+      "providers": {},
+      "symbol": "envelope"
+    },
+    {
+      "family": "payload",
+      "id": "QV-PAYLOAD-AES-256-GCM-CHUNKED-v1",
+      "code": null,
+      "lifecycle": "enabled",
+      "operations": [
+        "create",
+        "open"
+      ],
+      "rank": 1,
+      "components": [
+        "KMAC256",
+        "AES-256-GCM"
+      ],
+      "geometry": {
+        "recordPlaintextMaximumBytes": 1048576,
+        "recordMaximumCount": 16384
+      },
+      "providers": {},
+      "symbol": "payload"
+    },
+    {
+      "family": "slot-set",
+      "id": "QV-SLOT-SET-KMAC256-v1",
+      "code": null,
+      "lifecycle": "enabled",
+      "operations": [
+        "create",
+        "open"
+      ],
+      "rank": 1,
+      "components": [
+        "KMAC256"
+      ],
+      "geometry": {},
+      "providers": {},
+      "symbol": "slotSet"
+    },
+    {
+      "family": "slot",
+      "id": "QV-SLOT-ML-KEM-1024-KMAC256-AES-256-KW-v1",
+      "code": null,
+      "lifecycle": "enabled",
+      "operations": [
+        "create",
+        "open"
+      ],
+      "rank": 1,
+      "components": [
+        "ML-KEM-1024",
+        "KMAC256",
+        "AES-256-KW"
+      ],
+      "geometry": {},
+      "providers": {},
+      "symbol": "mlKemSlot"
+    },
+    {
+      "family": "slot",
+      "id": "QV-SLOT-THRESHOLD-32-KMAC256-AES-256-KW-v1",
+      "code": null,
+      "lifecycle": "enabled",
+      "operations": [
+        "create",
+        "open"
+      ],
+      "rank": 1,
+      "components": [
+        "threshold-32",
+        "KMAC256",
+        "AES-256-KW"
+      ],
+      "geometry": {},
+      "providers": {},
+      "symbol": "thresholdSlot"
+    },
+    {
+      "family": "sealed",
+      "id": "QV-CAPSULE-ML-KEM-1024-KMAC256-AES-256-GCM-RECORDS-v1",
+      "code": 1,
+      "lifecycle": "enabled",
+      "operations": [
+        "create",
+        "open"
+      ],
+      "rank": 1,
+      "components": [
+        "ML-KEM-1024",
+        "KMAC256",
+        "AES-256-GCM"
+      ],
+      "geometry": {
+        "outerCoreBytes": 1636,
+        "headerBytes": 1668,
+        "kemCiphertextBytes": [
+          1568
+        ],
+        "recordPlaintextMaximumBytes": 1048576,
+        "recordMaximumCount": 12288,
+        "noncePrefixBytes": 8,
+        "nonceIndexBytes": 4
+      },
+      "providers": {
+        "js": "reviewed-node-suite-1",
+        "rust": "reviewed-rust-suite-1"
+      },
+      "symbol": "sealed1"
+    },
+    {
+      "family": "sealed",
+      "id": "QV-CAPSULE-ML-KEM-1024-HQC-5-KMAC256-AES-256-GCM-RECORDS-v1",
+      "code": 2,
+      "lifecycle": "reserved",
+      "operations": [],
+      "rank": 3,
+      "components": [
+        "ML-KEM-1024",
+        "HQC-5-SPEC-5.1",
+        "KMAC256",
+        "AES-256-GCM"
+      ],
+      "geometry": {
+        "outerCoreBytes": 16057,
+        "headerBytes": 16089,
+        "kemCiphertextBytes": [
+          1568,
+          14421
+        ],
+        "recordPlaintextMaximumBytes": 1048576,
+        "recordMaximumCount": 12288,
+        "noncePrefixBytes": 8,
+        "nonceIndexBytes": 4
+      },
+      "providers": {
+        "js": "unavailable",
+        "rust": "unavailable"
+      },
+      "symbol": "sealed2"
+    },
+    {
+      "family": "signature",
+      "id": "ML-DSA-87-FIPS204-PURE-v1",
+      "code": 1,
+      "lifecycle": "enabled",
+      "operations": [
+        "create",
+        "verify"
+      ],
+      "rank": 1,
+      "components": [
+        "ML-DSA-87"
+      ],
+      "geometry": {
+        "signatureBytes": 4627,
+        "keyBytes": 2592
+      },
+      "providers": {
+        "js": "node-openssl",
+        "rust": "fips204"
+      },
+      "symbol": "mlDsa"
+    },
+    {
+      "family": "signature",
+      "id": "SLH-DSA-SHA2-256s-FIPS205-PURE-v1",
+      "code": 2,
+      "lifecycle": "enabled",
+      "operations": [
+        "verify"
+      ],
+      "rank": 1,
+      "components": [
+        "SLH-DSA-SHA2-256s"
+      ],
+      "geometry": {
+        "signatureBytes": 29792,
+        "keyBytes": 64
+      },
+      "providers": {
+        "js": "node-openssl",
+        "rust": "openssl"
+      },
+      "symbol": "slhDsa"
+    },
+    {
+      "family": "signature",
+      "id": "QV-QSIG-ML-DSA-87-SLH-DSA-SHA2-256s-PURE-v1",
+      "code": 3,
+      "lifecycle": "experimental",
+      "operations": [
+        "create",
+        "verify"
+      ],
+      "rank": 2,
+      "components": [
+        "ML-DSA-87-FIPS204-PURE-v1",
+        "SLH-DSA-SHA2-256s-FIPS205-PURE-v1"
+      ],
+      "geometry": {
+        "signatureBytes": 34419,
+        "keyBytes": 2656
+      },
+      "providers": {
+        "js": "node-openssl",
+        "rust": "fips204-openssl"
+      },
+      "symbol": "compositeQsig"
+    }
+  ],
+  "statusDetail": {
+    "reserved": "provider-unavailable",
+    "experimental": "disabled-by-policy",
+    "retired": "retired-for-operation"
+  },
+  "excludedCodeRanges": [
+    [
+      0,
+      0
+    ],
+    [
+      32768,
+      65535
+    ]
+  ],
+  "allowedSignatureSuiteIds": {
+    "archive-state-approval": [
+      "ML-DSA-87-FIPS204-PURE-v1"
+    ],
+    "continuity-result-ratification": [
+      "ML-DSA-87-FIPS204-PURE-v1"
+    ],
+    "crypto-policy-issuance": [
+      "ML-DSA-87-FIPS204-PURE-v1"
+    ],
+    "custody-capsule-acceptance": [
+      "ML-DSA-87-FIPS204-PURE-v1"
+    ],
+    "custody-ceremony-result-attestation": [
+      "ML-DSA-87-FIPS204-PURE-v1"
+    ],
+    "evidence-renewal-plan-authorization": [
+      "ML-DSA-87-FIPS204-PURE-v1"
+    ],
+    "evidence-renewal-result-ratification": [
+      "ML-DSA-87-FIPS204-PURE-v1"
+    ],
+    "governance-root-issuance": [
+      "ML-DSA-87-FIPS204-PURE-v1"
+    ],
+    "governance-root-rotation": [
+      "ML-DSA-87-FIPS204-PURE-v1"
+    ],
+    "governance-statement-issuance": [
+      "ML-DSA-87-FIPS204-PURE-v1"
+    ],
+    "recipient-route-acceptance": [
+      "ML-DSA-87-FIPS204-PURE-v1"
+    ],
+    "stewardship-decision-authorization": [
+      "ML-DSA-87-FIPS204-PURE-v1"
+    ],
+    "transformation-claim-attestation": [
+      "ML-DSA-87-FIPS204-PURE-v1"
+    ],
+    "transformation-plan-authorization": [
+      "ML-DSA-87-FIPS204-PURE-v1"
+    ],
+    "personal-reshare-continuity": [
+      "ML-DSA-87-FIPS204-PURE-v1",
+      "QV-QSIG-ML-DSA-87-SLH-DSA-SHA2-256s-PURE-v1"
+    ]
+  }
+}

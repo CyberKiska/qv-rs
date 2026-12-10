@@ -305,6 +305,13 @@ fn inspect_selected(bytes: &[u8], selector: Option<&str>) -> QsigResult<Inspecte
         return fail(QsigErrorCode::FormatInvalid);
     }
     let suite_code = u16be(bytes, 10)?;
+    crate::v3::suite_registry::admit(
+        "signature",
+        crate::v3::suite_registry::Selector::Code(suite_code),
+        "verify",
+        selector,
+    )
+    .map_err(|_| QsigError::new(QsigErrorCode::UnsupportedSuite))?;
     if (suite_code == SUITE_CODE_COMPOSITE) != composite {
         return fail(QsigErrorCode::UnsupportedSuite);
     }

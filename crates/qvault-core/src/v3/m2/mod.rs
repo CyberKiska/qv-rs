@@ -18,7 +18,8 @@ pub use qvcl::{
 };
 pub use qvcs::{
     large_qvsp_class, open_qvcs_source, qvsp_padded_size_class_for, read_qvcs_structure,
-    read_qvcs_structure_source, recipient_public_key_digest, reseal_qvcs, seal_qvcs, write_qvsp,
+    read_qvcs_structure_source, recipient_public_key_digest, reseal_qvcs, seal_qvcs,
+    seal_qvcs_for_suite, write_qvsp,
     QvcsCandidate, QvcsOpenCounters, QvcsResult, QvcsSourceResult, SourceBackedQvcsCapsule,
     SourceBackedQvcsCapsuleInfo, QVSP_LOCAL_MAXIMUM_BYTES,
 };
@@ -110,11 +111,19 @@ impl M2ErrorCode {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct M2Error(M2ErrorCode);
+pub struct M2Error(M2ErrorCode, Option<&'static str>);
 
 impl M2Error {
     pub const fn new(code: M2ErrorCode) -> Self {
-        Self(code)
+        Self(code, None)
+    }
+
+    pub const fn unsupported_suite(detail: &'static str) -> Self {
+        Self(M2ErrorCode::UnsupportedSuite, Some(detail))
+    }
+
+    pub const fn detail(self) -> Option<&'static str> {
+        self.1
     }
 
     pub const fn code(self) -> M2ErrorCode {

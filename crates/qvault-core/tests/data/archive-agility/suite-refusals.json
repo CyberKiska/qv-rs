@@ -1,0 +1,165 @@
+[
+  {
+    "family": "archive",
+    "selector": "UNKNOWN-SUITE",
+    "operation": "create",
+    "detail": "unknown"
+  },
+  {
+    "family": "archive",
+    "selector": 32768,
+    "operation": "create",
+    "detail": "disabled-by-policy"
+  },
+  {
+    "family": "archive",
+    "selector": "TEST-RETIRED",
+    "operation": "create",
+    "detail": "retired-for-operation",
+    "syntheticRetired": true
+  },
+  {
+    "family": "envelope",
+    "selector": "UNKNOWN-SUITE",
+    "operation": "create",
+    "detail": "unknown"
+  },
+  {
+    "family": "envelope",
+    "selector": 32768,
+    "operation": "create",
+    "detail": "disabled-by-policy"
+  },
+  {
+    "family": "envelope",
+    "selector": "TEST-RETIRED",
+    "operation": "create",
+    "detail": "retired-for-operation",
+    "syntheticRetired": true
+  },
+  {
+    "family": "payload",
+    "selector": "UNKNOWN-SUITE",
+    "operation": "create",
+    "detail": "unknown"
+  },
+  {
+    "family": "payload",
+    "selector": 32768,
+    "operation": "create",
+    "detail": "disabled-by-policy"
+  },
+  {
+    "family": "payload",
+    "selector": "TEST-RETIRED",
+    "operation": "create",
+    "detail": "retired-for-operation",
+    "syntheticRetired": true
+  },
+  {
+    "family": "sealed",
+    "selector": "UNKNOWN-SUITE",
+    "operation": "create",
+    "detail": "unknown"
+  },
+  {
+    "family": "sealed",
+    "selector": 32768,
+    "operation": "create",
+    "detail": "disabled-by-policy"
+  },
+  {
+    "family": "sealed",
+    "selector": "TEST-RETIRED",
+    "operation": "create",
+    "detail": "retired-for-operation",
+    "syntheticRetired": true
+  },
+  {
+    "family": "signature",
+    "selector": "UNKNOWN-SUITE",
+    "operation": "create",
+    "detail": "unknown"
+  },
+  {
+    "family": "signature",
+    "selector": 32768,
+    "operation": "create",
+    "detail": "disabled-by-policy"
+  },
+  {
+    "family": "signature",
+    "selector": "TEST-RETIRED",
+    "operation": "create",
+    "detail": "retired-for-operation",
+    "syntheticRetired": true
+  },
+  {
+    "family": "slot",
+    "selector": "UNKNOWN-SUITE",
+    "operation": "create",
+    "detail": "unknown"
+  },
+  {
+    "family": "slot",
+    "selector": 32768,
+    "operation": "create",
+    "detail": "disabled-by-policy"
+  },
+  {
+    "family": "slot",
+    "selector": "TEST-RETIRED",
+    "operation": "create",
+    "detail": "retired-for-operation",
+    "syntheticRetired": true
+  },
+  {
+    "family": "slot-set",
+    "selector": "UNKNOWN-SUITE",
+    "operation": "create",
+    "detail": "unknown"
+  },
+  {
+    "family": "slot-set",
+    "selector": 32768,
+    "operation": "create",
+    "detail": "disabled-by-policy"
+  },
+  {
+    "family": "slot-set",
+    "selector": "TEST-RETIRED",
+    "operation": "create",
+    "detail": "retired-for-operation",
+    "syntheticRetired": true
+  },
+  {
+    "family": "sealed",
+    "selector": 2,
+    "operation": "open",
+    "detail": "provider-unavailable"
+  },
+  {
+    "family": "sealed",
+    "selector": 2,
+    "operation": "create",
+    "detail": "provider-unavailable"
+  },
+  {
+    "family": "signature",
+    "selector": 3,
+    "operation": "verify",
+    "detail": "disabled-by-policy"
+  },
+  {
+    "family": "payload",
+    "selector": "QV-PAYLOAD-KMAC256-AES-256-GCM-v1",
+    "operation": "open",
+    "detail": "unknown"
+  },
+  {
+    "family": "slot-set",
+    "selector": "QV-SLOTSET-KMAC256-TAG-256-v1",
+    "operation": "open",
+    "detail": "unknown"
+  }
+]

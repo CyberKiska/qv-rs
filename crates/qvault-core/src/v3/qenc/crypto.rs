@@ -16,8 +16,8 @@ use super::framing::{
     PayloadHeader, QencError, QencErrorCode, PAYLOAD_IN_MEMORY_DEVELOPMENT_MAXIMUM_BYTES,
 };
 
-const CRYPTO_SUITE_ID: &str = "QV-ARCHIVE-CRYPTO-SUITE-v3-candidate-1";
-const PAYLOAD_SUITE_ID: &str = "QV-PAYLOAD-AES-256-GCM-CHUNKED-v1";
+const CRYPTO_SUITE_ID: &str = crate::v3::suite_registry::ARCHIVE.id;
+const PAYLOAD_SUITE_ID: &str = crate::v3::suite_registry::PAYLOAD.id;
 const SLOT_SET_PROFILE_ID: &str = "QV-SLOT-SET-KMAC256-v1";
 const MAXIMUM_CANDIDATES: usize = 64;
 type Aes256GcmNonce = Nonce<<Aes256Gcm as AeadCore>::NonceSize>;

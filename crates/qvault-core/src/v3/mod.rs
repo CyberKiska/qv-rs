@@ -11,3 +11,4 @@ pub mod merkle;
 pub mod qenc;
 pub mod release_evidence;
 pub mod reshare;
+pub mod suite_registry;

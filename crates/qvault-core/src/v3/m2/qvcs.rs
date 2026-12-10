@@ -1,3 +1,4 @@
+use crate::v3::suite_registry::{admit, Selector, SEALED_1};
 use aes_gcm::aead::{Aead, AeadCore, AeadInOut, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use fips203::ml_kem_1024;
@@ -28,7 +29,7 @@ use super::{
     STATUS,
 };
 
-pub const HEADER_BYTES: usize = 1_668;
+pub const HEADER_BYTES: usize = SEALED_1.header_bytes.unwrap();
 pub const OUTER_CORE_BYTES: usize = 1_636;
 pub const RECORD_MAXIMUM_BYTES: usize = 1_048_576;
 pub const RECORD_MAXIMUM_COUNT: usize = 12_288;
@@ -536,9 +537,7 @@ pub(crate) fn read_qvcs_source_structure_internal<S: ExploratoryImmutableByteSou
     if generation != 3 {
         return fail(M2ErrorCode::UnsupportedGeneration);
     }
-    if suite != 1 {
-        return fail(M2ErrorCode::UnsupportedSuite);
-    }
+    admit("sealed", Selector::Code(suite), "open", None).map_err(M2Error::unsupported_suite)?;
     let capacity = padded_size_class_id
         .checked_sub(1)
         .and_then(|index| PADDING_CAPACITIES.get(index as usize))
@@ -1817,9 +1816,28 @@ pub fn seal_qvcs(
     recipient_public_key: &[u8],
     padded_size_class_id: Option<u16>,
     random_bytes: impl FnOnce(&mut [u8]) -> M2Result<()>,
+    cancel: impl FnMut() -> bool,
+) -> M2Result<Zeroizing<Vec<u8>>> {
+    seal_qvcs_for_suite(
+        SEALED_1.id,
+        inner,
+        recipient_public_key,
+        padded_size_class_id,
+        random_bytes,
+        cancel,
+    )
+}
+
+pub fn seal_qvcs_for_suite(
+    suite_id: &str,
+    inner: &[u8],
+    recipient_public_key: &[u8],
+    padded_size_class_id: Option<u16>,
+    random_bytes: impl FnOnce(&mut [u8]) -> M2Result<()>,
     mut cancel: impl FnMut() -> bool,
 ) -> M2Result<Zeroizing<Vec<u8>>> {
     check_cancelled(&mut cancel)?;
+    admit("sealed", Selector::Id(suite_id), "create", None).map_err(M2Error::unsupported_suite)?;
     let public_key: [u8; 1_568] = recipient_public_key
         .try_into()
         .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
@@ -2168,9 +2186,7 @@ pub fn read_qvcs_structure(bytes: &[u8]) -> M2Result<QvcsResult<'_>> {
     if generation != 3 {
         return fail(M2ErrorCode::UnsupportedGeneration);
     }
-    if suite != 1 {
-        return fail(M2ErrorCode::UnsupportedSuite);
-    }
+    admit("sealed", Selector::Code(suite), "open", None).map_err(M2Error::unsupported_suite)?;
     let capacity = padded_size_class_id
         .checked_sub(1)
         .and_then(|index| PADDING_CAPACITIES.get(index as usize))
