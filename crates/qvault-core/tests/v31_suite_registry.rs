@@ -74,3 +74,55 @@ fn suite_two_is_refused_before_geometry_and_creator_rng() {
     .unwrap_err();
     assert_eq!(err.detail(), Some("provider-unavailable"));
 }
+
+#[test]
+fn candidate_floor_selects_an_exact_cohort_and_changes_the_pinned_identity() {
+    use qvault_core::manifest::jcs::canonicalize_json_to_bytes;
+    use qvault_core::v3::archive_objects::archive_state::{
+        check_candidate_floor_reseal, create_candidate_floor_archive_state, read_archive_state,
+        read_candidate_floor_archive_state,
+    };
+    let v: Value = serde_json::from_str(include_str!(
+        "data/archive-agility/archive-state-floor.kat.json"
+    ))
+    .unwrap();
+    let old_bytes = canonicalize_json_to_bytes(&v["source"]).unwrap();
+    let old = read_archive_state(&old_bytes).unwrap();
+    assert_eq!(old.reference.digest_value, v["historicalStateDigest"]);
+    assert!(read_candidate_floor_archive_state(&old_bytes).is_err());
+    let suites = [SEALED_1.id, SEALED_1.id];
+    let state = create_candidate_floor_archive_state(&old_bytes, &suites).unwrap();
+    assert_eq!(state.reference.digest_value, v["successorStateDigest"]);
+    assert!(read_archive_state(&state.canonical_bytes).is_err());
+    assert_eq!(
+        read_candidate_floor_archive_state(&state.canonical_bytes)
+            .unwrap()
+            .reference,
+        state.reference
+    );
+    assert_eq!(
+        check_candidate_floor_reseal(&state.canonical_bytes, &state.reference, &suites)
+            .unwrap()
+            .canonical_bytes,
+        state.canonical_bytes
+    );
+    for ids in [
+        &[][..],
+        &[SEALED_2.id][..],
+        &[SEALED_1.id, SEALED_2.id][..],
+        &["UNKNOWN"][..],
+    ] {
+        assert!(
+            check_candidate_floor_reseal(&state.canonical_bytes, &state.reference, ids).is_err()
+        );
+    }
+    assert!(check_candidate_floor_reseal(&state.canonical_bytes, &old.reference, &suites).is_err());
+    for field in ["sealedCarrierSuiteFloorId", "cryptoSuiteId"] {
+        let mut invalid = state.value.clone();
+        invalid[field] = "UNKNOWN".into();
+        assert!(
+            read_candidate_floor_archive_state(&canonicalize_json_to_bytes(&invalid).unwrap())
+                .is_err()
+        );
+    }
+}

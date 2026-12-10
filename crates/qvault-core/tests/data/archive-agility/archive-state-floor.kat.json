@@ -1,0 +1,47 @@
+{
+  "source": {
+    "archiveApprovalPolicyRef": null,
+    "archiveId": "1111111111111111111111111111111111111111111111111111111111111111",
+    "archiveStateProfileId": "QV-ARCHIVE-STATE-v1",
+    "canonicalizationProfileId": "QV-JSON-RFC8785-v1",
+    "cryptoSuiteId": "QV-ARCHIVE-CRYPTO-SUITE-v3-candidate-1",
+    "disclosurePolicyId": "QV-DISCLOSURE-FLOOR-SUCCESSOR-ONLY-EXPLICIT-EXPORT-v1",
+    "envelopeRef": {
+      "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
+      "digestValue": "22222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222",
+      "objectType": "envelope"
+    },
+    "formatGeneration": 3,
+    "governanceRootRef": null,
+    "minimumDisclosureProfileId": "QV-DISCLOSURE-SEALED-METADATA-MINIMIZED-v1",
+    "operatingProfileId": "QV-OPERATING-PERSONAL-BACKUP-v1",
+    "payloadRef": {
+      "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
+      "digestValue": "33333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333",
+      "objectType": "immutable-payload"
+    },
+    "publicDescriptionRef": null,
+    "representationManifestRef": {
+      "digestAlgorithm": "QV-DIGEST-SHA3-512-v1",
+      "digestValue": "44444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444",
+      "objectType": "representation-manifest"
+    },
+    "representationProfileId": "QV-PRIVATE-REPRESENTATION-v1",
+    "schema": "quantum-vault-archive-state/v3",
+    "version": 3
+  },
+  "floorId": "QV-CAPSULE-ML-KEM-1024-KMAC256-AES-256-GCM-RECORDS-v1",
+  "historicalStateDigest": "80bf66a6f961b53d97dfb93ec7804996aa03b565fb72c14f9666a70111ce77f9b89ab2eef4dfcd318bbae09679fcba8ff68de17da8d34561bbdc21e695221112",
+  "successorStateDigest": "abab5d900b11f716b65f06a2028c46e3f181ed3709a0ecd599e6a14f3814c523c5f38d5255e73dd3d37595462585c3af776baeec08da1d18b379a6b985080f77",
+  "oldSchemaSha256": "96abc942fef16c8846ce89e0a95a5c4b7ffa5c81ab5e6b0c66c00c3979a69193",
+  "candidateSchemaSha256": "528bbf3c148fd7d8a41cbf51ea43d869cdc22d07bdf78e4734c910876c3040b7",
+  "refusals": [
+    "missing-floor",
+    "other-floor",
+    "unknown-archive-suite",
+    "wrong-independent-pin",
+    "mixed-cohort",
+    "empty-cohort",
+    "retired-or-unavailable"
+  ]
+}
