@@ -402,6 +402,8 @@ pub(super) fn publish_stream(
         return outcome;
     }
     let Ok(file) = super::v3_restore::unix::large::anonymous_file(&parent.directory) else {
+        // Setup may have created its empty directory before failing to remove it.
+        outcome.cleanup = "incomplete";
         return outcome;
     };
     // Setup unlinks the empty file and removes its working directory before returning.
@@ -532,6 +534,30 @@ fn publish_file(
 mod publication_tests {
     use super::*;
     use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn failed_anonymous_setup_does_not_claim_cleanup_was_unnecessary() {
+        use std::os::unix::fs::PermissionsExt;
+        if qvault_directory::effective_user_id() == 0 {
+            return; // Root bypasses the directory's write permission.
+        }
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).unwrap();
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("qv-readonly-{}", to_hex(&nonce)));
+        fs::DirBuilder::new().mode(0o500).create(&root).unwrap();
+        let parent = OutputParent::open(&root).unwrap();
+        let outcome = publish_stream(&parent, "capsule.qvct".as_ref(), |_| {
+            panic!("setup returned an fd")
+        });
+        assert_eq!(outcome.cleanup, "incomplete");
+        assert_eq!(outcome.visibility, "not-committed");
+        assert!(!outcome.output_path.exists());
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
