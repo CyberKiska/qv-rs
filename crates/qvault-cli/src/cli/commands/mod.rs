@@ -21,8 +21,18 @@ pub(super) fn run(command: Command, ctx: CliContext) -> Result<()> {
             V3Command::Create(args) => v3_create::run_create(args, ctx),
             #[cfg(unix)]
             V3Command::ProvisionKey { config } => v3_create::run_provision_key(&config, ctx),
+            #[cfg(unix)]
+            V3Command::Rotate { config } => v3_create::run_rotate(&config, ctx),
+            #[cfg(unix)]
+            V3Command::Reshare { config } => v3_create::run_reshare(&config, ctx),
+            #[cfg(unix)]
+            V3Command::CheckReshare { config } => v3_create::run_check_reshare(&config, ctx),
             #[cfg(not(unix))]
-            V3Command::Create(_) | V3Command::ProvisionKey { .. } => Err(anyhow::anyhow!(
+            V3Command::Create(_)
+            | V3Command::ProvisionKey { .. }
+            | V3Command::Rotate { .. }
+            | V3Command::Reshare { .. }
+            | V3Command::CheckReshare { .. } => Err(anyhow::anyhow!(
                 "creation is not supported on this platform"
             )),
             V3Command::CleanOrphan { stage } => v3_restore::run_clean_orphan(&stage, ctx),

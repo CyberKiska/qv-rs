@@ -215,21 +215,10 @@ pub(super) fn is_anonymous_secret_pipe(_file: &File) -> std::io::Result<bool> {
     Ok(false)
 }
 
-/// One line per key, in the order of the keys, on fd 3, the anonymous descriptor
-/// a calling supervisor or password manager opens: exactly 64 lowercase
-/// hexadecimal characters and one line feed each, so `65 x count` bytes and
-/// nothing else. Never an argument, an environment variable or a file path. The
-/// read is bounded in size and time, and nothing is decrypted before it is valid.
-pub(super) fn read_backup_secrets(
-    count: usize,
-) -> Result<Vec<Zeroizing<[u8; PKCS8_BACKUP_SECRET_BYTES]>>> {
-    let unusable = || {
-        refuse(format!(
-            "secret: secret-input-invalid; {count} line(s), one per key in order, of 64 \
-             lowercase hexadecimal characters and a newline are required on fd 3"
-        ))
-    };
-    let expected = SECRET_LINE_BYTES * count;
+/// At most `maximum` bytes from fd 3, read to its end. fd 3 must be the anonymous pipe or
+/// socket pair a calling supervisor or password manager opens, and the read is bounded in time.
+/// `None` when it is not, when it times out, or when more than `maximum` bytes arrive.
+pub(super) fn read_secret_pipe(maximum: usize) -> Option<Zeroizing<Vec<u8>>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let read = (|| -> std::io::Result<Zeroizing<Vec<u8>>> {
@@ -237,7 +226,7 @@ pub(super) fn read_backup_secrets(
             if !is_anonymous_secret_pipe(&file)? {
                 return Err(std::io::ErrorKind::InvalidInput.into());
             }
-            let mut bytes = Zeroizing::new(vec![0_u8; expected + 1]);
+            let mut bytes = Zeroizing::new(vec![0_u8; maximum + 1]);
             let mut total = 0;
             while total < bytes.len() {
                 let count = file.read(&mut bytes[total..])?;
@@ -253,11 +242,29 @@ pub(super) fn read_backup_secrets(
     });
     let bytes = receiver
         .recv_timeout(std::time::Duration::from_secs(SECRET_TIMEOUT_SECONDS))
-        .map_err(|_| unusable())?
-        .map_err(|_| unusable())?;
-    if bytes.len() != expected {
-        return Err(unusable());
-    }
+        .ok()?
+        .ok()?;
+    (bytes.len() <= maximum).then_some(bytes)
+}
+
+/// One line per key, in the order of the keys, on fd 3, the anonymous descriptor
+/// a calling supervisor or password manager opens: exactly 64 lowercase
+/// hexadecimal characters and one line feed each, so `65 x count` bytes and
+/// nothing else. Never an argument, an environment variable or a file path. The
+/// read is bounded in size and time, and nothing is decrypted before it is valid.
+pub(super) fn read_backup_secrets(
+    count: usize,
+) -> Result<Vec<Zeroizing<[u8; PKCS8_BACKUP_SECRET_BYTES]>>> {
+    let unusable = || {
+        refuse(format!(
+            "secret: secret-input-invalid; {count} line(s), one per key in order, of 64 \
+             lowercase hexadecimal characters and a newline are required on fd 3"
+        ))
+    };
+    let expected = SECRET_LINE_BYTES * count;
+    let bytes = read_secret_pipe(expected)
+        .filter(|bytes| bytes.len() == expected)
+        .ok_or_else(unusable)?;
     let mut secrets = Vec::with_capacity(count);
     let (lines, _) = bytes.as_chunks::<SECRET_LINE_BYTES>();
     for line in lines {

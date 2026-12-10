@@ -44,6 +44,9 @@ use qvault_openssl_provider::{
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
+mod maintain;
+pub(super) use maintain::{run_check_reshare, run_reshare, run_rotate};
+
 use super::super::errors::reported_exit;
 use super::super::{CliContext, Custody, V3CreateArgs};
 use super::v3_fs::{

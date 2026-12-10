@@ -57,6 +57,26 @@ enum V3Command {
         #[arg(long)]
         config: PathBuf,
     },
+    /// Reseal one owner-key capsule to another key: {"capsule", "intent", "keyBackup", "keyRef",
+    /// "newPublicKey", "output"}. The capsule key's secret is read from fd 3.
+    Rotate {
+        /// Absolute canonical JSON configuration.
+        #[arg(long)]
+        config: PathBuf,
+    },
+    /// Reshare a personal transparent threshold archive into another geometry. The owner's
+    /// ML-DSA-87 PKCS#8 DER key, read from fd 3, signs the continuity receipt.
+    Reshare {
+        /// Absolute canonical JSON configuration.
+        #[arg(long)]
+        config: PathBuf,
+    },
+    /// Verify a reshare continuity receipt against both pins and the owner's public key.
+    CheckReshare {
+        /// Absolute canonical JSON configuration.
+        #[arg(long)]
+        config: PathBuf,
+    },
     /// Remove one abandoned Rust restore or creation stage after its writer exits.
     CleanOrphan {
         /// Exact versioned stage path inside its private output directory.

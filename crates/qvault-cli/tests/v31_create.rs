@@ -313,7 +313,6 @@ fn provisioned_keys_create_owner_and_custodian_kits() {
         assert_committed(&report, 3);
         assert_eq!(fs::metadata(key).unwrap().len(), 198);
     }
-    let with = |key: &Path, suffix: &str| PathBuf::from(format!("{}{suffix}", key.display()));
 
     // Owner key, 2-of-4, every carrier raised to class 2.
     let owner_output = scratch.dir("owner-key").join("owner.p8");
@@ -482,4 +481,250 @@ fn clean_orphan_removes_an_abandoned_creation_stage() {
     let (report, ok) = qv(&["v3", "clean-orphan", "--stage", text(&stage)], None);
     assert!(ok, "{report:#}");
     assert!(!stage.exists());
+}
+
+fn provision(scratch: &Scratch, name: &str) -> PathBuf {
+    let key = scratch.dir(name).join("key.p8");
+    let config = scratch.config(&format!("{name}.json"), &json!({"keyBackupOutput": key}));
+    let (report, ok) = qv(
+        &["v3", "provision-key", "--config", text(&config)],
+        Some(SECRET),
+    );
+    assert!(ok, "{report:#}");
+    key
+}
+
+fn with(key: &Path, suffix: &str) -> PathBuf {
+    PathBuf::from(format!("{}{suffix}", key.display()))
+}
+
+#[test]
+fn rotation_moves_one_owner_key_capsule_to_another_key() {
+    if !qualified() {
+        return;
+    }
+    let scratch = Scratch::new("rotate");
+    let (path, bytes) = source(&scratch, "source.bin", 20_000);
+    let old = provision(&scratch, "old");
+    let new = provision(&scratch, "new");
+    let [pin_a, pin_b] = pins(&scratch, "owner");
+    let config = scratch.config(
+        "owner.json",
+        &json!({"acknowledgeIndependentRetention": true, "capsuleDirectory": scratch.dir("caps"),
+            "keyBackup": old, "keyBackupOutput": scratch.dir("owner").join("owner.p8"),
+            "keyRef": with(&old, ".public-ref.json"), "pinOutputs": [pin_a, pin_b],
+            "source": path}),
+    );
+    let (report, ok) = create(&[], &config, Some(SECRET));
+    assert!(ok, "{report:#}");
+    let found = capsules(&report);
+    let rotated = scratch.dir("rotated").join("capsule.qvcs");
+    let rotation = |capsule: &str, intent: &Path, new_key: &Path, output: &Path| {
+        json!({"capsule": capsule, "intent": intent, "keyBackup": old,
+            "keyRef": with(&old, ".public-ref.json"), "newPublicKey": new_key, "output": output})
+    };
+    let config = scratch.config(
+        "rotate.json",
+        &rotation(&found[0], &pin_a, &with(&new, ".public-key.der"), &rotated),
+    );
+    let (report, ok) = qv(&["v3", "rotate", "--config", text(&config)], Some(SECRET));
+    assert!(ok, "{report:#}");
+    assert_eq!(report["rotated"], true);
+    assert_eq!(
+        report["readback"],
+        json!({"byteIdentical": true, "framing": true, "sourceUnchanged": true})
+    );
+    assert_eq!(report["publication"]["visibility"], "committed");
+    assert_eq!(report["newKeyFingerprint"].as_str().unwrap().len(), 39);
+    let original = fs::read(&found[0]).unwrap();
+    let moved = fs::read(&rotated).unwrap();
+    assert_eq!(original.len(), moved.len());
+    assert_ne!(original, moved);
+    // The moved carrier and an untouched one restore with their two keys.
+    let restored = restore(
+        &scratch,
+        "rotated",
+        &[text(&rotated), &found[2]],
+        &pin_a,
+        &[
+            (&new, &with(&new, ".public-ref.json")),
+            (&old, &with(&old, ".public-ref.json")),
+        ],
+    );
+    assert_eq!(fs::read(restored).unwrap(), bytes);
+
+    // An existing output is a refused publication, reported as an outcome.
+    let (report, ok) = qv(&["v3", "rotate", "--config", text(&config)], Some(SECRET));
+    assert!(!ok);
+    assert_eq!(report["rotated"], false);
+    assert_eq!(report["publication"]["visibility"], "not-committed");
+    assert_eq!(fs::read(&rotated).unwrap(), moved);
+    // The same key, a profile pin and a wrong secret are refused before any output.
+    let refused = |name: &str, value: Value, secret: &[u8], expected: &str| {
+        let config = scratch.config(name, &value);
+        let (report, ok) = qv(&["v3", "rotate", "--config", text(&config)], Some(secret));
+        assert!(!ok);
+        let error = report["error"].as_str().unwrap_or_default();
+        assert!(error.contains(expected), "{report:#}");
+    };
+    let fresh = |name: &str| scratch.dir(name).join("capsule.qvcs");
+    refused(
+        "same.json",
+        rotation(
+            &found[1],
+            &pin_a,
+            &with(&old, ".public-key.der"),
+            &fresh("same"),
+        ),
+        SECRET,
+        "rotation to the same key",
+    );
+    let [threshold_pin, _] = pins(&scratch, "threshold");
+    let directories: Vec<PathBuf> = (0..3).map(|i| scratch.dir(&format!("t{i}"))).collect();
+    let threshold = scratch.config(
+        "threshold.json",
+        &json!({"acknowledgeIndependentRetention": true, "capsuleDirectories": directories,
+            "pinOutputs": [threshold_pin, scratch.dir("pin-t2").join("pin.json")],
+            "source": path, "threshold": 2}),
+    );
+    let (report, ok) = create(
+        &["--profile", "QV-PERSONAL-TRANSPARENT-THRESHOLD-v1"],
+        &threshold,
+        None,
+    );
+    assert!(ok, "{report:#}");
+    refused(
+        "profile.json",
+        rotation(
+            &found[1],
+            &threshold_pin,
+            &with(&new, ".public-key.der"),
+            &fresh("profile"),
+        ),
+        SECRET,
+        "pinned profile",
+    );
+    let wrong = [b"f".repeat(64), b"\n".to_vec()].concat();
+    let output = fresh("wrong");
+    refused(
+        "wrong.json",
+        rotation(&found[1], &pin_a, &with(&new, ".public-key.der"), &output),
+        &wrong,
+        "",
+    );
+    assert!(!output.exists());
+}
+
+/// An ML-DSA-87 PKCS#8 key from its 32-byte seed, and its SubjectPublicKeyInfo.
+fn owner_key(seed: u8) -> (Vec<u8>, Vec<u8>) {
+    let der = [
+        &[
+            0x30, 0x34, 0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65,
+            0x03, 0x04, 0x03, 0x13, 0x04, 0x22, 0x80, 0x20,
+        ][..],
+        &[seed; 32],
+    ]
+    .concat();
+    let spki = qvault_openssl_provider::MlDsa87SigningKey::from_pkcs8_der(&der)
+        .expect("ML-DSA-87 key")
+        .public_key_spki();
+    (der, spki)
+}
+
+#[test]
+fn reshare_changes_the_geometry_under_a_signed_continuity_receipt() {
+    if !qualified() {
+        return;
+    }
+    let scratch = Scratch::new("reshare");
+    let (path, bytes) = source(&scratch, "source.bin", 50_000);
+    let [pin_a, pin_b] = pins(&scratch, "before");
+    let directories: Vec<PathBuf> = (0..3).map(|i| scratch.dir(&format!("old-{i}"))).collect();
+    let config = scratch.config(
+        "threshold.json",
+        &json!({"acknowledgeIndependentRetention": true, "capsuleDirectories": directories,
+            "pinOutputs": [pin_a, pin_b], "source": path, "threshold": 2}),
+    );
+    let (report, ok) = create(
+        &["--profile", "QV-PERSONAL-TRANSPARENT-THRESHOLD-v1"],
+        &config,
+        None,
+    );
+    assert!(ok, "{report:#}");
+    let before = capsules(&report);
+    let (der, spki) = owner_key(7);
+    let owner = scratch.0.join("owner.spki");
+    fs::write(&owner, &spki).unwrap();
+    let (_, other_spki) = owner_key(8);
+    let other = scratch.0.join("other.spki");
+    fs::write(&other, &other_spki).unwrap();
+
+    let new_directories: Vec<PathBuf> = (0..5).map(|i| scratch.dir(&format!("new-{i}"))).collect();
+    let [after_a, after_b] = pins(&scratch, "after");
+    let receipt = scratch.dir("receipt").join("receipt.json");
+    let reshare = json!({"acknowledgeIndependentRetention": true,
+        "capsuleDirectories": new_directories, "capsules": [before[0], before[2]],
+        "intent": pin_a, "ownerPublicKey": owner, "pinOutputs": [after_a, after_b],
+        "receiptOutput": receipt, "threshold": 3});
+    let config = scratch.config("reshare.json", &reshare);
+    let (report, ok) = qv(&["v3", "reshare", "--config", text(&config)], Some(&der));
+    assert!(ok, "{report:#}");
+    assert_eq!(report["reshared"], true);
+    assert_eq!(report["subsetsChecked"], 10);
+    assert_committed(&report, 8);
+    let after = capsules(&report);
+    let restored = restore(
+        &scratch,
+        "after",
+        &[&after[0], &after[2], &after[4]],
+        &after_a,
+        &[],
+    );
+    assert_eq!(fs::read(restored).unwrap(), bytes);
+
+    let check = |name: &str, intent: &Path, successor: &Path, owner: &Path| {
+        let config = scratch.config(
+            name,
+            &json!({"intent": intent, "ownerPublicKey": owner, "receipt": receipt,
+                "successorIntent": successor}),
+        );
+        qv(&["v3", "check-reshare", "--config", text(&config)], None)
+    };
+    let (report, ok) = check("check.json", &pin_a, &after_a, &owner);
+    assert!(ok, "{report:#}");
+    assert_eq!(report["continuityVerified"], true);
+    assert!(!check("swapped.json", &after_a, &pin_a, &owner).1);
+    assert!(!check("foreign.json", &pin_a, &pin_a, &owner).1);
+    assert!(!check("other.json", &pin_a, &after_a, &other).1);
+
+    // A key that is not the owner's is refused before any output; the same geometry writes
+    // nothing and reports the reshare incomplete.
+    let mut refused = reshare.clone();
+    refused["capsuleDirectories"] = json!((0..5)
+        .map(|i| scratch.dir(&format!("x-{i}")))
+        .collect::<Vec<_>>());
+    refused["pinOutputs"] = json!(pins(&scratch, "x"));
+    refused["receiptOutput"] = json!(scratch.dir("receipt-x").join("receipt.json"));
+    let config = scratch.config("not-owner.json", &refused);
+    let (other_der, _) = owner_key(8);
+    let (report, ok) = qv(
+        &["v3", "reshare", "--config", text(&config)],
+        Some(&other_der),
+    );
+    assert!(!ok);
+    assert!(
+        report["error"]
+            .as_str()
+            .unwrap()
+            .contains("secret-input-invalid"),
+        "{report:#}"
+    );
+    refused["capsuleDirectories"] = json!(refused["capsuleDirectories"].as_array().unwrap()[..3]);
+    refused["threshold"] = json!(2);
+    let config = scratch.config("same-geometry.json", &refused);
+    let (report, ok) = qv(&["v3", "reshare", "--config", text(&config)], Some(&der));
+    assert!(!ok);
+    assert_eq!(report["reshared"], false);
+    assert_eq!(report["error"], "reshare-incomplete");
+    assert_eq!(report["outputs"], json!([]));
 }
