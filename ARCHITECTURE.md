@@ -155,3 +155,7 @@ SLH-DSA provider. RFC 3161 TSA tokens require a separately trusted adapter.
 The Shamir byte field uses the polynomial `0x11b`. The erasure field uses `0x11d` with evaluation points `2^j`. Test-only polynomial long division provides an independent multiplication oracle. Interpolating the first k unit vectors at the evaluation points gives an independent construction of the systematic generator. The exhaustive personal-geometry matrix test runs separately in release mode because it inverts every admissible k-column subset.
 
 The public QVSH polynomial-oracle vectors pin the concatenation of all 16 wire frames for each personal threshold. Ordinary tests recover from first and last bases at every allowed share count. Run `cargo test --release -p qvault-core --lib exhaustive_personal_shamir -- --ignored` for all 130,903 bases. The vectors are reproducible from the companion's `tests/fixtures/recovery-math/shamir-oracle.py`.
+
+### Creator publication failures
+
+A write or stage-sync failure before the exclusive link leaves the destination absent. After the link succeeds the result retains committed visibility. Failure to remove the private stage produces incomplete cleanup and identifies the stage for inspection. Failure to sync the parent produces incomplete durability. Every incomplete result stops the creator before its next output. Unit tests inject these errors inside the filesystem transaction. Production callers have no fault controls.

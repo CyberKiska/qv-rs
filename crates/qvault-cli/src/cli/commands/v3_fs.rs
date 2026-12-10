@@ -372,6 +372,38 @@ fn make_stage(parent: &OutputParent) -> io::Result<(String, File)> {
 /// stage is then removed and the directory synced. Each step's outcome is reported, never
 /// rolled back: once linked, the file is committed.
 pub(super) fn publish_new_file(parent: &OutputParent, name: &OsStr, bytes: &[u8]) -> Published {
+    publish_file(
+        parent,
+        name,
+        bytes,
+        #[cfg(test)]
+        None,
+    )
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PublicationFault {
+    Write,
+    StageSync,
+    Cleanup,
+    ParentSync,
+}
+
+fn publish_file(
+    parent: &OutputParent,
+    name: &OsStr,
+    bytes: &[u8],
+    #[cfg(test)] fault: Option<PublicationFault>,
+) -> Published {
+    #[cfg(test)]
+    let check = |step| {
+        if fault == Some(step) {
+            Err(io::Error::other("injected publication failure"))
+        } else {
+            Ok(())
+        }
+    };
     let mut outcome = Published {
         output_path: parent.requested.join(name),
         visibility: "not-committed",
@@ -390,7 +422,11 @@ pub(super) fn publish_new_file(parent: &OutputParent, name: &OsStr, bytes: &[u8]
         qvault_directory::no_extended_acl(&stage)?;
         let file = qvault_directory::make_file(&stage, "output.stage".as_ref())?;
         qvault_directory::no_extended_acl(&file)?;
+        #[cfg(test)]
+        check(PublicationFault::Write)?;
         file.write_all_at(bytes, 0)?;
+        #[cfg(test)]
+        check(PublicationFault::StageSync)?;
         file.sync_all()?;
         stage.sync_all()?;
         Ok(file)
@@ -406,6 +442,8 @@ pub(super) fn publish_new_file(parent: &OutputParent, name: &OsStr, bytes: &[u8]
         }
     }
     let cleaned = (|| -> io::Result<()> {
+        #[cfg(test)]
+        check(PublicationFault::Cleanup)?;
         match qvault_directory::remove(&stage, "output.stage".as_ref(), false) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
@@ -413,7 +451,10 @@ pub(super) fn publish_new_file(parent: &OutputParent, name: &OsStr, bytes: &[u8]
         stage.sync_all()?;
         qvault_directory::remove(&parent.directory, stage_name.as_ref(), true)
     })();
-    let synced = parent.directory.sync_all().is_ok();
+    let sync = parent.directory.sync_all();
+    #[cfg(test)]
+    let sync = check(PublicationFault::ParentSync).and(sync);
+    let synced = sync.is_ok();
     if cleaned.is_ok() {
         outcome.cleanup = "complete";
     } else {
@@ -433,4 +474,67 @@ pub(super) fn publish_new_file(parent: &OutputParent, name: &OsStr, bytes: &[u8]
             });
     }
     outcome
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+    use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn creator_reports_filesystem_failures_on_both_sides_of_the_link() {
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).unwrap();
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("qv-create-fault-{}", to_hex(&nonce)));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let parent = OutputParent::open(&root).unwrap();
+        for fault in [
+            Some(PublicationFault::Write),
+            Some(PublicationFault::StageSync),
+            Some(PublicationFault::Cleanup),
+            Some(PublicationFault::ParentSync),
+            None,
+        ] {
+            let name = format!("case-{fault:?}");
+            let result = publish_file(&parent, name.as_ref(), b"verified output", fault);
+            let linked = !matches!(
+                fault,
+                Some(PublicationFault::Write | PublicationFault::StageSync)
+            );
+            assert_eq!(result.complete(), fault.is_none());
+            assert_eq!(result.path_confirmed, linked);
+            assert_eq!(
+                result.visibility,
+                if linked { "committed" } else { "not-committed" }
+            );
+            assert_eq!(result.output_path.exists(), linked);
+            if linked {
+                assert_eq!(fs::read(&result.output_path).unwrap(), b"verified output");
+            }
+            let residue = fault == Some(PublicationFault::Cleanup);
+            assert_eq!(
+                result.cleanup,
+                if residue { "incomplete" } else { "complete" }
+            );
+            assert_eq!(result.stage_path.is_some(), residue);
+            if let Some(stage) = result.stage_path {
+                assert_eq!(
+                    fs::read(stage.join("output.stage")).unwrap(),
+                    b"verified output"
+                );
+            }
+            let durability = if !linked {
+                "not-requested"
+            } else if fault == Some(PublicationFault::ParentSync) {
+                "sync-incomplete"
+            } else {
+                "full-sync-confirmed"
+            };
+            assert_eq!(result.durability, durability);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 }
