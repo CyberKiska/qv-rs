@@ -565,10 +565,12 @@ pub(super) fn run_provision_key(config: &Path, ctx: CliContext) -> Result<()> {
             CONTROL_MAXIMUM_BYTES,
         )?)?;
         let (_, derived) = custodian_key(&key_path)?;
-        let reopened = SeedKey::from_seed(&*open_ml_kem_1024_seed_backup(
-            &read_bounded_control(&backup_path, "protected-key", PKCS8_BACKUP_BYTES as u64)?,
-            &secret,
-        )?)?;
+        let readback =
+            read_bounded_control(&backup_path, "protected-key", PKCS8_BACKUP_BYTES as u64)?;
+        if readback.as_slice() != backup.as_slice() {
+            return Err(anyhow!("protected key readback mismatch"));
+        }
+        let reopened = SeedKey::from_seed(&*open_ml_kem_1024_seed_backup(&readback, &secret)?)?;
         if claimed != reference || derived != reference || reopened.reference() != reference {
             return Err(anyhow!("readback mismatch"));
         }
@@ -579,6 +581,10 @@ pub(super) fn run_provision_key(config: &Path, ctx: CliContext) -> Result<()> {
     report.insert("keyProvisioned".into(), json!(provisioned));
     if provisioned {
         report.insert("fingerprint".into(), json!(fingerprint(&reference)));
+        report.insert(
+            "keyBackupSha3_512".into(),
+            json!(to_hex(&sha3_512(&backup))),
+        );
     }
     report.insert("outputs".into(), json!(outputs.0));
     finish("v3 provision-key", report, provisioned, ctx)

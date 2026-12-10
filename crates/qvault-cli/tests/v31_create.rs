@@ -357,6 +357,10 @@ fn provisioned_keys_create_owner_and_custodian_kits() {
         );
         assert!(ok, "{report:#}");
         assert_eq!(report["keyProvisioned"], true);
+        assert_eq!(
+            report["keyBackupSha3_512"],
+            qvault_core::bytes::to_hex(&qvault_core::hash::sha3_512(&fs::read(key).unwrap()))
+        );
         assert_eq!(report["fingerprint"].as_str().unwrap().len(), 39);
         assert_committed(&report, 3);
         assert_eq!(fs::metadata(key).unwrap().len(), 198);
