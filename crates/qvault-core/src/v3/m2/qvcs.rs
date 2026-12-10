@@ -1754,6 +1754,8 @@ pub(crate) fn seal_large_qvic(
     cancel: &mut impl FnMut() -> bool,
 ) -> M2Result<()> {
     use std::io::Read;
+    admit("sealed", Selector::Id(SEALED_1.id), "create", None)
+        .map_err(M2Error::unsupported_suite)?;
     if large_qvsp_class(inner_length, class)? != class {
         return fail(M2ErrorCode::ResourceLimit);
     }
