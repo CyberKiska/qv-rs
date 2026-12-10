@@ -51,6 +51,17 @@
     {
       "allocationCeilingBytes": 8388608,
       "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
+      "file": "injected-archive-package-snapshot.qvcl",
+      "firstFailingStage": 9,
+      "outcome": "negative",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": "format-invalid",
+      "sha3_512": "669095031e00db45297491481a6ed9880018de9b65e3f1bc7f37e75c7ac53cddb7026307ee792dd598ca9f9549178ba6172d92dc6129a2852b14dd01800e8243"
+    },
+    {
+      "allocationCeilingBytes": 8388608,
+      "expectedSecretProviderCallCount": 0,
       "expectedWorkCount": 4,
       "file": "identity-substitution.qvcl",
       "firstFailingStage": 9,

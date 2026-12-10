@@ -70,7 +70,10 @@ fn validate_dependencies(closure: &serde_json::Value) -> ArchiveObjectResult<Has
             .ok_or_else(|| ArchiveObjectError::new(ArchiveObjectErrorCode::FormatInvalid))?;
         if matches!(
             reference.object_type.as_str(),
-            "recovery-closure" | "representation-manifest" | "representation-entry"
+            "archive-package-snapshot"
+                | "recovery-closure"
+                | "representation-manifest"
+                | "representation-entry"
         ) {
             return fail(ArchiveObjectErrorCode::RelationshipInvalid);
         }
@@ -221,14 +224,21 @@ mod tests {
             ArchiveObjectErrorCode::RelationshipInvalid
         );
 
-        let mut value = source_value();
-        value["dependencies"][0]["objectType"] = json!("recovery-closure");
-        assert_eq!(
-            read_recovery_closure(&canonical_bytes(&value))
-                .expect_err("descendant")
-                .code(),
-            ArchiveObjectErrorCode::RelationshipInvalid
-        );
+        for forbidden in [
+            "archive-package-snapshot",
+            "recovery-closure",
+            "representation-entry",
+            "representation-manifest",
+        ] {
+            let mut value = source_value();
+            value["dependencies"][0]["objectType"] = json!(forbidden);
+            assert_eq!(
+                read_recovery_closure(&canonical_bytes(&value))
+                    .expect_err("forbidden dependency")
+                    .code(),
+                ArchiveObjectErrorCode::RelationshipInvalid
+            );
+        }
     }
 
     #[test]
