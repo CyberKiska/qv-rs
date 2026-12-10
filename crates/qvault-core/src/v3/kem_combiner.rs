@@ -264,6 +264,64 @@ mod tests {
         }
     }
 
+    /// Run explicitly with the pinned, public HQC-5 response file on fd 3.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires the official HQC-5 v5.1 known-answer file on fd 3"]
+    fn official_hqc5_components_match_both_javascript_providers() {
+        use std::io::Read;
+
+        let file = std::fs::File::open("/dev/fd/3").unwrap();
+        let mut bytes = Vec::new();
+        file.take(4_358_400).read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes.len(), 4_358_399);
+        assert_eq!(
+            hex::encode(sha3_512(&bytes)),
+            concat!(
+                "4fa232f9df653632fb6be64df7261daf48f37c3c489016d5f9acb1fd9883aea1",
+                "d98589ff867f810d82fc6f1539c3d313c82371be36173e6d3c4ab2a0376b309b"
+            )
+        );
+        let text = std::str::from_utf8(&bytes).unwrap();
+        let mut input = Inputs::fixture();
+        let mut outputs = Vec::new();
+        for (number, record) in text
+            .split("\n\n")
+            .filter(|s| s.contains("count = "))
+            .enumerate()
+        {
+            let field = |prefix| {
+                record
+                    .lines()
+                    .find_map(|line| line.strip_prefix(prefix))
+                    .unwrap()
+            };
+            assert_eq!(field("count = ").parse::<usize>().unwrap(), number);
+            input.hqc_key = hex::decode(field("pk = ")).unwrap();
+            input.hqc_ct = hex::decode(field("ct = ")).unwrap();
+            input.hqc_secret = hex::decode(field("ss = ")).unwrap();
+            let recipient = composite_recipient_ref(&input.ml_key, &input.hqc_key).unwrap();
+            let value =
+                combine_candidate_kem(SUITE_ID, &input.components(), &input.context(&recipient))
+                    .unwrap();
+            outputs.extend_from_slice(&value);
+            input.salt[0] ^= 1;
+            let changed =
+                combine_candidate_kem(SUITE_ID, &input.components(), &input.context(&recipient))
+                    .unwrap();
+            assert_ne!(&*value, &*changed);
+            input.salt[0] ^= 1;
+        }
+        assert_eq!(outputs.len(), 100 * 32);
+        assert_eq!(
+            hex::encode(sha3_512(&outputs)),
+            concat!(
+                "333919c30a08d4c332c52ee03c3c3994ebb5cc70b3dc0a35edc191a6449491a",
+                "485db5587e4bcb4b4d4e1c4399b65d9003e4a8d3fe92426b196f162c0d079402a"
+            )
+        );
+    }
+
     #[test]
     fn invalid_inputs_never_enter_the_provider() {
         let base = Inputs::fixture();

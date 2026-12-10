@@ -51,3 +51,15 @@ done
 For every vector, Botan reconstructs the public key, decapsulates the liboqs ciphertext and freshly encapsulates to the same key for liboqs to open. The two implementations also compare their implicit-rejection keys after a one-bit change. This driver accepts only synthetic transcripts produced by the pinned vendor KAT executable.
 
 Run `python3 test-transcript.py "$LAB/compare-botan"` to check 32 reproducible truncations at the comparator's input boundary.
+
+### Real HQC-5 components in the reserved combiner
+
+The standalone test combines the independently seeded ML-KEM-1024 fixture with all 100 official HQC-5 v5.1 response records. It checks the SHA3-512 of the concatenation of 100 derived values against both JavaScript providers and changes the carrier salt once per record. Use the same public response file pinned by the paired HQC experiment. Pass it on an anonymous fd 3. The input size and digest are checked before parsing. The normal product keeps the reserved provider unavailable.
+
+Run in the repository root on the pinned toolchain:
+
+```sh
+cargo test --locked --offline -p qvault-core --lib --no-run --message-format=json > build-events.jsonl
+bin=$(python3 -c 'import json,sys; print(next(v["executable"] for line in sys.stdin if (v:=json.loads(line)).get("executable") and v["target"]["name"]=="qvault_core" and v["profile"]["test"]))' < build-events.jsonl)
+cat "$HQC5_PUBLIC_RSP" | sh -c 'exec 3<&0; exec "$@" </dev/null' kat "$bin" v3::kem_combiner::tests::official_hqc5_components_match_both_javascript_providers --exact --ignored
+```
