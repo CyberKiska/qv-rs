@@ -1716,6 +1716,81 @@ pub fn write_qvsp(
     Ok(output)
 }
 
+/// Return the smallest class admitted by the large carrier profile, including its record overhead.
+pub fn large_qvsp_class(inner_length: u64, floor: u16) -> M2Result<u16> {
+    if floor == 0 || inner_length == 0 {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let needed = inner_length
+        .checked_add(QVSP_PRELUDE_BYTES as u64)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    PADDING_CAPACITIES
+        .iter()
+        .enumerate()
+        .find(|(index, n)| {
+            *index + 1 >= usize::from(floor)
+                && **n >= needed
+                && **n + 24 * n.div_ceil(RECORD_MAXIMUM_BYTES as u64) + HEADER_BYTES as u64
+                    <= super::LARGE_CARRIER_BYTES
+        })
+        .map(|(i, _)| (i + 1) as u16)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))
+}
+
+/// Seal and verify a private, provisional QVCS store. No raw share or QVSP is written to it.
+pub(crate) fn seal_large_qvic(
+    inner_length: u64,
+    inner: &mut impl std::io::Read,
+    store: &mut (impl std::io::Read + std::io::Write + std::io::Seek),
+    key: &[u8],
+    class: u16,
+    salt: &[u8; 32],
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<()> {
+    use std::io::Read;
+    if large_qvsp_class(inner_length, class)? != class {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let padded = PADDING_CAPACITIES[usize::from(class) - 1];
+    let key: &[u8; 1568] = key
+        .try_into()
+        .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    ml_kem_1024::EncapsKey::try_from_bytes(*key)
+        .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let digest = recipient_public_key_digest(key)?;
+    let mut prefix = Zeroizing::new([0_u8; QVSP_PRELUDE_BYTES]);
+    prefix[..4].copy_from_slice(b"QVSP");
+    prefix[4..6].copy_from_slice(&1u16.to_be_bytes());
+    prefix[8..10].copy_from_slice(&3u16.to_be_bytes());
+    prefix[10..12].copy_from_slice(&1u16.to_be_bytes());
+    prefix[12..14].copy_from_slice(&1u16.to_be_bytes());
+    prefix[14] = PERSONAL_BINDING.participant_binding_kind;
+    prefix[16..80].copy_from_slice(&digest);
+    prefix[176..184].copy_from_slice(&inner_length.to_be_bytes());
+    let zero = std::io::repeat(0).take(padded - QVSP_PRELUDE_BYTES as u64 - inner_length);
+    let mut limited = (&mut *inner).take(inner_length);
+    let mut qvsp = prefix.as_slice().chain(&mut limited).chain(zero);
+    stream_sealed_qvsp(
+        inner_length as usize,
+        padded as usize,
+        &mut qvsp,
+        store,
+        key,
+        &digest,
+        salt,
+        cancel,
+    )?;
+    if limited.limit() != 0
+        || inner
+            .read(&mut [0; 1])
+            .map_err(|_| M2Error::new(M2ErrorCode::StagingFailed))?
+            != 0
+    {
+        return fail(M2ErrorCode::FixityFailed);
+    }
+    Ok(())
+}
+
 pub(crate) struct SliceSource<'a>(pub(crate) &'a [u8]);
 
 impl ExploratoryImmutableByteSource for SliceSource<'_> {
@@ -1870,31 +1945,78 @@ fn seal_written_qvsp(
     salt: &[u8; 32],
     cancel: &mut impl FnMut() -> bool,
 ) -> M2Result<Zeroizing<Vec<u8>>> {
+    let mut output = std::io::Cursor::new(Vec::new());
+    stream_sealed_qvsp(
+        inner_length,
+        plaintext.len(),
+        &mut &plaintext[..],
+        &mut output,
+        public_key,
+        recipient_digest,
+        salt,
+        cancel,
+    )?;
+    Ok(Zeroizing::new(output.into_inner()))
+}
+
+struct SeekSource<'a, R> {
+    file: &'a mut R,
+    length: u64,
+}
+
+impl<R: std::io::Read + std::io::Seek> ExploratoryImmutableByteSource for SeekSource<'_, R> {
+    fn total_byte_length(&self) -> u64 {
+        self.length
+    }
+    fn read_at(&mut self, offset: u64, output: &mut [u8]) -> Result<usize, ByteSourceError> {
+        self.file
+            .seek(std::io::SeekFrom::Start(offset))
+            .map_err(|_| ByteSourceError)?;
+        self.file.read_exact(output).map_err(|_| ByteSourceError)?;
+        Ok(output.len())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_sealed_qvsp(
+    inner_length: usize,
+    padded_length: usize,
+    plaintext: &mut impl std::io::Read,
+    store: &mut (impl std::io::Read + std::io::Write + std::io::Seek),
+    public_key: &[u8; 1568],
+    recipient_digest: &[u8; 64],
+    salt: &[u8; 32],
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<()> {
+    let io = |_| M2Error::new(M2ErrorCode::StagingFailed);
+    if store.seek(std::io::SeekFrom::End(0)).map_err(io)? != 0 {
+        return fail(M2ErrorCode::StagingFailed);
+    }
     let (ciphertext, shared) =
         encapsulate(public_key).map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?;
     let shared = Zeroizing::new(shared);
     let class = PADDING_CAPACITIES
         .iter()
-        .position(|capacity| *capacity == plaintext.len() as u64)
+        .position(|capacity| *capacity == padded_length as u64)
         .map(|index| index as u16 + 1)
         .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
-    let record_count = plaintext.len().div_ceil(RECORD_MAXIMUM_BYTES);
-    let area = plaintext.len() + 24 * record_count;
+    let record_count = padded_length.div_ceil(RECORD_MAXIMUM_BYTES);
+    let area = padded_length + 24 * record_count;
     // Exactly sized, so that no reallocation leaves a copy of plaintext behind.
-    let mut output = Zeroizing::new(Vec::with_capacity(HEADER_BYTES + area));
-    output.extend_from_slice(b"QVCS");
-    output.extend_from_slice(&3_u16.to_be_bytes());
-    output.extend_from_slice(&0_u16.to_be_bytes());
-    output.extend_from_slice(&1_u16.to_be_bytes());
-    output.extend_from_slice(&class.to_be_bytes());
-    output.extend_from_slice(&(record_count as u32).to_be_bytes());
-    output.extend_from_slice(&(RECORD_MAXIMUM_BYTES as u32).to_be_bytes());
-    output.extend_from_slice(&(plaintext.len() as u64).to_be_bytes());
-    output.extend_from_slice(&(area as u64).to_be_bytes());
-    output.extend_from_slice(&ciphertext);
-    output.extend_from_slice(salt);
+    let mut header = Vec::with_capacity(HEADER_BYTES);
+    header.extend_from_slice(b"QVCS");
+    header.extend_from_slice(&3_u16.to_be_bytes());
+    header.extend_from_slice(&0_u16.to_be_bytes());
+    header.extend_from_slice(&1_u16.to_be_bytes());
+    header.extend_from_slice(&class.to_be_bytes());
+    header.extend_from_slice(&(record_count as u32).to_be_bytes());
+    header.extend_from_slice(&(RECORD_MAXIMUM_BYTES as u32).to_be_bytes());
+    header.extend_from_slice(&(padded_length as u64).to_be_bytes());
+    header.extend_from_slice(&(area as u64).to_be_bytes());
+    header.extend_from_slice(&ciphertext);
+    header.extend_from_slice(salt);
     let mut counters = QvcsOpenCounters::default();
-    let key_context = key_context_parts(&output[..OUTER_CORE_BYTES], recipient_digest)?;
+    let key_context = key_context_parts(&header[..OUTER_CORE_BYTES], recipient_digest)?;
     let key_check = kmac(
         shared.as_slice(),
         &key_context,
@@ -1902,15 +2024,20 @@ fn seal_written_qvsp(
         "QV-v3 sealed carrier key check",
         &mut counters,
     )?;
-    output.extend_from_slice(&key_check);
-    if output.len() != HEADER_BYTES {
+    header.extend_from_slice(&key_check);
+    if header.len() != HEADER_BYTES {
         return fail(M2ErrorCode::FormatInvalid);
     }
     let (record_root, nonce_prefix) = carrier_keys(shared.as_slice(), &key_context, &mut counters)?;
-    let header = output.to_vec();
-    for (index, record) in plaintext.chunks(RECORD_MAXIMUM_BYTES).enumerate() {
+    store.write_all(&header).map_err(io)?;
+    let mut buffer = Zeroizing::new(vec![0u8; padded_length.min(RECORD_MAXIMUM_BYTES)]);
+    let mut left = padded_length;
+    for index in 0..record_count {
         check_cancelled(cancel)?;
         let index = u32::try_from(index).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        let n = left.min(buffer.len());
+        let record = &mut buffer[..n];
+        plaintext.read_exact(record).map_err(io)?;
         let key_input = record_context_parts(
             &header,
             index,
@@ -1935,25 +2062,35 @@ fn seal_written_qvsp(
         let mut nonce = Zeroizing::new([0_u8; 12]);
         nonce[..8].copy_from_slice(nonce_prefix.as_slice());
         nonce[8..].copy_from_slice(&index.to_be_bytes());
-        output.extend_from_slice(&index.to_be_bytes());
-        output.extend_from_slice(&(record.len() as u32).to_be_bytes());
-        let start = output.len();
-        output.extend_from_slice(record);
         let tag = Aes256Gcm::new_from_slice(record_key.as_slice())
             .map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?
             .encrypt_inout_detached(
                 &Aes256GcmNonce::try_from(nonce.as_slice())
                     .map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?,
                 &aad,
-                (&mut output[start..]).into(),
+                (&mut *record).into(),
             )
             .map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?;
-        output.extend_from_slice(&tag);
+        store.write_all(&index.to_be_bytes()).map_err(io)?;
+        store
+            .write_all(&(record.len() as u32).to_be_bytes())
+            .map_err(io)?;
+        store.write_all(record).map_err(io)?;
+        store.write_all(&tag).map_err(io)?;
+        left -= n;
     }
-
-    // Read the carrier back: framing, key check, both record passes' plaintext, the QVSP
-    // prelude, binding and padding, and the inner capsule, through the reader's own code.
-    let mut source = SliceSource(output.as_slice());
+    if plaintext.read(&mut [0; 1]).map_err(io)? != 0 {
+        return fail(M2ErrorCode::FixityFailed);
+    }
+    store.flush().map_err(io)?;
+    let length = store.seek(std::io::SeekFrom::End(0)).map_err(io)?;
+    if length != (HEADER_BYTES + area) as u64 {
+        return fail(M2ErrorCode::FixityFailed);
+    }
+    let mut source = SeekSource {
+        file: store,
+        length,
+    };
     let structure = read_qvcs_source_structure_internal(&mut source, cancel)?;
     let mut router = QvspStreamRouter::new(structure.padded_plaintext_length, inner_length)?;
     let mut discard = |_: usize, _: &[u8], _: &mut _| -> M2Result<()> { Ok(()) };
@@ -2001,7 +2138,7 @@ fn seal_written_qvsp(
         QvicCarrier::Sealed(pass.binding),
         &mut *cancel,
     )?;
-    Ok(output)
+    Ok(())
 }
 
 pub fn read_qvcs_structure(bytes: &[u8]) -> M2Result<QvcsResult<'_>> {

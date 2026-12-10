@@ -16,13 +16,13 @@ pub use qvcl::{
     read_qvcl, verify_qvcl, write_qvcl, QvclEdgeTrace, QvclResult, VerifiedQvclRecord,
     VerifiedQvclResult,
 };
-pub(crate) use qvcs::SliceSource;
 pub use qvcs::{
-    open_qvcs_source, qvsp_padded_size_class_for, read_qvcs_structure, read_qvcs_structure_source,
-    recipient_public_key_digest, reseal_qvcs, seal_qvcs, write_qvsp, QvcsCandidate,
-    QvcsOpenCounters, QvcsResult, QvcsSourceResult, SourceBackedQvcsCapsule,
+    large_qvsp_class, open_qvcs_source, qvsp_padded_size_class_for, read_qvcs_structure,
+    read_qvcs_structure_source, recipient_public_key_digest, reseal_qvcs, seal_qvcs, write_qvsp,
+    QvcsCandidate, QvcsOpenCounters, QvcsResult, QvcsSourceResult, SourceBackedQvcsCapsule,
     SourceBackedQvcsCapsuleInfo, QVSP_LOCAL_MAXIMUM_BYTES,
 };
+pub(crate) use qvcs::{seal_large_qvic, SliceSource};
 pub use qvct::{
     read_qvct, read_qvct_source, read_qvct_structure, verify_qvct_source, write_qvct, QvctResult,
     QvctSourceResult, VerifiedQvctSource, VerifiedQvctSourceInfo,

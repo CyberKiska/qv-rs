@@ -52,6 +52,117 @@ pub fn create_streamed_transparent_kit(
     source: &mut (impl Read + Seek),
     payload: &mut (impl Read + Write + Seek),
     fragments: &mut [impl Write; 3],
+    random: impl FnMut(&mut [u8]) -> M2Result<()>,
+    cancel: impl FnMut() -> bool,
+) -> M2Result<StreamedTransparentKit> {
+    prepare_controls(
+        profile, false, name, media, length, source, payload, fragments, random, cancel,
+    )
+}
+
+pub struct StreamedSealedKit {
+    pub recovery_intent: Vec<u8>,
+    pub entry_digest: [u8; 64],
+    pub padded_size_class: u16,
+}
+
+/// Generate private inner shares and immediately seal them. Only ciphertext and the independent
+/// intent leave the function. Carrier stores must be fresh and independently writable.
+#[allow(clippy::too_many_arguments)]
+pub fn create_streamed_sealed_kit(
+    name: &str,
+    media: Option<&str>,
+    length: u64,
+    source: &mut (impl Read + Seek),
+    payload: &mut (impl Read + Write + Seek),
+    fragments: &mut [impl Read + Write + Seek; 3],
+    carriers: &mut [impl Read + Write + Seek; 3],
+    recipient_keys: [&[u8]; 3],
+    floor: u16,
+    mut random: impl FnMut(&mut [u8]) -> M2Result<()>,
+    mut cancel: impl FnMut() -> bool,
+) -> M2Result<StreamedSealedKit> {
+    if !(1..=PADDING_FLOOR_MAXIMUM_CLASS).contains(&floor)
+        || recipient_keys
+            .iter()
+            .any(|k| k.len() != RECIPIENT_PUBLIC_KEY_BYTES)
+    {
+        return Err(M2Error::new(M2ErrorCode::FormatInvalid));
+    }
+    // Validate all three recipient keys before drawing any secret material.
+    use fips203::ml_kem_1024;
+    use fips203::traits::SerDes;
+    for key in recipient_keys {
+        ml_kem_1024::EncapsKey::try_from_bytes(key.try_into().map_err(|_| fixity())?)
+            .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    }
+    let mut writers = fragments
+        .each_mut()
+        .map(|s| std::io::BufWriter::with_capacity(1_048_576, s));
+    let kit = prepare_controls(
+        DEFAULT_PROFILE_ID,
+        true,
+        name,
+        media,
+        length,
+        source,
+        payload,
+        &mut writers,
+        &mut random,
+        &mut cancel,
+    )?;
+    for writer in &mut writers {
+        writer.flush().map_err(io_failure)?;
+    }
+    drop(writers);
+    let mut class = floor;
+    for p in &kit.prefixes {
+        class = class.max(crate::v3::m2::large_qvsp_class(
+            p.len() as u64 + kit.fragment_length,
+            floor,
+        )?);
+    }
+    let mut salts = BTreeSet::new();
+    for (index, p) in kit.prefixes.into_iter().enumerate() {
+        check(&mut cancel)?;
+        let mut salt = [0u8; 32];
+        random(&mut salt)?;
+        if !salts.insert(salt) {
+            return Err(M2Error::new(M2ErrorCode::ProviderFailure));
+        }
+        let f = &mut fragments[index];
+        if f.seek(io::SeekFrom::End(0)).map_err(io_failure)? != kit.fragment_length {
+            return Err(fixity());
+        }
+        f.rewind().map_err(io_failure)?;
+        let mut inner = p.as_slice().chain(f);
+        crate::v3::m2::seal_large_qvic(
+            p.len() as u64 + kit.fragment_length,
+            &mut inner,
+            &mut carriers[index],
+            recipient_keys[index],
+            class,
+            &salt,
+            &mut cancel,
+        )?;
+    }
+    Ok(StreamedSealedKit {
+        padded_size_class: class,
+        recovery_intent: kit.recovery_intent,
+        entry_digest: kit.entry_digest,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_controls(
+    profile: &str,
+    sealed: bool,
+    name: &str,
+    media: Option<&str>,
+    length: u64,
+    source: &mut (impl Read + Seek),
+    payload: &mut (impl Read + Write + Seek),
+    fragments: &mut [impl Write; 3],
     mut random: impl FnMut(&mut [u8]) -> M2Result<()>,
     mut cancel: impl FnMut() -> bool,
 ) -> M2Result<StreamedTransparentKit> {
@@ -141,7 +252,7 @@ pub fn create_streamed_transparent_kit(
     let payload_digest = hash.finalize().into();
     let meta = prepare_archive(
         profile,
-        false,
+        sealed,
         &archive_id,
         &dek,
         &secret,
@@ -172,8 +283,10 @@ pub fn create_streamed_transparent_kit(
             return Err(M2Error::new(M2ErrorCode::ResourceLimit));
         }
         let mut bytes = Zeroizing::new(Vec::new());
-        bytes.extend_from_slice(b"QVCT\x00\x03\x00\x00");
-        bytes.extend_from_slice(&inner.to_be_bytes());
+        if !sealed {
+            bytes.extend_from_slice(b"QVCT\x00\x03\x00\x00");
+            bytes.extend_from_slice(&inner.to_be_bytes());
+        }
         bytes.extend_from_slice(b"QVIC\x00\x03\x00\x00");
         bytes.extend_from_slice(&(descriptor.len() as u32).to_be_bytes());
         bytes.extend_from_slice(&41u16.to_be_bytes());
@@ -205,6 +318,51 @@ mod tests {
             out.fill(draw);
             Ok(())
         }
+    }
+
+    #[test]
+    fn staged_sealed_kit_reopens_with_its_owner_in_one_uniform_class() {
+        use crate::v3::kit_check::{recovers_entries, SeedKey};
+        use crate::v3::m2::read_qvcs_structure;
+        let source: Vec<_> = (0..1_050_001).map(|n| (n % 233) as u8).collect();
+        let owner = SeedKey::from_seed(&[0x32; 64]).unwrap();
+        let mut fragments: [Cursor<Vec<u8>>; 3] = std::array::from_fn(|_| Cursor::default());
+        let mut carriers: [Cursor<Vec<u8>>; 3] = std::array::from_fn(|_| Cursor::default());
+        let kit = create_streamed_sealed_kit(
+            "example.data",
+            None,
+            source.len() as u64,
+            &mut Cursor::new(&source),
+            &mut Cursor::new(Vec::new()),
+            &mut fragments,
+            &mut carriers,
+            [owner.public_key(); 3],
+            3,
+            entropy(),
+            || false,
+        )
+        .unwrap();
+        let intent = RecoveryIntent::from_canonical_json(&kit.recovery_intent, || false).unwrap();
+        for carrier in &carriers {
+            assert_eq!(
+                read_qvcs_structure(carrier.get_ref())
+                    .unwrap()
+                    .padded_size_class_id,
+                kit.padded_size_class
+            );
+        }
+        assert!(recovers_entries(
+            &[carriers[0].get_ref(), carriers[2].get_ref()],
+            &intent,
+            Some(&owner),
+            &[CreationEntry {
+                bytes: &source,
+                logical_name: "example.data",
+                media_type: None
+            }],
+            || false
+        )
+        .unwrap());
     }
 
     #[test]
