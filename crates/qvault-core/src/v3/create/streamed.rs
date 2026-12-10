@@ -390,12 +390,15 @@ fn prepare_controls(
     let fragment_length = commitments[0].1;
     let mut prefixes = Vec::with_capacity(usize::from(count));
     for (descriptor, share) in controls.descriptors.iter().zip(shares) {
-        let inner =
-            32 + descriptor.len() as u64 + 41 + controls.qvcl.len() as u64 + fragment_length;
+        let inner_prefix = 32 + descriptor.len() + 41 + controls.qvcl.len();
+        let inner = inner_prefix as u64 + fragment_length;
         if inner + 16 > crate::v3::m2::LARGE_CARRIER_BYTES {
             return Err(M2Error::new(M2ErrorCode::ResourceLimit));
         }
-        let mut bytes = Zeroizing::new(Vec::new());
+        // Appending the closure after the share must never reallocate the clear share.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(
+            inner_prefix + if sealed { 0 } else { 16 },
+        ));
         if !sealed {
             bytes.extend_from_slice(b"QVCT\x00\x03\x00\x00");
             bytes.extend_from_slice(&inner.to_be_bytes());
