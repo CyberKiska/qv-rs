@@ -1021,3 +1021,28 @@ fn explicit_large_profile_refuses_oversized_spare_before_opening_keys() {
     }
     assert!(!output.exists());
 }
+
+#[test]
+fn ordinary_reader_physically_publishes_maximum_encoded_representation() {
+    let scratch = Scratch::new("maximum-audit");
+    let corpus = cases().with_file_name("v3-maximum-audit");
+    let inputs = [corpus.join("capsule-0.qvct"), corpus.join("capsule-1.qvct")];
+    let output = scratch.0.join("entry");
+    let restored = run(
+        "restore",
+        &[&inputs[0], &inputs[1]],
+        &[],
+        &corpus.join("pin.json"),
+        Some(&output),
+    );
+    assert!(restored.status.success(), "{restored:?}");
+    let report = report(&restored);
+    assert_eq!(report["committed"], true);
+    assert_eq!(report["cleanup"], "complete");
+    const ENTRY_BYTES: usize = 8_388_062;
+    assert_eq!(report["outputBytes"], ENTRY_BYTES);
+    let bytes = fs::read(output).unwrap();
+    assert_eq!(bytes.len() + 546, 8_388_608);
+    assert!(bytes.iter().all(|b| *b == 0x5a));
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+}
