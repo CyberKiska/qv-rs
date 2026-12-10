@@ -760,6 +760,23 @@ fn reshare_changes_the_geometry_under_a_signed_continuity_receipt() {
         Some(&other_der),
     );
     assert!(!ok);
+    assert_eq!(report["error"], "reshare-incomplete");
+    assert_eq!(report["reshared"], false);
+    assert_eq!(report["outputs"], json!([]));
+    for dir in refused["capsuleDirectories"].as_array().unwrap() {
+        assert_eq!(fs::read_dir(dir.as_str().unwrap()).unwrap().count(), 0);
+    }
+    assert!(!Path::new(refused["receiptOutput"].as_str().unwrap()).exists());
+    assert!(refused["pinOutputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|p| !Path::new(p.as_str().unwrap()).exists()));
+    let (report, ok) = qv(
+        &["v3", "reshare", "--config", text(&config)],
+        Some(b"invalid"),
+    );
+    assert!(!ok);
     assert!(
         report["error"]
             .as_str()

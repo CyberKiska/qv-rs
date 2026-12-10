@@ -237,13 +237,12 @@ pub(crate) fn run_reshare(config: &Path, ctx: CliContext) -> Result<()> {
     )?;
     let signing_key = read_secret_pipe(SIGNING_KEY_MAXIMUM_BYTES)
         .and_then(|der| MlDsa87SigningKey::from_pkcs8_der(&der).ok())
-        .filter(|key| key.public_key_spki() == owner[..])
         .ok_or_else(|| {
-            refuse(
-                "secret: secret-input-invalid; the owner's ML-DSA-87 PKCS#8 DER key, matching \
-                 ownerPublicKey, is required on fd 3",
-            )
+            refuse("secret: secret-input-invalid; an ML-DSA-87 PKCS#8 DER key is required on fd 3")
         })?;
+    if signing_key.public_key_spki() != owner[..] {
+        return finish_reshare(ctx, Outputs::default(), None);
+    }
     let pin_targets = pins
         .iter()
         .map(|pin| split(pin))
@@ -260,8 +259,7 @@ pub(crate) fn run_reshare(config: &Path, ctx: CliContext) -> Result<()> {
         .map(|((_, name), parent)| (parent, name.clone()))
         .collect();
     let mut outputs = Outputs::default();
-    let mut subsets_checked = 0;
-    let reshared = (|| -> Result<()> {
+    let checked = (|| -> Result<usize> {
         let inputs = capsules
             .iter()
             .map(|capsule| read_bounded_control(capsule, "capsules", RESHARE_INPUT_MAXIMUM_BYTES))
@@ -325,13 +323,15 @@ pub(crate) fn run_reshare(config: &Path, ctx: CliContext) -> Result<()> {
         if reader_identity()? != reader {
             return Err(anyhow!("reader changed"));
         }
-        subsets_checked = plan.subsets.len();
-        Ok(())
-    })()
-    .is_ok();
+        Ok(plan.subsets.len())
+    })();
+    finish_reshare(ctx, outputs, checked.ok())
+}
+
+fn finish_reshare(ctx: CliContext, outputs: Outputs, checked: Option<usize>) -> Result<()> {
     let mut report = disabled();
-    report.insert("reshared".into(), json!(reshared));
-    if reshared {
+    report.insert("reshared".into(), json!(checked.is_some()));
+    if let Some(subsets_checked) = checked {
         report.insert("subsetsChecked".into(), json!(subsets_checked));
     } else {
         let error = if cancelled() {
@@ -342,5 +342,5 @@ pub(crate) fn run_reshare(config: &Path, ctx: CliContext) -> Result<()> {
         report.insert("error".into(), json!(error));
     }
     report.insert("outputs".into(), json!(outputs.0));
-    finish("v3 reshare", report, reshared, ctx)
+    finish("v3 reshare", report, checked.is_some(), ctx)
 }
