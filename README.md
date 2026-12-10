@@ -27,7 +27,7 @@ The reader supports only post-quantum public-key algorithms: ML-KEM-1024 for cap
 | Private QVCS | Cohort-uniform padding and per-custodian delivery paths for the private creator. | The outer suite code, padding class, transfer size and delivery metadata remain visible. Custody independence depends on the operator. |
 | Transparent QVCT inventory | Keyless audit against an independently retained cohort pin. | Clear inventory descriptors expose cohort relationships; successful inventory checks alone do not establish recoverability. |
 | Key and suite diversity | Isolated ML-KEM/HQC combiner, native HQC/Frodo KATs and a named composite signature experiment. | HQC and Frodo are unavailable for product creation. Distinct signature public keys must both be retained and trusted for the two-key policy. |
-| Large entry | Explicit large-profile single-entry recovery and transparent 2-of-3 streamed creation on the documented local platform. | Available scratch, geometry, carrier and per-stage budgets are checked separately. Confirm exact coverage in the paired drill evidence. |
+| Large entry | Explicit large-profile single-entry recovery and streamed transparent, owner-key and distinct-custodian creation on the documented local platform. | Available scratch, geometry, carrier and per-stage budgets are checked separately. Confirm exact coverage in the paired drill evidence. |
 
 ## Historical archives
 

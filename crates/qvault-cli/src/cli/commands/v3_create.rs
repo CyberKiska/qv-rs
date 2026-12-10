@@ -719,11 +719,6 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
     if geometry.0 >= geometry.1 || u64::from(geometry.1) > PERSONAL_MAXIMUM_CAPSULES {
         return Err(invalid_configuration());
     }
-    if large && geometry.0 > 5 {
-        return Err(refuse(
-            "resource-limit: large creation requires a threshold from 2 through 5",
-        ));
-    }
     // Entries: (logical name, media type, source path), multi-entry sources in name order.
     fn chosen_media(value: &Value) -> Result<Option<&str>> {
         validate_entry_media_type(value).map_err(|_| invalid_configuration())?;

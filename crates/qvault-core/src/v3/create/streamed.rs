@@ -275,7 +275,7 @@ fn prepare_controls(
 ) -> M2Result<StreamedTransparentKit> {
     let count =
         u8::try_from(fragments.len()).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
-    if !(2..=5).contains(&threshold) || !(threshold + 1..=16).contains(&count) {
+    if !(2..16).contains(&threshold) || !(threshold + 1..=16).contains(&count) {
         return Err(M2Error::new(M2ErrorCode::ResourceLimit));
     }
     if ![
@@ -485,6 +485,7 @@ mod tests {
             (8193, PERSONAL_THRESHOLD_PROFILE_ID, 3, 4),
             (30001, PERSONAL_THRESHOLD_PROFILE_ID, 2, 4),
             (68_001, INVENTORY_PROFILE_ID, 5, 16),
+            (68_001, INVENTORY_PROFILE_ID, 15, 16),
             (1_050_001, INVENTORY_PROFILE_ID, 2, 3),
         ] {
             let bytes: Vec<u8> = (0..len).map(|x| (x % 251) as u8).collect();

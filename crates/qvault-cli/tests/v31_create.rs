@@ -1001,14 +1001,14 @@ fn large_threshold_covers_nondefault_geometries_and_rejects_oversized_threshold_
     let refused = scratch.config(
         "too-many.json",
         &json!({
-        "threshold":6,"capsuleDirectories":["a","b","c","d","e","f","g"],
+        "threshold":7,"capsuleDirectories":["a","b","c","d","e","f","g"],
         "source":"/nonexistent","pinOutputs":["/unused/a","/unused/b"],"acknowledgeIndependentRetention":true}),
     );
     let (report, ok) = create(&args, &refused, None);
     assert!(
         !ok && report["error"]
             .as_str()
-            .is_some_and(|e| e.contains("resource-limit")),
+            .is_some_and(|e| e.contains("configuration")),
         "{report}"
     );
     if !qualified() {

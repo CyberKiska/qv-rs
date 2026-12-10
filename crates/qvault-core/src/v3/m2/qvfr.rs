@@ -227,7 +227,7 @@ pub(crate) fn write_large_audit_fragments<W: std::io::Write>(
     }
     let k = usize::from(recovery_count);
     let n = outputs.len();
-    if !(2..=5).contains(&k) || !(k + 1..=16).contains(&n) {
+    if !(2..16).contains(&k) || !(k + 1..=16).contains(&n) {
         return fail(M2ErrorCode::ResourceLimit);
     }
     let symbol = SYMBOL_BYTES as usize;

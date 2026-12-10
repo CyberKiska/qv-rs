@@ -1114,45 +1114,56 @@ fn local_record_length(total_length: u64, record_index: u32) -> M2Result<usize> 
         .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))
 }
 
-fn checked_source_scratch_preflight(
+fn reconstruction_window(
     basis_count: usize,
     has_extras: bool,
-    maximum_input_record_bytes: usize,
-    maximum_output_record_bytes: usize,
-) -> M2Result<u64> {
-    let basis_bytes = u64::try_from(basis_count)
-        .ok()
-        .and_then(|count| count.checked_mul(maximum_input_record_bytes as u64))
-        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
-    let block_output_bytes = u64::try_from(basis_count)
-        .ok()
-        .and_then(|count| count.checked_mul(u64::from(super::qvfr::SYMBOL_BYTES)))
-        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
-    if maximum_input_record_bytes > RECORD_MAXIMUM_BYTES
-        || maximum_output_record_bytes > RECORD_MAXIMUM_BYTES
-        || block_output_bytes > RECORD_MAXIMUM_BYTES as u64
+    input: usize,
+    output: usize,
+    large: bool,
+) -> M2Result<usize> {
+    if !(1..=16).contains(&basis_count)
+        || input == 0
+        || input > RECORD_MAXIMUM_BYTES
+        || output > RECORD_MAXIMUM_BYTES
     {
         return fail(M2ErrorCode::ResourceLimit);
     }
-    // The output record and the stager's still-unencrypted partial record are
-    // separately charged. A partial output record can also coexist with one
-    // authenticated extra record across a source-record boundary.
-    let total = basis_bytes
-        .checked_add(maximum_output_record_bytes as u64)
-        .and_then(|value| {
-            value.checked_add(if has_extras {
-                maximum_input_record_bytes as u64
-            } else {
-                0
-            })
-        })
-        .and_then(|value| value.checked_add(block_output_bytes))
-        .and_then(|value| value.checked_add(RECORD_MAXIMUM_BYTES as u64))
-        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
-    if total > TRACKED_LIVE_SECRET_MAXIMUM_BYTES {
-        return fail(M2ErrorCode::ResourceLimit);
+    let fixed = output + RECORD_MAXIMUM_BYTES + basis_count * super::qvfr::SYMBOL_BYTES as usize;
+    let records = basis_count + usize::from(has_extras);
+    let ceiling = TRACKED_LIVE_SECRET_MAXIMUM_BYTES as usize;
+    if fixed + records * input <= ceiling {
+        return Ok(input);
     }
-    Ok(total)
+    // A partial read holds the complete authenticated record while copying one range.
+    if large {
+        let mut range = RECORD_MAXIMUM_BYTES / 2;
+        while range >= super::qvfr::SYMBOL_BYTES as usize {
+            if fixed + input + records * range <= ceiling {
+                return Ok(range.min(input));
+            }
+            range /= 2;
+        }
+    }
+    fail(M2ErrorCode::ResourceLimit)
+}
+
+#[cfg(test)]
+#[test]
+fn large_basis_windows_charge_one_full_record_and_every_live_range() {
+    let record = RECORD_MAXIMUM_BYTES;
+    for k in 2..16 {
+        for extras in [false, true] {
+            let bytes = reconstruction_window(k, extras, record, record, true).unwrap();
+            let n = k + usize::from(extras);
+            let charged = 2 * record
+                + k * super::qvfr::SYMBOL_BYTES as usize
+                + n * bytes
+                + if bytes < record { record } else { 0 };
+            assert!(charged as u64 <= TRACKED_LIVE_SECRET_MAXIMUM_BYTES);
+            assert!(bytes >= record / 4);
+        }
+    }
+    assert!(reconstruction_window(8, true, record, record, false).is_err());
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1161,6 +1172,7 @@ fn reconstruct_source_qvpl_spool<S: ExploratoryTransactionalStore, C: SourceReco
     expected_payload_identity: &[u8; 64],
     maximum_reconstructed_bytes: u64,
     maximum_work_units: u64,
+    large: bool,
     create_store: impl FnOnce() -> SpoolOperationResult<S>,
     random_bytes: impl FnOnce(&mut [u8]) -> SpoolOperationResult<()>,
     cancel: &mut impl FnMut() -> bool,
@@ -1181,11 +1193,12 @@ fn reconstruct_source_qvpl_spool<S: ExploratoryTransactionalStore, C: SourceReco
     let source_record_count = first.spool().info().record_count;
     let maximum_input_record_bytes = local_record_length(first_fragment.total_length, 0)?;
     let maximum_output_record_bytes = local_record_length(first_fragment.original_length, 0)?;
-    checked_source_scratch_preflight(
+    let window = reconstruction_window(
         recovery_count,
         capsules.len() > recovery_count,
         maximum_input_record_bytes,
         maximum_output_record_bytes,
+        large,
     )?;
     for capsule in capsules.iter() {
         let info = capsule.spool().info();
@@ -1289,20 +1302,23 @@ fn reconstruct_source_qvpl_spool<S: ExploratoryTransactionalStore, C: SourceReco
         ]);
         let mut tail_mismatch = 0_u8;
         let mut extra_mismatch = 0_u8;
-        for source_record_index in 0..source_record_count {
+        // A window divides a full local record. A smaller single record is consumed in one read.
+        for input_offset in (0..first_fragment.total_length).step_by(window) {
             cancelled(cancel)?;
-            let input_offset = u64::from(source_record_index)
-                .checked_mul(RECORD_MAXIMUM_BYTES as u64)
-                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
-            let input_length =
+            let source_record_index = u32::try_from(input_offset / RECORD_MAXIMUM_BYTES as u64)
+                .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+            let start = (input_offset % RECORD_MAXIMUM_BYTES as u64) as usize;
+            let record_bytes =
                 local_record_length(first_fragment.total_length, source_record_index)?;
+            let input_length = window.min(record_bytes - start);
             let mut basis_records = Vec::with_capacity(recovery_count);
             for (position, reader) in readers[..recovery_count].iter_mut().enumerate() {
-                let bytes = reader.read_next_record(cancel)?;
+                let bytes =
+                    reader.read_record_window(source_record_index, start, input_length, cancel)?;
                 if bytes.len() != input_length {
                     return fail(M2ErrorCode::StagingFailed);
                 }
-                if source_record_index == 0
+                if input_offset == 0
                     && !timing_safe_equal(
                         bytes
                             .get(..super::qvfr::HEADER_BYTES)
@@ -1412,11 +1428,16 @@ fn reconstruct_source_qvpl_spool<S: ExploratoryTransactionalStore, C: SourceReco
             }
             for (extra_offset, coefficients) in extra_coefficients.iter().enumerate() {
                 let reader_index = recovery_count + extra_offset;
-                let extra_record = readers[reader_index].read_next_record(cancel)?;
+                let extra_record = readers[reader_index].read_record_window(
+                    source_record_index,
+                    start,
+                    input_length,
+                    cancel,
+                )?;
                 if extra_record.len() != input_length {
                     return fail(M2ErrorCode::StagingFailed);
                 }
-                if source_record_index == 0
+                if input_offset == 0
                     && !timing_safe_equal(
                         extra_record
                             .get(..super::qvfr::HEADER_BYTES)
@@ -1764,6 +1785,7 @@ fn recover_opened_source_capsules_to_transactional_publication<
             limits
                 .maximum_rs_work_units
                 .min(resources.large.map_or(u64::MAX, |a| a.maximum_work_units())),
+            resources.large.is_some(),
             || {
                 create_store(
                     SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication,
