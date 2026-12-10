@@ -16,9 +16,9 @@ pub use qvcl::{
     VerifiedQvclResult,
 };
 pub use qvcs::{
-    open_qvcs_source, read_qvcs_structure, read_qvcs_structure_source, QvcsCandidate,
-    QvcsOpenCounters, QvcsResult, QvcsSourceResult, SourceBackedQvcsCapsule,
-    SourceBackedQvcsCapsuleInfo,
+    open_qvcs_source, qvsp_padded_size_class_for, read_qvcs_structure, read_qvcs_structure_source,
+    seal_qvcs, write_qvsp, QvcsCandidate, QvcsOpenCounters, QvcsResult, QvcsSourceResult,
+    SourceBackedQvcsCapsule, SourceBackedQvcsCapsuleInfo, QVSP_LOCAL_MAXIMUM_BYTES,
 };
 pub use qvct::{
     read_qvct, read_qvct_source, read_qvct_structure, verify_qvct_source, write_qvct, QvctResult,

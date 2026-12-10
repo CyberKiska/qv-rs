@@ -11,10 +11,10 @@ use fips203::traits::{KeyGen, SerDes};
 use qvault_core::kdf::kmac256;
 use qvault_core::manifest::jcs::canonicalize_json_to_bytes;
 use qvault_core::v3::m2::{
-    open_qvcs_source, read_qvcs_structure_source, read_qvct_source, verify_qvct_source,
-    ByteSourceError, ExploratoryImmutableByteSource, ExploratoryTransactionalStore, M2Error,
-    M2ErrorCode, QvcsCandidate, QvcsOpenCounters, SpoolOperationError,
-    BYTE_SOURCE_READ_MAXIMUM_BYTES,
+    open_qvcs_source, read_qvcs_structure, read_qvcs_structure_source, read_qvct_source, seal_qvcs,
+    verify_qvct_source, write_qvsp, ByteSourceError, ExploratoryImmutableByteSource,
+    ExploratoryTransactionalStore, M2Error, M2ErrorCode, QvcsCandidate, QvcsOpenCounters,
+    SpoolOperationError, BYTE_SOURCE_READ_MAXIMUM_BYTES,
 };
 use serde_json::{json, Value};
 
@@ -704,4 +704,153 @@ fn source_native_qvcs_cancellation_and_advertised_limit_precede_release() {
     assert_eq!(reads.get(), 0);
     assert_eq!(authorization_calls.get(), 0);
     assert_eq!(counters, QvcsOpenCounters::default());
+}
+
+fn recipient_public_key(private_der: &[u8]) -> Vec<u8> {
+    let seed: [u8; 64] = private_der[22..].try_into().unwrap();
+    let (public, _) = ml_kem_1024::KG::keygen_from_seed(
+        seed[..32].try_into().unwrap(),
+        seed[32..].try_into().unwrap(),
+    );
+    public.into_bytes().to_vec()
+}
+
+#[test]
+fn rust_writes_the_shared_qvsp_and_seals_carriers_the_reader_opens() {
+    let corpus = qvcs_corpus();
+    let private_der =
+        hex::decode(corpus["candidate"]["privateKeyDerHex"].as_str().unwrap()).unwrap();
+    let candidate = candidate(&corpus, &private_der);
+    let public = recipient_public_key(&private_der);
+    let inner = fs::read(qvcs_root().join("../qvic-joins/personal-three-leaf.qvic")).unwrap();
+    assert_eq!(
+        hex::encode(qvault_core::hash::sha3_512(&inner)),
+        corpus["innerCapsuleSha3_512"].as_str().unwrap()
+    );
+    // The QVSP inside each JavaScript carrier is the one Rust writes for the same class.
+    for (file, class) in [("positive.qvcs", None), ("nonminimal-class.qvcs", Some(2))] {
+        let sealed = fs::read(qvcs_root().join(file)).unwrap();
+        let mut javascript = Vec::new();
+        authenticated_plaintext_tamper(&sealed, candidate, |plaintext| {
+            javascript = plaintext.to_vec()
+        });
+        let written = write_qvsp(&inner, class, &candidate.claimed_public_key_digest).unwrap();
+        assert!(written.as_slice() == javascript.as_slice(), "{file}");
+    }
+    // Each sealed carrier opens through the reader, at the smallest and at a raised class.
+    for (class, expected) in [(None, 1_u16), (Some(3), 3), (Some(4), 4)] {
+        let draws = Cell::new(0);
+        let sealed = seal_qvcs(
+            &inner,
+            &public,
+            class,
+            |salt: &mut [u8]| {
+                draws.set(draws.get() + 1);
+                salt.fill(7);
+                Ok(())
+            },
+            || false,
+        )
+        .unwrap();
+        assert_eq!(draws.get(), 1);
+        let structure = read_qvcs_structure(&sealed).unwrap();
+        assert_eq!(structure.padded_size_class_id, expected);
+        assert_eq!(structure.carrier_salt, &[7_u8; 32]);
+        let store = Rc::new(RefCell::new(StoreState::default()));
+        let admitted = Cell::new(0);
+        let mut counters = QvcsOpenCounters::default();
+        let mut source = MemorySource::new(sealed.to_vec());
+        run_source_open(
+            &mut source,
+            candidate,
+            store,
+            &mut counters,
+            || false,
+            &admitted,
+        )
+        .unwrap();
+        assert_eq!(admitted.get(), 1);
+    }
+    // Two seals of one capsule to one key differ: the encapsulation is fresh each time.
+    let seal = || {
+        seal_qvcs(
+            &inner,
+            &public,
+            None,
+            |salt: &mut [u8]| {
+                salt.fill(7);
+                Ok(())
+            },
+            || false,
+        )
+        .unwrap()
+    };
+    assert!(seal().as_slice() != seal().as_slice());
+}
+
+#[test]
+fn sealing_refuses_bad_inputs_before_drawing_a_salt() {
+    let corpus = qvcs_corpus();
+    let private_der =
+        hex::decode(corpus["candidate"]["privateKeyDerHex"].as_str().unwrap()).unwrap();
+    let public = recipient_public_key(&private_der);
+    let inner = fs::read(qvcs_root().join("../qvic-joins/personal-three-leaf.qvic")).unwrap();
+    let refused = |inner: &[u8], public: &[u8], class: Option<u16>| {
+        seal_qvcs(
+            inner,
+            public,
+            class,
+            |_: &mut [u8]| -> Result<(), M2Error> { panic!("salt drawn") },
+            || false,
+        )
+        .map(drop)
+        .unwrap_err()
+        .code()
+    };
+    assert_eq!(
+        refused(&inner, &public[1..], None),
+        M2ErrorCode::FormatInvalid
+    );
+    // An encapsulation key with a coefficient at or above q fails the FIPS 203 modulus check.
+    let mut unreduced = public.clone();
+    unreduced[..2].copy_from_slice(&[0xff, 0xff]);
+    assert_eq!(
+        refused(&inner, &unreduced, None),
+        M2ErrorCode::FormatInvalid
+    );
+    assert_eq!(
+        refused(&inner, &public, Some(0)),
+        M2ErrorCode::FormatInvalid
+    );
+    assert_eq!(
+        refused(&inner, &public, Some(6)),
+        M2ErrorCode::ResourceLimit
+    );
+    assert_eq!(
+        refused(&vec![0_u8; 70_000], &public, Some(1)),
+        M2ErrorCode::FormatInvalid
+    );
+    let mut altered = inner.clone();
+    let last = altered.len() - 1;
+    altered[last] ^= 1;
+    assert_ne!(
+        refused(&altered, &public, None),
+        M2ErrorCode::ProviderFailure
+    );
+    let cancelled = seal_qvcs(&inner, &public, None, |_: &mut [u8]| Ok(()), || true);
+    assert_eq!(
+        cancelled.map(drop).unwrap_err().code(),
+        M2ErrorCode::Cancelled
+    );
+    let failed = seal_qvcs(
+        &inner,
+        &public,
+        None,
+        |_: &mut [u8]| Err(M2Error::new(M2ErrorCode::ProviderFailure)),
+        || false,
+    );
+    assert_eq!(
+        failed.map(drop).unwrap_err().code(),
+        M2ErrorCode::ProviderFailure
+    );
 }

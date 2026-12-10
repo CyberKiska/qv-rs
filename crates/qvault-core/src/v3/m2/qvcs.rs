@@ -1,4 +1,4 @@
-use aes_gcm::aead::{Aead, AeadCore, Payload};
+use aes_gcm::aead::{Aead, AeadCore, AeadInOut, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use fips203::ml_kem_1024;
 use fips203::traits::{KeyGen, SerDes};
@@ -15,12 +15,15 @@ use crate::v3::digest::{
     PUBLIC_KEY_REFERENCE,
 };
 
-use super::qvic::{verify_streamed_qvic_control, AdmittedQvicControl, StreamedQvfrMetadata};
+use super::qvic::{
+    verify_qvic_for_carrier, verify_streamed_qvic_control, AdmittedQvicControl,
+    StreamedQvfrMetadata,
+};
 use super::spool::{
     begin_exploratory_encrypted_transactional_spool, ExploratoryEncryptedSpoolStager,
 };
 use super::{
-    byte_source::{check_cancelled, read_exact_at},
+    byte_source::{check_cancelled, read_exact_at, ByteSourceError},
     fail, Cursor, EncryptedTransactionalSpool, ExploratoryImmutableByteSource,
     ExploratoryTransactionalStore, M2Error, M2ErrorCode, M2Result, QvicCarrier,
     QvspParticipantBinding, SpoolCounters, SpoolCreateRequest, SpoolOperationResult, SpoolPurpose,
@@ -51,6 +54,9 @@ const PADDING_CAPACITIES: &[u64] = &[
 const PRIVATE_DER_PREFIX_HEX: &str = "3054020100300b060960864801650304040304428040";
 const SEALED_SUITE_ID: &str = "QV-CAPSULE-ML-KEM-1024-KMAC256-AES-256-GCM-RECORDS-v1";
 const SEALED_CONTEXT_ID: &str = "QV-SEALED-CAPSULE-CONTEXT-v1";
+const QVSP_PRELUDE_BYTES: usize = 184;
+/// The in-memory bound on a sealed plaintext: padding classes 1 to 5.
+pub const QVSP_LOCAL_MAXIMUM_BYTES: u64 = 16 * 1024 * 1024;
 type Aes256GcmNonce = Nonce<<Aes256Gcm as AeadCore>::NonceSize>;
 
 #[derive(Clone, Copy, Debug)]
@@ -1415,32 +1421,44 @@ pub(crate) fn prepare_authorized_qvcs_source_open(
     }
     let (shared, selected_digest) = trials.finish()?;
     let key_context = key_context_parts(&structure.header[..OUTER_CORE_BYTES], &selected_digest)?;
+    let (record_root, nonce_prefix) = carrier_keys(shared.as_slice(), &key_context, counters)?;
+    Ok(PreparedQvcsSourceOpen {
+        nonce_prefix,
+        record_root,
+        selected_digest,
+    })
+}
+
+/// The record root key and the 8-byte nonce prefix of a sealed carrier.
+type CarrierKeys = (Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>);
+
+fn carrier_keys(
+    shared: &[u8],
+    key_context: &[u8],
+    counters: &mut QvcsOpenCounters,
+) -> M2Result<CarrierKeys> {
     let record_root = kmac(
-        shared.as_slice(),
-        &key_context,
+        shared,
+        key_context,
         32,
         "QV-v3 sealed carrier record root",
         counters,
     )?;
     let iv_key = kmac(
-        shared.as_slice(),
-        &key_context,
+        shared,
+        key_context,
         32,
         "QV-v3 sealed carrier IV key",
         counters,
     )?;
     let nonce_prefix = kmac(
         iv_key.as_slice(),
-        &key_context,
+        key_context,
         8,
         "QV-v3 sealed carrier nonce prefix",
         counters,
     )?;
-    Ok(PreparedQvcsSourceOpen {
-        nonce_prefix,
-        record_root,
-        selected_digest,
-    })
+    Ok((record_root, nonce_prefix))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1641,6 +1659,259 @@ pub fn open_qvcs_source<
         counters,
         &mut cancel,
     )
+}
+
+/// The smallest padding class whose capacity holds the QVSP of an inner capsule of this length.
+pub fn qvsp_padded_size_class_for(inner_length: usize) -> M2Result<u16> {
+    let required = (inner_length as u64)
+        .checked_add(QVSP_PRELUDE_BYTES as u64)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    PADDING_CAPACITIES
+        .iter()
+        .position(|capacity| *capacity >= required)
+        .filter(|index| PADDING_CAPACITIES[*index] <= QVSP_LOCAL_MAXIMUM_BYTES)
+        .map(|index| index as u16 + 1)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))
+}
+
+const PERSONAL_BINDING: QvspParticipantBinding = QvspParticipantBinding {
+    participant_binding_kind: 0,
+    participant_set_reference_digest: [0; 64],
+    participant_id: [0; 32],
+};
+
+/// Write the padded sealed plaintext of an inner capsule for one recipient, with the personal
+/// participant binding. `padded_size_class_id` may name a larger class than the smallest fit, so
+/// that siblings and reseals share one size; it never names a smaller one.
+pub fn write_qvsp(
+    inner: &[u8],
+    padded_size_class_id: Option<u16>,
+    recipient_public_key_digest: &[u8; 64],
+) -> M2Result<Zeroizing<Vec<u8>>> {
+    if inner.is_empty() {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let smallest = qvsp_padded_size_class_for(inner.len())?;
+    let class = padded_size_class_id.unwrap_or(smallest);
+    if class == 0 {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let capacity = PADDING_CAPACITIES
+        .get(usize::from(class) - 1)
+        .copied()
+        .filter(|capacity| class >= smallest && *capacity <= QVSP_LOCAL_MAXIMUM_BYTES)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    let mut output = Zeroizing::new(vec![
+        0_u8;
+        usize::try_from(capacity).map_err(|_| M2Error::new(
+            M2ErrorCode::ResourceLimit
+        ))?
+    ]);
+    output[..4].copy_from_slice(b"QVSP");
+    output[4..6].copy_from_slice(&1_u16.to_be_bytes());
+    output[8..10].copy_from_slice(&3_u16.to_be_bytes());
+    output[10..12].copy_from_slice(&1_u16.to_be_bytes());
+    output[12..14].copy_from_slice(&1_u16.to_be_bytes());
+    output[14] = PERSONAL_BINDING.participant_binding_kind;
+    output[16..80].copy_from_slice(recipient_public_key_digest);
+    output[176..184].copy_from_slice(&(inner.len() as u64).to_be_bytes());
+    output[QVSP_PRELUDE_BYTES..QVSP_PRELUDE_BYTES + inner.len()].copy_from_slice(inner);
+    Ok(output)
+}
+
+struct SliceSource<'a>(&'a [u8]);
+
+impl ExploratoryImmutableByteSource for SliceSource<'_> {
+    fn total_byte_length(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_at(&mut self, offset: u64, output: &mut [u8]) -> Result<usize, ByteSourceError> {
+        let start = usize::try_from(offset).map_err(|_| ByteSourceError)?;
+        let end = start.checked_add(output.len()).ok_or(ByteSourceError)?;
+        output.copy_from_slice(self.0.get(start..end).ok_or(ByteSourceError)?);
+        Ok(output.len())
+    }
+}
+
+/// Seal a sealed-carrier inner capsule to one ML-KEM-1024 recipient (a raw 1,568-byte
+/// encapsulation key) as a QVCS carrier, with the personal participant binding. The inner capsule
+/// is verified first. `random_bytes` supplies the 32-byte carrier salt; the encapsulation draws its
+/// own randomness. The written carrier is decrypted again with the derived keys and its QVSP and
+/// inner capsule are read back through the reader's own pass before it is returned. A failure
+/// after the inputs are accepted is a provider failure.
+pub fn seal_qvcs(
+    inner: &[u8],
+    recipient_public_key: &[u8],
+    padded_size_class_id: Option<u16>,
+    random_bytes: impl FnOnce(&mut [u8]) -> M2Result<()>,
+    mut cancel: impl FnMut() -> bool,
+) -> M2Result<Zeroizing<Vec<u8>>> {
+    check_cancelled(&mut cancel)?;
+    let public_key: [u8; 1_568] = recipient_public_key
+        .try_into()
+        .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    ml_kem_1024::EncapsKey::try_from_bytes(public_key)
+        .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let recipient_digest = public_key_digest(&public_key)?;
+    verify_qvic_for_carrier(inner, QvicCarrier::Sealed(PERSONAL_BINDING), &mut cancel)?;
+    let plaintext = write_qvsp(inner, padded_size_class_id, &recipient_digest)?;
+    let mut salt = [0_u8; 32];
+    random_bytes(&mut salt)?;
+    check_cancelled(&mut cancel)?;
+    seal_written_qvsp(
+        inner.len(),
+        &plaintext,
+        &public_key,
+        &recipient_digest,
+        &salt,
+        &mut cancel,
+    )
+    .map_err(|error| match error.code() {
+        M2ErrorCode::Cancelled => error,
+        _ => M2Error::new(M2ErrorCode::ProviderFailure),
+    })
+}
+
+fn seal_written_qvsp(
+    inner_length: usize,
+    plaintext: &[u8],
+    public_key: &[u8; 1_568],
+    recipient_digest: &[u8; 64],
+    salt: &[u8; 32],
+    cancel: &mut impl FnMut() -> bool,
+) -> M2Result<Zeroizing<Vec<u8>>> {
+    let (ciphertext, shared) =
+        encapsulate(public_key).map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?;
+    let shared = Zeroizing::new(shared);
+    let class = PADDING_CAPACITIES
+        .iter()
+        .position(|capacity| *capacity == plaintext.len() as u64)
+        .map(|index| index as u16 + 1)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let record_count = plaintext.len().div_ceil(RECORD_MAXIMUM_BYTES);
+    let area = plaintext.len() + 24 * record_count;
+    // Exactly sized, so that no reallocation leaves a copy of plaintext behind.
+    let mut output = Zeroizing::new(Vec::with_capacity(HEADER_BYTES + area));
+    output.extend_from_slice(b"QVCS");
+    output.extend_from_slice(&3_u16.to_be_bytes());
+    output.extend_from_slice(&0_u16.to_be_bytes());
+    output.extend_from_slice(&1_u16.to_be_bytes());
+    output.extend_from_slice(&class.to_be_bytes());
+    output.extend_from_slice(&(record_count as u32).to_be_bytes());
+    output.extend_from_slice(&(RECORD_MAXIMUM_BYTES as u32).to_be_bytes());
+    output.extend_from_slice(&(plaintext.len() as u64).to_be_bytes());
+    output.extend_from_slice(&(area as u64).to_be_bytes());
+    output.extend_from_slice(&ciphertext);
+    output.extend_from_slice(salt);
+    let mut counters = QvcsOpenCounters::default();
+    let key_context = key_context_parts(&output[..OUTER_CORE_BYTES], recipient_digest)?;
+    let key_check = kmac(
+        shared.as_slice(),
+        &key_context,
+        32,
+        "QV-v3 sealed carrier key check",
+        &mut counters,
+    )?;
+    output.extend_from_slice(&key_check);
+    if output.len() != HEADER_BYTES {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let (record_root, nonce_prefix) = carrier_keys(shared.as_slice(), &key_context, &mut counters)?;
+    let header = output.to_vec();
+    for (index, record) in plaintext.chunks(RECORD_MAXIMUM_BYTES).enumerate() {
+        check_cancelled(cancel)?;
+        let index = u32::try_from(index).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        let key_input = record_context_parts(
+            &header,
+            index,
+            record.len(),
+            record_count,
+            "sealed-carrier-record-key-context/v1",
+        )?;
+        let record_key = kmac(
+            record_root.as_slice(),
+            &key_input,
+            32,
+            "QV-v3 sealed carrier record key",
+            &mut counters,
+        )?;
+        let aad = record_context_parts(
+            &header,
+            index,
+            record.len(),
+            record_count,
+            "sealed-carrier-record-aad/v1",
+        )?;
+        let mut nonce = Zeroizing::new([0_u8; 12]);
+        nonce[..8].copy_from_slice(nonce_prefix.as_slice());
+        nonce[8..].copy_from_slice(&index.to_be_bytes());
+        output.extend_from_slice(&index.to_be_bytes());
+        output.extend_from_slice(&(record.len() as u32).to_be_bytes());
+        let start = output.len();
+        output.extend_from_slice(record);
+        let tag = Aes256Gcm::new_from_slice(record_key.as_slice())
+            .map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?
+            .encrypt_inout_detached(
+                &Aes256GcmNonce::try_from(nonce.as_slice())
+                    .map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?,
+                &aad,
+                (&mut output[start..]).into(),
+            )
+            .map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))?;
+        output.extend_from_slice(&tag);
+    }
+
+    // Read the carrier back: framing, key check, both record passes' plaintext, the QVSP
+    // prelude, binding and padding, and the inner capsule, through the reader's own code.
+    let mut source = SliceSource(output.as_slice());
+    let structure = read_qvcs_source_structure_internal(&mut source, cancel)?;
+    let mut router = QvspStreamRouter::new(structure.padded_plaintext_length, inner_length)?;
+    let mut discard = |_: usize, _: &[u8], _: &mut _| -> M2Result<()> { Ok(()) };
+    decrypt_qvcs_source_pass(
+        &mut source,
+        &structure,
+        record_root.as_slice(),
+        nonce_prefix.as_slice(),
+        Some(&mut router),
+        &mut discard,
+        &mut counters,
+        cancel,
+    )?;
+    let pass = router.finish()?;
+    if !timing_safe_equal(&structure.header[OUTER_CORE_BYTES..], key_check.as_slice())
+        || !timing_safe_equal(
+            pass.recipient_public_key_digest.as_slice(),
+            recipient_digest,
+        )
+        || pass.binding != PERSONAL_BINDING
+    {
+        return fail(M2ErrorCode::ProviderFailure);
+    }
+    let StreamedQvicControl {
+        closure,
+        descriptor,
+        fragment,
+        share,
+    } = pass.control;
+    verify_streamed_qvic_control(
+        descriptor,
+        closure,
+        share,
+        StreamedQvfrMetadata {
+            block_count: fragment.block_count,
+            fragment_count: fragment.fragment_count,
+            fragment_digest: *fragment.fragment_digest,
+            fragment_index: fragment.fragment_index,
+            original_length: fragment.original_length,
+            recovery_count: fragment.recovery_count,
+            total_length: u64::try_from(fragment.total_length)
+                .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+        },
+        QvicCarrier::Sealed(pass.binding),
+        &mut *cancel,
+    )?;
+    Ok(output)
 }
 
 pub fn read_qvcs_structure(bytes: &[u8]) -> M2Result<QvcsResult<'_>> {
