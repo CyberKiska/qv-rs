@@ -17,11 +17,11 @@ pub use qvcl::{
     VerifiedQvclResult,
 };
 pub use qvcs::{
-    large_qvsp_class, open_qvcs_source, qvsp_padded_size_class_for, read_qvcs_structure,
-    read_qvcs_structure_source, recipient_public_key_digest, reseal_qvcs, seal_qvcs,
-    seal_qvcs_for_suite, write_qvsp,
-    QvcsCandidate, QvcsOpenCounters, QvcsResult, QvcsSourceResult, SourceBackedQvcsCapsule,
-    SourceBackedQvcsCapsuleInfo, QVSP_LOCAL_MAXIMUM_BYTES,
+    large_qvsp_class, large_sealed_carrier_bytes, open_qvcs_source, qvsp_padded_size_class_for,
+    read_qvcs_structure, read_qvcs_structure_source, recipient_public_key_digest, reseal_qvcs,
+    seal_qvcs, seal_qvcs_for_suite, write_qvsp, QvcsCandidate, QvcsOpenCounters, QvcsResult,
+    QvcsSourceResult, SourceBackedQvcsCapsule, SourceBackedQvcsCapsuleInfo,
+    QVSP_LOCAL_MAXIMUM_BYTES,
 };
 pub(crate) use qvcs::{seal_large_qvic, SliceSource};
 pub use qvct::{

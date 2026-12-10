@@ -406,6 +406,27 @@ pub fn check_streamed_transparent_kit<S: ExploratoryTransactionalStore>(
     intent: &RecoveryIntent,
     expected: &EntryFingerprint,
     admission: crate::v3::m2::LargeRecoveryAdmission,
+    create_store: impl FnMut() -> SpoolOperationResult<S>,
+    cancel: impl FnMut() -> bool,
+) -> M2Result<bool> {
+    check_streamed_kit(
+        sources,
+        intent,
+        expected,
+        admission,
+        None,
+        create_store,
+        cancel,
+    )
+}
+
+/// Run the bounded, authenticated transaction against independently fingerprinted input.
+pub fn check_streamed_kit<S: ExploratoryTransactionalStore>(
+    sources: &mut [&mut dyn ExploratoryImmutableByteSource],
+    intent: &RecoveryIntent,
+    expected: &EntryFingerprint,
+    admission: crate::v3::m2::LargeRecoveryAdmission,
+    key: Option<&SeedKey>,
     mut create_store: impl FnMut() -> SpoolOperationResult<S>,
     cancel: impl FnMut() -> bool,
 ) -> M2Result<bool> {
@@ -416,22 +437,45 @@ pub fn check_streamed_transparent_kit<S: ExploratoryTransactionalStore>(
         entry_count: 0,
         committed: false,
     };
-    let result = recover_qvct_sources_to_transactional_publication(
-        sources,
-        admission,
-        intent,
-        Stage11Limits {
-            maximum_rs_work_units: admission.maximum_work_units(),
-        },
-        || true,
-        |_| true,
-        |_, _| create_store(),
-        |_, _, out| getrandom::fill(out).map_err(|_| SpoolOperationError),
-        &mut publication,
-        |auth| auth.entry_count == 1,
-        &mut RecoveryPublicationCounters::default(),
-        cancel,
-    )?;
+    let limits = Stage11Limits {
+        maximum_rs_work_units: admission.maximum_work_units(),
+    };
+    let store = |_, _| create_store();
+    let random = |_, _, out: &mut [u8]| getrandom::fill(out).map_err(|_| SpoolOperationError);
+    let authorize = |auth: QvrpPublicationAuthorization| auth.entry_count == 1;
+    let mut counters = RecoveryPublicationCounters::default();
+    let result = match key {
+        Some(key) => recover_qvcs_sources_to_transactional_publication(
+            sources,
+            &[key.candidate()],
+            admission,
+            intent,
+            limits,
+            |_| true,
+            || true,
+            |_| true,
+            store,
+            random,
+            &mut publication,
+            authorize,
+            &mut counters,
+            cancel,
+        ),
+        None => recover_qvct_sources_to_transactional_publication(
+            sources,
+            admission,
+            intent,
+            limits,
+            || true,
+            |_| true,
+            store,
+            random,
+            &mut publication,
+            authorize,
+            &mut counters,
+            cancel,
+        ),
+    }?;
     Ok(result.publication.committed && publication.committed)
 }
 

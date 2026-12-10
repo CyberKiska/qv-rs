@@ -1736,6 +1736,13 @@ pub fn large_qvsp_class(inner_length: u64, floor: u16) -> M2Result<u16> {
         .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))
 }
 
+/// Complete size on disk for the admitted class of a prospective inner capsule.
+pub fn large_sealed_carrier_bytes(inner_length: u64, floor: u16) -> M2Result<u64> {
+    let class = large_qvsp_class(inner_length, floor)?;
+    let bytes = PADDING_CAPACITIES[usize::from(class) - 1];
+    Ok(bytes + 24 * bytes.div_ceil(RECORD_MAXIMUM_BYTES as u64) + HEADER_BYTES as u64)
+}
+
 /// Seal and verify a private, provisional QVCS store. No raw share or QVSP is written to it.
 pub(crate) fn seal_large_qvic(
     inner_length: u64,

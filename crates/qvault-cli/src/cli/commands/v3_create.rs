@@ -656,9 +656,9 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
     let (mode, profile) = resolve(&args)?;
     let multiple = profile == MULTI_ENTRY_PROFILE_ID;
     let large = args.resource_profile.is_some();
-    if large && (multiple || !matches!(mode, Mode::Transparent | Mode::Threshold)) {
+    if large && (multiple || mode == Mode::Custodian) {
         return Err(refuse(
-            "resource-limit: large creation supports single-entry transparent 2-of-3 kits",
+            "resource-limit: large creation supports single-entry owner-key or transparent 2-of-3 kits",
         ));
     }
     let (mut required, mut optional): (Vec<&str>, Vec<&str>) = match mode {
@@ -821,30 +821,63 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
                 "keyRef",
                 CONTROL_MAXIMUM_BYTES,
             )?)?;
+            let key_parent = &parents[parents.len() - 1];
+            let key_name = &key_output.as_ref().expect("owner-key output").1;
+            let admitted = if large {
+                report.insert("resourceProfile".into(), json!("large"));
+                Some(streamed::preflight(
+                    &layout[0].2,
+                    &capsule_parents,
+                    &pin_parents,
+                    Some((key_parent, key_name)),
+                    floor,
+                )?)
+            } else {
+                None
+            };
             let secret = read_backup_secrets(1)?.remove(0);
-            let (key_parent, key_name) = (
-                &parents[parents.len() - 1],
-                &key_output.as_ref().expect("owner-key output").1,
-            );
-            let result = owner_key(
-                OwnerKey {
-                    backup: &key_backup,
-                    reference: &key_ref,
-                    secret: &secret,
-                    parent: key_parent,
-                    name: key_name,
-                },
-                profile,
-                geometry,
-                floor,
-                &layout,
-                sources,
-                &capsule_parents,
-                &pin_parents,
-                &mut outputs,
-                &mut checks,
-            );
+            let key = OwnerKey {
+                backup: &key_backup,
+                reference: &key_ref,
+                secret: &secret,
+                parent: key_parent,
+                name: key_name,
+            };
+            let result = match admitted {
+                Some(admitted) => streamed::create(
+                    admitted,
+                    profile,
+                    mode,
+                    &layout[0],
+                    &capsule_parents,
+                    &pin_parents,
+                    &mut checks,
+                    &mut outputs,
+                    &mut readback,
+                    Some((&key, floor)),
+                ),
+                None => owner_key(
+                    key,
+                    profile,
+                    geometry,
+                    floor,
+                    &layout,
+                    sources,
+                    &capsule_parents,
+                    &pin_parents,
+                    &mut outputs,
+                    &mut checks,
+                ),
+            };
             report.insert("deliveryCheck".into(), checks.report());
+            if result.is_ok() {
+                if let Some(output) = outputs.0.iter().find(|v| v["kind"] == "protected-key") {
+                    report.insert(
+                        "keyBackupSha3_512".into(),
+                        output["keyBackupSha3_512"].clone(),
+                    );
+                }
+            }
             report.insert("custodyMode".into(), json!("owner-key"));
             report.insert(
                 "openingKeyConcentration".into(),
@@ -923,16 +956,21 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
         Mode::Transparent | Mode::Threshold => {
             let result = if large {
                 report.insert("resourceProfile".into(), json!("large"));
-                streamed::create(
-                    profile,
-                    mode,
-                    &layout[0],
-                    &capsule_parents,
-                    &pin_parents,
-                    &mut checks,
-                    &mut outputs,
-                    &mut readback,
-                )
+                streamed::preflight(&layout[0].2, &capsule_parents, &pin_parents, None, floor)
+                    .and_then(|admitted| {
+                        streamed::create(
+                            admitted,
+                            profile,
+                            mode,
+                            &layout[0],
+                            &capsule_parents,
+                            &pin_parents,
+                            &mut checks,
+                            &mut outputs,
+                            &mut readback,
+                            None,
+                        )
+                    })
             } else {
                 (|| -> Result<()> {
                     let entries = source_entries(&layout, &sources);
@@ -1060,6 +1098,55 @@ struct OwnerKey<'a> {
     name: &'a OsString,
 }
 
+impl OwnerKey<'_> {
+    fn unlock(&self) -> Result<SeedKey> {
+        let owner = SeedKey::from_seed(&*open_ml_kem_1024_seed_backup(self.backup, self.secret)?)?;
+        if owner.reference() != *self.reference {
+            return Err(anyhow!("key reference mismatch"));
+        }
+        Ok(owner)
+    }
+    fn reopen(&self, backup_path: &Path, expected: &[u8]) -> Result<SeedKey> {
+        let bytes = read_bounded_control(backup_path, "protected-key", PKCS8_BACKUP_BYTES as u64)?;
+        if bytes.as_slice() != expected {
+            return Err(anyhow!("protected key bytes changed"));
+        }
+        let reopened = SeedKey::from_seed(&*open_ml_kem_1024_seed_backup(&bytes, self.secret)?)?;
+        if reopened.reference() != *self.reference {
+            return Err(anyhow!("protected key readback mismatch"));
+        }
+        Ok(reopened)
+    }
+    fn publish(&self, outputs: &mut Outputs, protected: &[u8]) -> Result<PathBuf> {
+        let backup_path = outputs.publish(
+            "protected-key",
+            self.parent,
+            self.name,
+            protected,
+            Some(json!({"keyBackupSha3_512":to_hex(&sha3_512(protected))})),
+        )?;
+        drop(self.reopen(&backup_path, protected)?);
+        let mut reference_name = self.name.clone();
+        reference_name.push(".public-ref.json");
+        let reference_path = outputs.publish(
+            "public-key-reference",
+            self.parent,
+            &reference_name,
+            &reference_bytes(self.reference)?,
+            None,
+        )?;
+        let readback = public_key_reference(&read_bounded_control(
+            &reference_path,
+            "public-key-reference",
+            CONTROL_MAXIMUM_BYTES,
+        )?)?;
+        if readback != *self.reference {
+            return Err(anyhow!("public reference readback mismatch"));
+        }
+        Ok(backup_path)
+    }
+}
+
 /// Owner-key mode: every capsule sealed to the owner's key. The creator recovers the whole kit
 /// with that key before writing; it delivers the capsules, the key re-sealed under the same
 /// secret with its public reference, and the pins; then it reopens the delivered key and
@@ -1078,10 +1165,7 @@ fn owner_key(
     checks: &mut Checks<'_>,
 ) -> Result<()> {
     let entries = source_entries(layout, &sources);
-    let owner = SeedKey::from_seed(&*open_ml_kem_1024_seed_backup(key.backup, key.secret)?)?;
-    if owner.reference() != *key.reference {
-        return Err(anyhow!("key reference mismatch"));
-    }
+    let owner = key.unlock()?;
     let recipients = vec![owner.public_key(); usize::from(geometry.1)];
     let (kit, intent) = create_kit(
         profile,
@@ -1108,33 +1192,7 @@ fn owner_key(
     }
     drop(sources);
     publish_capsules(outputs, &kit, capsule_parents, true, |_| None, &mut [0; 2])?;
-    let backup_path = outputs.publish("protected-key", key.parent, key.name, &protected, None)?;
-    let reopen = || -> Result<SeedKey> {
-        let bytes = read_bounded_control(&backup_path, "protected-key", PKCS8_BACKUP_BYTES as u64)?;
-        let reopened = SeedKey::from_seed(&*open_ml_kem_1024_seed_backup(&bytes, key.secret)?)?;
-        if reopened.reference() != *key.reference {
-            return Err(anyhow!("protected key readback mismatch"));
-        }
-        Ok(reopened)
-    };
-    drop(reopen()?);
-    let mut reference_name = key.name.clone();
-    reference_name.push(".public-ref.json");
-    let reference_path = outputs.publish(
-        "public-key-reference",
-        key.parent,
-        &reference_name,
-        &reference_bytes(key.reference)?,
-        None,
-    )?;
-    let readback = public_key_reference(&read_bounded_control(
-        &reference_path,
-        "public-key-reference",
-        CONTROL_MAXIMUM_BYTES,
-    )?)?;
-    if readback != *key.reference {
-        return Err(anyhow!("public reference readback mismatch"));
-    }
+    let backup_path = key.publish(outputs, &protected)?;
     outputs.pins(pins, &kit.recovery_intent)?;
     let delivered = outputs.capsule_paths();
     if delivered.len() != kit.capsules.len() {
@@ -1142,7 +1200,7 @@ fn owner_key(
     }
     drop(kit);
     // Every check reads the delivered files again, with the delivered key.
-    let delivered_key = reopen()?;
+    let delivered_key = key.reopen(&backup_path, &protected)?;
     if !checks.run(|positions| {
         recover_files(
             &delivered,

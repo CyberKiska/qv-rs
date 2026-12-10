@@ -799,7 +799,7 @@ fn reshare_changes_the_geometry_under_a_signed_continuity_receipt() {
 }
 
 #[test]
-fn large_creator_accepts_only_admitted_transparent_kits_and_restores_above_the_ordinary_cap() {
+fn large_transparent_creator_restores_above_the_ordinary_cap_and_refuses_oversized_inputs() {
     let scratch = Scratch::new("streamed");
     let (source, expected) = source(&scratch, "source.bin", 2_000_001);
     let targets = pins(&scratch, "large");
@@ -808,14 +808,6 @@ fn large_creator_accepts_only_admitted_transparent_kits_and_restores_above_the_o
         "pinOutputs":targets,"source":source});
     let config = scratch.config("config.json", &request);
     let large = ["--custody", "transparent", "--resource-profile", "large"];
-    let (owner, ok) = create(&["--resource-profile", "large"], &config, None);
-    assert!(
-        !ok && owner["error"]
-            .as_str()
-            .unwrap_or("")
-            .contains("large creation")
-    );
-    assert_eq!(fs::read_dir(&caps).unwrap().count(), 0);
     let (report, ok) = create(&large, &config, None);
     if !qualified() {
         assert!(
@@ -866,4 +858,77 @@ fn large_creator_accepts_only_admitted_transparent_kits_and_restores_above_the_o
     assert!(!ok, "{report}");
     assert_eq!(fs::read_dir(rejected).unwrap().count(), 0);
     assert!(pin_refused.iter().all(|pin| !pin.exists()));
+}
+
+#[test]
+fn large_owner_key_admits_all_paths_before_fd3_and_recovers_with_delivered_backup() {
+    if !qualified() {
+        return;
+    }
+    let scratch = Scratch::new("large-owner");
+    let key = scratch.dir("key").join("owner.p8");
+    let provision = scratch.config("key.json", &json!({"keyBackupOutput":key}));
+    assert!(
+        qv(
+            &["v3", "provision-key", "--config", text(&provision)],
+            Some(SECRET)
+        )
+        .1
+    );
+    let (source, expected) = source(&scratch, "single.bin", 2_000_001);
+    let backup = scratch.dir("retained").join("owner.p8");
+    let caps = scratch.dir("caps");
+    let targets = pins(&scratch, "owner");
+    let config = scratch.config("kit.json", &json!({"acknowledgeIndependentRetention":true,"capsuleDirectory":caps,"keyBackup":key,"keyBackupOutput":backup,"keyRef":with(&key,".public-ref.json"),"pinOutputs":targets,"source":source,"mediaType":null,"logicalName":"entry"}));
+    let large = ["--resource-profile", "large"];
+    fs::write(&targets[1], b"existing").unwrap();
+    let (rejected, ok) = create(&large, &config, None);
+    assert!(
+        !ok && rejected["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("destination already exists")),
+        "{rejected}"
+    );
+    assert_eq!(fs::read(&targets[1]).unwrap(), b"existing");
+    assert!(!backup.exists() && fs::read_dir(&caps).unwrap().count() == 0);
+    fs::remove_file(&targets[1]).unwrap();
+    let (report, ok) = create(&large, &config, Some(SECRET));
+    assert!(ok && report["kitComplete"] == true, "{report:#}");
+    assert_eq!(report["resourceProfile"], "large");
+    assert_eq!(report["deliveryCheck"]["planned"], 3);
+    assert_eq!(
+        report["keyBackupSha3_512"],
+        qvault_core::bytes::to_hex(&qvault_core::hash::sha3_512(&fs::read(&backup).unwrap()))
+    );
+    assert_committed(&report, 7);
+    let files = capsules(&report);
+    let sizes: Vec<_> = files
+        .iter()
+        .map(|path| fs::metadata(path).unwrap().len())
+        .collect();
+    assert!(sizes[0] > 1_000_000 && sizes.iter().all(|n| *n == sizes[0]));
+    let out = scratch.0.join("restored");
+    let reference = with(&backup, ".public-ref.json");
+    let (report, ok) = qv(
+        &[
+            "v3",
+            "restore",
+            "--resource-profile",
+            "large",
+            "--intent",
+            text(&targets[1]),
+            "--output",
+            text(&out),
+            "--key-backup",
+            text(&backup),
+            "--key-ref",
+            text(&reference),
+            "--capsule",
+            &files[0],
+            &files[2],
+        ],
+        Some(SECRET),
+    );
+    assert!(ok, "{report}");
+    assert_eq!(fs::read(out).unwrap(), expected);
 }
