@@ -8,3 +8,4 @@ pub mod m2;
 pub mod merkle;
 pub mod qenc;
 pub mod release_evidence;
+pub mod reshare;

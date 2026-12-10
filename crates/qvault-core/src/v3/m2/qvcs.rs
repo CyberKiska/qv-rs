@@ -10,6 +10,7 @@ use crate::bytes::timing_safe_equal;
 use crate::kdf::kmac256;
 use crate::manifest::jcs::canonicalize_json_to_bytes;
 use crate::mlkem::{decapsulate, encapsulate};
+use crate::v3::archive_objects::archive_state::PROFILE_ID as ARCHIVE_STATE_PROFILE_ID;
 use crate::v3::digest::{
     digest_hash_frame, encode_hash_frame, HashField, HashFieldValue, PAYLOAD_FRAGMENT_ID,
     PUBLIC_KEY_REFERENCE,
@@ -1226,6 +1227,7 @@ fn decrypt_qvcs_source_pass<
     nonce_prefix: &[u8],
     mut router: Option<&mut QvspStreamRouter>,
     route_fragment: &mut F,
+    mut collected: Option<&mut Zeroizing<Vec<u8>>>,
     counters: &mut QvcsOpenCounters,
     cancel: &mut C,
 ) -> M2Result<[u8; 64]> {
@@ -1315,6 +1317,13 @@ fn decrypt_qvcs_source_pass<
         check_cancelled(cancel)?;
         if let Some(router) = router.as_deref_mut() {
             router.push(plaintext.as_slice(), route_fragment, cancel)?;
+        }
+        // Only into the capacity reserved for the whole padded plaintext: never reallocated.
+        if let Some(output) = collected.as_deref_mut() {
+            if plaintext.len() > output.capacity() - output.len() {
+                return fail(M2ErrorCode::ResourceLimit);
+            }
+            output.extend_from_slice(plaintext.as_slice());
         }
     }
     if source.total_byte_length() != structure.total_byte_length {
@@ -1503,6 +1512,7 @@ pub(crate) fn complete_authorized_qvcs_source_open<
         prepared.nonce_prefix.as_slice(),
         None,
         &mut discard_fragment,
+        None,
         counters,
         cancel,
     ))?);
@@ -1545,6 +1555,7 @@ pub(crate) fn complete_authorized_qvcs_source_open<
             prepared.nonce_prefix.as_slice(),
             Some(&mut second_router),
             &mut stage_fragment,
+            None,
             counters,
             cancel,
         )
@@ -1785,6 +1796,98 @@ pub fn seal_qvcs(
     })
 }
 
+/// Contract 7.7 rotation: open one personal sealed carrier of the ordinary archive state with
+/// `candidates`, authenticate its inner capsule and check its cohort against the pin, then seal
+/// the same inner capsule to another key in the same padding class, so the visible size does
+/// not change. The old carrier is only read. Failing to open is one coarse class; a foreign
+/// cohort is `Unanchored`; another archive-state profile or the same key is
+/// `PolicyIneligible`.
+pub fn reseal_qvcs(
+    bytes: &[u8],
+    candidates: &[QvcsCandidate<'_>],
+    expected_cohort_digest: &[u8; 64],
+    recipient_public_key: &[u8],
+    random_bytes: impl FnOnce(&mut [u8]) -> M2Result<()>,
+    mut cancel: impl FnMut() -> bool,
+) -> M2Result<Zeroizing<Vec<u8>>> {
+    check_cancelled(&mut cancel)?;
+    if bytes.len() > LOCAL_MAXIMUM_BYTES {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let mut source = SliceSource(bytes);
+    let structure = read_qvcs_source_structure_internal(&mut source, &mut cancel)?;
+    let mut counters = QvcsOpenCounters::default();
+    let normalized = NormalizedQvcsCandidates(normalize_candidates(candidates, &mut counters)?);
+    let prepared =
+        prepare_authorized_qvcs_source_open(&structure, &normalized, &mut counters, &mut cancel)?;
+    let padded = usize::try_from(structure.padded_plaintext_length)
+        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    let mut plaintext = Zeroizing::new(Vec::new());
+    plaintext
+        .try_reserve_exact(padded)
+        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    let mut router = QvspStreamRouter::new(structure.padded_plaintext_length, padded)?;
+    let mut discard = |_: usize, _: &[u8], _: &mut _| -> M2Result<()> { Ok(()) };
+    let opened = coarsen_source_open((|| {
+        decrypt_qvcs_source_pass(
+            &mut source,
+            &structure,
+            prepared.record_root.as_slice(),
+            prepared.nonce_prefix.as_slice(),
+            Some(&mut router),
+            &mut discard,
+            Some(&mut plaintext),
+            &mut counters,
+            &mut cancel,
+        )?;
+        let pass = router.finish()?;
+        if plaintext.len() != padded
+            || !timing_safe_equal(
+                pass.recipient_public_key_digest.as_slice(),
+                &prepared.selected_digest,
+            )
+        {
+            return fail(M2ErrorCode::LockedOrCorrupt);
+        }
+        Ok(pass)
+    })())?;
+    // The router has checked the prelude, the padding and that the inner length fits.
+    let inner_length = u64::from_be_bytes(plaintext[176..184].try_into().expect("prelude"));
+    let inner = &plaintext[QVSP_PRELUDE_BYTES..QVSP_PRELUDE_BYTES + inner_length as usize];
+    let verified =
+        verify_qvic_for_carrier(inner, QvicCarrier::Sealed(opened.binding), &mut cancel)?;
+    if verified.capsule.descriptor["cohortRef"]["digestValue"].as_str()
+        != Some(hex::encode(expected_cohort_digest).as_str())
+    {
+        return fail(M2ErrorCode::Unanchored);
+    }
+    let profile = verified
+        .closure
+        .records
+        .iter()
+        .find(|record| record.reference["objectType"] == "archive-state")
+        .and_then(|record| record.value["archiveStateProfileId"].as_str());
+    let target = recipient_public_key_digest(recipient_public_key)?;
+    if profile != Some(ARCHIVE_STATE_PROFILE_ID)
+        || opened.binding != PERSONAL_BINDING
+        || timing_safe_equal(&target, opened.recipient_public_key_digest.as_slice())
+    {
+        return fail(M2ErrorCode::PolicyIneligible);
+    }
+    let class = PADDING_CAPACITIES
+        .iter()
+        .position(|capacity| *capacity == structure.padded_plaintext_length)
+        .map(|index| index as u16 + 1)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    seal_qvcs(
+        inner,
+        recipient_public_key,
+        Some(class),
+        random_bytes,
+        cancel,
+    )
+}
+
 fn seal_written_qvsp(
     inner_length: usize,
     plaintext: &[u8],
@@ -1887,6 +1990,7 @@ fn seal_written_qvsp(
         nonce_prefix.as_slice(),
         Some(&mut router),
         &mut discard,
+        None,
         &mut counters,
         cancel,
     )?;

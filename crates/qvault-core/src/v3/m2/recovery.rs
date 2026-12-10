@@ -40,7 +40,7 @@ use super::{
     SpoolCounters, SpoolCreateRequest, SpoolOperationResult, SpoolPurpose, VerifiedQvicResult,
 };
 
-#[cfg(test)]
+/// The in-memory reconstruction bound: one mebibyte of QVPL frame.
 const QVPL_LOCAL_MAXIMUM_BYTES: usize = 1024 * 1024;
 const SOURCE_RECOVERY_QVPL_MAXIMUM_BYTES: u64 = 17 * 1024 * 1024;
 const TRACKED_LIVE_SECRET_MAXIMUM_BYTES: u64 = 9 * 1024 * 1024;
@@ -144,6 +144,11 @@ impl RecoveryIntent {
 
     pub fn expected_cohort_ref(&self) -> TypedReference {
         TypedReference::from_digest("custody-cohort", &self.expected_cohort_digest)
+    }
+
+    /// The archive-state profile the pin names, if any.
+    pub fn archive_state_profile_id(&self) -> Option<&'static str> {
+        self.profile
     }
 
     pub fn requires_deep_archive(&self) -> bool {
@@ -556,8 +561,9 @@ fn context(verified: &VerifiedQvicResult<'_>) -> M2Result<RecoveryContext> {
     })
 }
 
-#[cfg(test)]
-fn reconstruct_qvpl(
+/// In-memory Reed-Solomon reconstruction of a QVPL frame from authenticated fragments, every
+/// fragment beyond the basis checked against it.
+pub(crate) fn reconstruct_qvpl(
     fragments: &[super::QvfrResult<'_>],
     maximum_work_units: u64,
     cancel: &mut impl FnMut() -> bool,
@@ -694,7 +700,8 @@ fn shamir_evaluate(shares: &[QvshResult<'_>], target: u8, byte: usize) -> u8 {
     result
 }
 
-fn reconstruct_secret(
+/// Shamir reconstruction from authenticated shares, every share beyond the threshold checked.
+pub(crate) fn reconstruct_secret(
     shares: &[QvshResult<'_>],
     threshold: u8,
     cancel: &mut impl FnMut() -> bool,

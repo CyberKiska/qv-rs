@@ -321,9 +321,77 @@ pub fn create_personal_kit(
         .reference;
     check(&mut cancel)?;
 
-    let shares = write_qvsh_set(&recovery_secret, threshold, capsules, &mut random_bytes)?;
+    let envelope_reference =
+        TypedReference::from_digest(envelope.identity.object_type, &envelope.identity.digest);
+    let kit = emit_cohort(
+        &ArchiveObjects {
+            archive_hex: &archive_hex,
+            profile,
+            state: &state,
+            state_bytes: &state_bytes,
+            route: &route,
+            route_bytes: &route_bytes,
+            envelope: &envelope_reference,
+            envelope_bytes: &envelope.bytes,
+            payload: &payload.bytes,
+        },
+        &recovery_secret,
+        threshold,
+        capsules,
+        0,
+        &distribution_nonce,
+        disclosure,
+        &mut random_bytes,
+        &mut cancel,
+    );
     drop(recovery_secret);
-    let fragments = write_qvfr_set(&payload.bytes, threshold, capsules, &mut cancel)?;
+    kit
+}
+
+/// The objects a cohort shares with its archive: written once at creation, copied unchanged
+/// into a reshared cohort.
+#[derive(Clone, Copy)]
+pub(crate) struct ArchiveObjects<'a> {
+    pub(crate) archive_hex: &'a str,
+    pub(crate) profile: &'a str,
+    pub(crate) state: &'a TypedReference,
+    pub(crate) state_bytes: &'a [u8],
+    pub(crate) route: &'a TypedReference,
+    pub(crate) route_bytes: &'a [u8],
+    pub(crate) envelope: &'a TypedReference,
+    pub(crate) envelope_bytes: &'a [u8],
+    /// The encrypted payload frame that the fragments carry.
+    pub(crate) payload: &'a [u8],
+}
+
+/// Split the recovery secret and the payload frame into one cohort of `capsules` capsules at
+/// share epoch `share_epoch`, write its closure and every inner capsule, and carry each as
+/// `disclosure` says.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_cohort(
+    objects: &ArchiveObjects<'_>,
+    recovery_secret: &Zeroizing<[u8; 32]>,
+    threshold: u8,
+    capsules: u8,
+    share_epoch: u8,
+    distribution_nonce: &str,
+    disclosure: &Disclosure<'_>,
+    mut random_bytes: impl FnMut(&mut [u8]) -> M2Result<()>,
+    mut cancel: impl FnMut() -> bool,
+) -> M2Result<PersonalKit> {
+    let ArchiveObjects {
+        archive_hex,
+        profile,
+        state,
+        state_bytes,
+        route,
+        route_bytes,
+        envelope: envelope_reference,
+        envelope_bytes,
+        payload,
+    } = *objects;
+    let shares = write_qvsh_set(recovery_secret, threshold, capsules, &mut random_bytes)?;
+    let fragments = write_qvfr_set(payload, threshold, capsules, &mut cancel)?;
     let mut leaves = Vec::with_capacity(usize::from(capsules));
     for (index, (share, fragment)) in shares.iter().zip(&fragments).enumerate() {
         leaves.push(json!({
@@ -340,7 +408,7 @@ pub fn create_personal_kit(
             "shareCoordinate": index + 1,
             "shareDigest": typed("recovery-share", &read_qvsh(share.as_slice())?.share_digest),
             "shareLength": share.len(),
-            "stateRef": reference(&state),
+            "stateRef": reference(state),
         }));
     }
     let leaf_bytes = leaves.iter().map(canonical).collect::<M2Result<Vec<_>>>()?;
@@ -356,7 +424,7 @@ pub fn create_personal_kit(
         "indexProfileId": "QV-CONTIGUOUS-CAPSULE-INDEX-v1",
         "outputCardinality": capsules,
         "participantSetRef": null,
-        "recoveryRouteRef": reference(&route),
+        "recoveryRouteRef": reference(route),
         "recoverySecretProfileId": RECOVERY_SECRET_PROFILE_ID,
         "rootDescriptor": {
             "hashAlgorithmId": merkle.descriptor.hash_algorithm_id,
@@ -366,10 +434,10 @@ pub fn create_personal_kit(
         },
         "schema": "quantum-vault-custody-cohort/v3",
         "shareCount": capsules,
-        "shareEpoch": 0,
+        "shareEpoch": share_epoch,
         "shareProfileId": SHARE_PROFILE_ID,
         "shareThreshold": threshold,
-        "stateRef": reference(&state),
+        "stateRef": reference(state),
         "version": 3,
     }))?;
     let cohort = read_custody_cohort(&cohort_bytes)
@@ -378,13 +446,11 @@ pub fn create_personal_kit(
         .reference;
 
     // Records are ordered bytewise by object type, digest algorithm and digest value.
-    let envelope_reference =
-        TypedReference::from_digest(envelope.identity.object_type, &envelope.identity.digest);
     let mut records = [
-        (&state, state_bytes.as_slice()),
+        (state, state_bytes),
         (&cohort, cohort_bytes.as_slice()),
-        (&envelope_reference, envelope.bytes.as_slice()),
-        (&route, route_bytes.as_slice()),
+        (envelope_reference, envelope_bytes),
+        (route, route_bytes),
     ];
     records.sort_by(|(left, _), (right, _)| {
         (
@@ -401,9 +467,9 @@ pub fn create_personal_kit(
     let inventory: Vec<Value> = records.iter().map(|(value, _)| reference(value)).collect();
     let roots = json!([
         { "reference": reference(&cohort), "role": "cohort" },
-        { "reference": reference(&envelope_reference), "role": "envelope" },
-        { "reference": reference(&route), "role": "recovery-route" },
-        { "reference": reference(&state), "role": "state" },
+        { "reference": reference(envelope_reference), "role": "envelope" },
+        { "reference": reference(route), "role": "recovery-route" },
+        { "reference": reference(state), "role": "state" },
     ]);
     let closure_bytes = canonical(&json!({
         "archiveId": archive_hex,
@@ -439,7 +505,10 @@ pub fn create_personal_kit(
             .map(hex::encode)
             .collect::<Vec<_>>()
     });
-    let descriptor_profile = if listed.is_some() {
+    // A reshared cohort's capsules name the reshare; an inventory cohort's list its leaves.
+    let descriptor_profile = if share_epoch != 0 {
+        "QV-PERSONAL-RESHARED-CAPSULE-v1"
+    } else if listed.is_some() {
         INVENTORY_DESCRIPTOR_PROFILE_ID
     } else {
         "QV-INNER-CAPSULE-v1"
@@ -455,7 +524,7 @@ pub fn create_personal_kit(
             "merkleProofHex": hex::encode(&merkle.proofs[index]),
             "packageSnapshotRef": snapshot_ref,
             "profileId": descriptor_profile,
-            "recoveryRouteRef": reference(&route),
+            "recoveryRouteRef": reference(route),
             "schema": "quantum-vault-inner-capsule-descriptor/v3",
             "shareProfileId": SHARE_PROFILE_ID,
             "version": 3,

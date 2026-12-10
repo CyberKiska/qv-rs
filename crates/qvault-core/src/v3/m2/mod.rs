@@ -18,9 +18,9 @@ pub use qvcl::{
 pub(crate) use qvcs::SliceSource;
 pub use qvcs::{
     open_qvcs_source, qvsp_padded_size_class_for, read_qvcs_structure, read_qvcs_structure_source,
-    recipient_public_key_digest, seal_qvcs, write_qvsp, QvcsCandidate, QvcsOpenCounters,
-    QvcsResult, QvcsSourceResult, SourceBackedQvcsCapsule, SourceBackedQvcsCapsuleInfo,
-    QVSP_LOCAL_MAXIMUM_BYTES,
+    recipient_public_key_digest, reseal_qvcs, seal_qvcs, write_qvsp, QvcsCandidate,
+    QvcsOpenCounters, QvcsResult, QvcsSourceResult, SourceBackedQvcsCapsule,
+    SourceBackedQvcsCapsuleInfo, QVSP_LOCAL_MAXIMUM_BYTES,
 };
 pub use qvct::{
     read_qvct, read_qvct_source, read_qvct_structure, verify_qvct_source, write_qvct, QvctResult,
@@ -46,6 +46,7 @@ pub use recovery::{
     RecoveryPublicationCounters, RecoveryPublicationResult, Stage10Counters, Stage11Counters,
     Stage11Limits,
 };
+pub(crate) use recovery::{reconstruct_qvpl, reconstruct_secret};
 pub use recovery_preflight::RecoveryPreflightCounters;
 pub use spool::{
     create_exploratory_encrypted_transactional_spool, encode_local_spool_record_aad,
@@ -241,7 +242,7 @@ fn usize_length(value: u64, maximum: u64) -> M2Result<usize> {
     usize::try_from(value).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))
 }
 
-fn exact_fields(value: &serde_json::Value, fields: &[&str]) -> M2Result<()> {
+pub(crate) fn exact_fields(value: &serde_json::Value, fields: &[&str]) -> M2Result<()> {
     crate::v3::format::assert_closed_object(value, fields, &[]).map_err(map_decoder)
 }
 
@@ -258,7 +259,7 @@ fn exact_string(value: &serde_json::Value, name: &str, expected: &str) -> M2Resu
     Ok(())
 }
 
-fn typed_reference(value: &serde_json::Value, object_type: &str) -> M2Result<()> {
+pub(crate) fn typed_reference(value: &serde_json::Value, object_type: &str) -> M2Result<()> {
     const FIELDS: &[&str] = &["digestAlgorithm", "digestValue", "objectType"];
     exact_fields(value, FIELDS)?;
     let digest = member(value, "digestValue")?

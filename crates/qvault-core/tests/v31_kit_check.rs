@@ -3,7 +3,7 @@
 //! different source bytes do not.
 use qvault_core::v3::create::{create_personal_kit, CreationEntry, Disclosure, PersonalKit};
 use qvault_core::v3::kit_check::{recovers_entries, self_check_subsets, SeedKey};
-use qvault_core::v3::m2::{M2ErrorCode, M2Result, RecoveryIntent};
+use qvault_core::v3::m2::{reseal_qvcs, M2ErrorCode, M2Result, RecoveryIntent};
 
 fn random_seed() -> [u8; 64] {
     let mut seed = [0_u8; 64];
@@ -161,4 +161,127 @@ fn sealed_kits_recover_under_their_own_key_only() {
     let delivered = pick(&kit.capsules, &[0, 1, 2, 3]);
     assert!(!recovers_entries(&delivered, &pin, Some(&throwaway), &single, || false).unwrap());
     assert_eq!(throwaway.seed().len(), 64);
+}
+
+#[test]
+fn a_reseal_moves_one_carrier_to_another_key_in_the_same_class() {
+    let bytes: Vec<u8> = (0..20_000_u32).map(|i| (i % 251) as u8).collect();
+    let entries = [CreationEntry {
+        logical_name: "recovered.bin",
+        media_type: "application/octet-stream",
+        bytes: &bytes,
+    }];
+    let owner = SeedKey::from_seed(&random_seed()).unwrap();
+    let next = SeedKey::from_seed(&random_seed()).unwrap();
+    let recipients = [owner.public_key(); 3];
+    let sealed = Disclosure::Sealed {
+        recipients: &recipients,
+        self_check: None,
+        padding_floor_class_id: 2,
+    };
+    let (kit, pin) = create("QV-ARCHIVE-STATE-v1", 2, 3, &entries, &sealed);
+    let cohort: [u8; 64] = qvault_core::bytes::from_hex(&pin.expected_cohort_ref().digest_value)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let draw = |output: &mut [u8]| -> M2Result<()> {
+        getrandom::fill(output).unwrap();
+        Ok(())
+    };
+    let moved = reseal_qvcs(
+        &kit.capsules[0],
+        &[owner.candidate()],
+        &cohort,
+        next.public_key(),
+        draw,
+        || false,
+    )
+    .unwrap();
+    assert_eq!(moved.len(), kit.capsules[0].len());
+    assert_ne!(moved[..], kit.capsules[0][..]);
+    // Only the new key opens it: moving it back needs that key, and the result recovers.
+    assert!(reseal_qvcs(
+        &moved,
+        &[owner.candidate()],
+        &cohort,
+        owner.public_key(),
+        draw,
+        || false
+    )
+    .is_err());
+    let back = reseal_qvcs(
+        &moved,
+        &[next.candidate()],
+        &cohort,
+        owner.public_key(),
+        draw,
+        || false,
+    )
+    .unwrap();
+    let pair = [back.as_slice(), kit.capsules[2].as_slice()];
+    assert!(recovers_entries(&pair, &pin, Some(&owner), &entries, || false).unwrap());
+
+    let code = |result: M2Result<zeroize::Zeroizing<Vec<u8>>>| result.err().map(|e| e.code());
+    let mut foreign = cohort;
+    foreign[0] ^= 1;
+    let source = &kit.capsules[1];
+    assert_eq!(
+        code(reseal_qvcs(
+            source,
+            &[owner.candidate()],
+            &foreign,
+            next.public_key(),
+            draw,
+            || false
+        )),
+        Some(M2ErrorCode::Unanchored)
+    );
+    assert_eq!(
+        code(reseal_qvcs(
+            source,
+            &[owner.candidate()],
+            &cohort,
+            owner.public_key(),
+            draw,
+            || false
+        )),
+        Some(M2ErrorCode::PolicyIneligible)
+    );
+    assert_eq!(
+        code(reseal_qvcs(
+            source,
+            &[next.candidate()],
+            &cohort,
+            next.public_key(),
+            draw,
+            || false
+        )),
+        Some(M2ErrorCode::LockedOrCorrupt)
+    );
+    // A multi-entry kit is not rotated in this release, as in the JavaScript reader.
+    // Entries in name order, as the CLI sorts them.
+    let two = [
+        CreationEntry {
+            logical_name: "b.bin",
+            ..entries[0]
+        },
+        entries[0],
+    ];
+    let (multi, multi_pin) = create("QV-PERSONAL-MULTI-ENTRY-v1", 2, 3, &two, &sealed);
+    let multi_cohort: [u8; 64] =
+        qvault_core::bytes::from_hex(&multi_pin.expected_cohort_ref().digest_value)
+            .unwrap()
+            .try_into()
+            .unwrap();
+    assert_eq!(
+        code(reseal_qvcs(
+            &multi.capsules[0],
+            &[owner.candidate()],
+            &multi_cohort,
+            next.public_key(),
+            draw,
+            || false
+        )),
+        Some(M2ErrorCode::PolicyIneligible)
+    );
 }

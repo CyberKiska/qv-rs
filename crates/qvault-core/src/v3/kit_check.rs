@@ -145,7 +145,8 @@ impl SeedKey {
             .expect("the seed is the last 64 bytes")
     }
 
-    fn candidate(&self) -> QvcsCandidate<'_> {
+    /// The candidate the M2 opener takes: this key's seed-only encoding and its claimed digest.
+    pub fn candidate(&self) -> QvcsCandidate<'_> {
         QvcsCandidate {
             claimed_public_key_digest: self.digest,
             kem_suite_id: "ML-KEM-1024-FIPS203-v1",
@@ -218,9 +219,11 @@ impl ExploratoryTransactionalStore for MemoryStore {
     }
 }
 
-/// Receives the recovered entries and compares them with the source, byte for byte.
+/// Receives the recovered entries and compares them with the source, byte for byte; without a
+/// source it checks only that every announced entry arrives whole, then discards it.
 struct Comparison<'a> {
-    expected: &'a [CreationEntry<'a>],
+    expected: Option<&'a [CreationEntry<'a>]>,
+    entry_count: usize,
     committed: bool,
 }
 
@@ -237,12 +240,17 @@ impl ExploratoryQvrpStagedPublication for Comparison<'_> {
         &mut self,
         authorization: QvrpPublicationAuthorization,
     ) -> SpoolOperationResult<usize> {
-        let total: usize = self.expected.iter().map(|entry| entry.bytes.len()).sum();
-        if authorization.entry_count as usize != self.expected.len()
-            || authorization.aggregate_entry_bytes != total as u64
-        {
+        let count = authorization.entry_count as usize;
+        if let Some(expected) = self.expected {
+            let total: usize = expected.iter().map(|entry| entry.bytes.len()).sum();
+            if count != expected.len() || authorization.aggregate_entry_bytes != total as u64 {
+                return Err(SpoolOperationError);
+            }
+        }
+        if count == 0 {
             return Err(SpoolOperationError);
         }
+        self.entry_count = count;
         Ok(0)
     }
 
@@ -252,13 +260,17 @@ impl ExploratoryQvrpStagedPublication for Comparison<'_> {
         context: QvrpEntryPublicationContext<'_>,
     ) -> SpoolOperationResult<Entry> {
         let index = context.index as usize;
-        let expected = self.expected.get(index).ok_or(SpoolOperationError)?;
-        if index != *entries
-            || context.logical_name != expected.logical_name
-            || context.media_type != Some(expected.media_type)
-            || context.expected_byte_length != expected.bytes.len() as u64
-        {
+        if index != *entries || index >= self.entry_count {
             return Err(SpoolOperationError);
+        }
+        if let Some(expected) = self.expected {
+            let expected = &expected[index];
+            if context.logical_name != expected.logical_name
+                || context.media_type != Some(expected.media_type)
+                || context.expected_byte_length != expected.bytes.len() as u64
+            {
+                return Err(SpoolOperationError);
+            }
         }
         Ok(Entry { index, written: 0 })
     }
@@ -268,7 +280,7 @@ impl ExploratoryQvrpStagedPublication for Comparison<'_> {
     }
 
     fn commit(&mut self, entries: &mut usize) -> SpoolOperationResult<bool> {
-        self.committed = *entries == self.expected.len();
+        self.committed = *entries == self.entry_count;
         Ok(self.committed)
     }
 
@@ -284,9 +296,13 @@ impl ExploratoryQvrpStagedPublication for Comparison<'_> {
         &mut self,
         entries: &mut usize,
         entry: &mut Entry,
-        _: QvrpEntryPublicationContext<'_>,
+        context: QvrpEntryPublicationContext<'_>,
     ) -> SpoolOperationResult<bool> {
-        if entry.written != self.expected[entry.index].bytes.len() {
+        let length = match self.expected {
+            Some(expected) => expected[entry.index].bytes.len() as u64,
+            None => context.expected_byte_length,
+        };
+        if entry.written as u64 != length {
             return Ok(false);
         }
         *entries += 1;
@@ -303,11 +319,14 @@ impl ExploratoryQvrpStagedPublication for Comparison<'_> {
         entry: &mut Entry,
         bytes: &[u8],
         offset: u64,
-        _: QvrpEntryPublicationContext<'_>,
+        context: QvrpEntryPublicationContext<'_>,
     ) -> SpoolOperationResult<bool> {
-        let expected = self.expected[entry.index].bytes;
         let end = entry.written + bytes.len();
-        if offset != entry.written as u64 || expected.get(entry.written..end) != Some(bytes) {
+        let fits = match self.expected {
+            Some(expected) => expected[entry.index].bytes.get(entry.written..end) == Some(bytes),
+            None => end as u64 <= context.expected_byte_length,
+        };
+        if offset != entry.written as u64 || !fits {
             return Ok(false);
         }
         entry.written = end;
@@ -323,6 +342,26 @@ pub fn recovers_entries(
     recovery_intent: &RecoveryIntent,
     key: Option<&SeedKey>,
     expected: &[CreationEntry<'_>],
+    cancel: impl FnMut() -> bool,
+) -> M2Result<bool> {
+    recover(capsules, recovery_intent, key, Some(expected), cancel)
+}
+
+/// Recover transparent capsules under the pin in memory and discard the entries: the whole
+/// chain is authenticated, payload included, with no source to compare. A refusal is false.
+pub fn recovers_any(
+    capsules: &[&[u8]],
+    recovery_intent: &RecoveryIntent,
+    cancel: impl FnMut() -> bool,
+) -> M2Result<bool> {
+    recover(capsules, recovery_intent, None, None, cancel)
+}
+
+fn recover(
+    capsules: &[&[u8]],
+    recovery_intent: &RecoveryIntent,
+    key: Option<&SeedKey>,
+    expected: Option<&[CreationEntry<'_>]>,
     mut cancel: impl FnMut() -> bool,
 ) -> M2Result<bool> {
     let mut sources: Vec<SliceSource<'_>> =
@@ -336,6 +375,7 @@ pub fn recovers_entries(
     };
     let mut publication = Comparison {
         expected,
+        entry_count: 0,
         committed: false,
     };
     let mut counters = RecoveryPublicationCounters::default();
