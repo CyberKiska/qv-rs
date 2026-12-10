@@ -3,14 +3,19 @@
 //!
 //! Durability: `File::sync_all` issues `fcntl(F_FULLFSYNC)` on Apple targets and
 //! `fsync` elsewhere (Rust std), for files and directories alike.
+use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
+use qvault_core::bytes::to_hex;
 use qvault_core::error::{coded, QvCode};
+use qvault_core::v3::archive_objects::TypedReference;
+use qvault_core::v3::format::{decode_canonical_json, JsonDecoderLimits};
 use qvault_openssl_provider::PKCS8_BACKUP_SECRET_BYTES;
+use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 const SECRET_LINE_BYTES: usize = PKCS8_BACKUP_SECRET_BYTES + 1;
@@ -268,4 +273,157 @@ pub(super) fn read_backup_secrets(
         secrets.push(secret);
     }
     Ok(secrets)
+}
+
+pub(super) fn public_key_reference(bytes: &[u8]) -> Result<TypedReference> {
+    let invalid = || refuse("key reference: not a canonical public-key reference");
+    let decoded = decode_canonical_json(
+        bytes,
+        JsonDecoderLimits {
+            maximum_bytes: 4_096,
+            maximum_depth: 2,
+            maximum_object_members: 3,
+            maximum_array_items: 0,
+            maximum_string_utf8_bytes: 128,
+        },
+    )
+    .map_err(|_| invalid())?;
+    let object = decoded.value.as_object().ok_or_else(invalid)?;
+    let field = |name: &str| object.get(name).and_then(Value::as_str).map(str::to_owned);
+    let reference = TypedReference {
+        digest_algorithm: field("digestAlgorithm").ok_or_else(invalid)?,
+        digest_value: field("digestValue").ok_or_else(invalid)?,
+        object_type: field("objectType").ok_or_else(invalid)?,
+    };
+    if object.len() != 3
+        || reference.object_type != "public-key"
+        || reference.digest_algorithm != "QV-DIGEST-SHA3-512-v1"
+        || reference.digest_value.len() != 128
+        || !reference
+            .digest_value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(invalid());
+    }
+    Ok(reference)
+}
+
+/// The private working directory of one creator publication: `output.stage` only.
+pub(super) const CREATE_STAGE_PREFIX: &str = ".qv-v3-create-v1-";
+
+/// What became of one new output file, in the JavaScript creator's report vocabulary.
+pub(super) struct Published {
+    pub(super) output_path: PathBuf,
+    pub(super) visibility: &'static str,
+    pub(super) path_confirmed: bool,
+    pub(super) durability: &'static str,
+    pub(super) cleanup: &'static str,
+    pub(super) stage_path: Option<PathBuf>,
+}
+
+impl Published {
+    pub(super) fn complete(&self) -> bool {
+        self.visibility == "committed"
+            && self.path_confirmed
+            && self.durability == "full-sync-confirmed"
+            && self.cleanup == "complete"
+    }
+
+    pub(super) fn report(&self, kind: &str) -> Value {
+        let mut report = json!({
+            "kind": kind,
+            "outputPath": self.output_path.to_string_lossy(),
+            "visibility": self.visibility,
+            "pathConfirmed": self.path_confirmed,
+            "durability": self.durability,
+            "cleanup": self.cleanup,
+        });
+        if let Some(stage) = &self.stage_path {
+            report["stagePath"] = json!(stage.to_string_lossy());
+        }
+        report
+    }
+}
+
+fn make_stage(parent: &OutputParent) -> io::Result<(String, File)> {
+    for _ in 0..4 {
+        let mut random = [0_u8; 16];
+        getrandom::fill(&mut random).map_err(|_| io::Error::from(io::ErrorKind::Other))?;
+        let name = format!("{CREATE_STAGE_PREFIX}{}", to_hex(&random));
+        match qvault_directory::make_directory(&parent.directory, name.as_ref()) {
+            Ok(stage) => return Ok((name, stage)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// Publish `bytes` as the new file `name` in `parent`: written and fully synced in a private
+/// stage directory, then linked under its name without ever replacing an existing file. The
+/// stage is then removed and the directory synced. Each step's outcome is reported, never
+/// rolled back: once linked, the file is committed.
+pub(super) fn publish_new_file(parent: &OutputParent, name: &OsStr, bytes: &[u8]) -> Published {
+    let mut outcome = Published {
+        output_path: parent.requested.join(name),
+        visibility: "not-committed",
+        path_confirmed: false,
+        durability: "not-requested",
+        cleanup: "not-needed",
+        stage_path: None,
+    };
+    if !parent.name_is_current() {
+        return outcome;
+    }
+    let Ok((stage_name, stage)) = make_stage(parent) else {
+        return outcome;
+    };
+    let staged = (|| -> io::Result<File> {
+        qvault_directory::no_extended_acl(&stage)?;
+        let file = qvault_directory::make_file(&stage, "output.stage".as_ref())?;
+        qvault_directory::no_extended_acl(&file)?;
+        file.write_all_at(bytes, 0)?;
+        file.sync_all()?;
+        stage.sync_all()?;
+        Ok(file)
+    })();
+    let mut committed = None;
+    if let Ok(file) = staged {
+        if parent.name_is_current()
+            && qvault_directory::link_file(&stage, "output.stage".as_ref(), &parent.directory, name)
+                .is_ok()
+        {
+            outcome.visibility = "committed";
+            committed = Some(file);
+        }
+    }
+    let cleaned = (|| -> io::Result<()> {
+        match qvault_directory::remove(&stage, "output.stage".as_ref(), false) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        stage.sync_all()?;
+        qvault_directory::remove(&parent.directory, stage_name.as_ref(), true)
+    })();
+    let synced = parent.directory.sync_all().is_ok();
+    if cleaned.is_ok() {
+        outcome.cleanup = "complete";
+    } else {
+        outcome.cleanup = "incomplete";
+        outcome.stage_path = Some(parent.requested.join(&stage_name));
+    }
+    if let Some(file) = committed {
+        outcome.durability = if synced {
+            "full-sync-confirmed"
+        } else {
+            "sync-incomplete"
+        };
+        outcome.path_confirmed = parent.name_is_current()
+            && file.metadata().is_ok_and(|held| {
+                fs::symlink_metadata(&outcome.output_path)
+                    .is_ok_and(|named| (named.dev(), named.ino()) == (held.dev(), held.ino()))
+            });
+    }
+    outcome
 }

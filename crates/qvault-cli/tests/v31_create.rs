@@ -1,0 +1,485 @@
+#![cfg(unix)]
+//! The Rust creator end to end: `provision-key` and `create` in every custody mode, each kit
+//! restored by `v3 restore`, and the refusals of the closed configuration. Creation runs only on
+//! the qualified platform tuple; elsewhere these tests check that it refuses.
+use std::fs::{self, DirBuilder};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+
+const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let base = fs::canonicalize(std::env::temp_dir()).expect("temporary directory");
+        let path = base.join(format!(
+            "qv-v31-create-{name}-{}-{nonce}",
+            std::process::id()
+        ));
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .expect("scratch");
+        Self(path)
+    }
+
+    fn dir(&self, name: &str) -> PathBuf {
+        let path = self.0.join(name);
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .expect("directory");
+        path
+    }
+
+    fn config(&self, name: &str, value: &Value) -> PathBuf {
+        let path = self.0.join(name);
+        // serde_json writes members in key order with no whitespace: canonical for these values.
+        fs::write(&path, serde_json::to_vec(value).expect("config")).expect("write config");
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn qualified() -> bool {
+    cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && Command::new("/usr/sbin/sysctl")
+            .args(["-n", "kern.osversion"])
+            .output()
+            .is_ok_and(|output| output.stdout == b"26B131\n")
+}
+
+/// Run the CLI with `--json`; `secrets`, when given, arrive on an anonymous pipe as fd 3.
+fn qv(args: &[&str], secrets: Option<&[u8]>) -> (Value, bool) {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", r#"exec "$@" 3<&0 </dev/null"#, "sh"]);
+    command.arg(env!("CARGO_BIN_EXE_qvault-cli")).arg("--json");
+    command.args(args);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("spawn");
+    let mut stdin = child.stdin.take().expect("stdin");
+    if let Some(secrets) = secrets {
+        let _ = stdin.write_all(secrets);
+    }
+    drop(stdin);
+    let output = child.wait_with_output().expect("wait");
+    let report = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    (report, output.status.success())
+}
+
+fn create(profile: &[&str], config: &Path, secrets: Option<&[u8]>) -> (Value, bool) {
+    let mut args = vec!["v3", "create"];
+    args.extend_from_slice(profile);
+    args.extend(["--config", config.to_str().unwrap()]);
+    qv(&args, secrets)
+}
+
+fn text(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+fn capsules(report: &Value) -> Vec<String> {
+    report["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|output| output["kind"] == "capsule")
+        .map(|output| output["outputPath"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn assert_committed(report: &Value, count: usize) {
+    let outputs = report["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), count, "{report:#}");
+    for output in outputs {
+        assert_eq!(output["visibility"], "committed");
+        assert_eq!(output["pathConfirmed"], true);
+        assert_eq!(output["durability"], "full-sync-confirmed");
+        assert_eq!(output["cleanup"], "complete");
+        let mode = fs::metadata(output["outputPath"].as_str().unwrap())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+fn restore(
+    scratch: &Scratch,
+    name: &str,
+    capsules: &[&str],
+    pin: &Path,
+    keys: &[(&Path, &Path)],
+) -> PathBuf {
+    let output = scratch.dir(&format!("out-{name}")).join("restored");
+    let mut args = vec!["v3", "restore", "--capsule"];
+    args.extend_from_slice(capsules);
+    args.extend(["--intent", text(pin), "--output", text(&output)]);
+    for (backup, reference) in keys {
+        args.extend(["--key-backup", text(backup), "--key-ref", text(reference)]);
+    }
+    let secrets = SECRET.repeat(keys.len());
+    let (report, ok) = qv(&args, (!keys.is_empty()).then_some(&secrets[..]));
+    assert!(ok, "{report:#}");
+    output
+}
+
+fn source(scratch: &Scratch, name: &str, length: usize) -> (PathBuf, Vec<u8>) {
+    let bytes: Vec<u8> = (0..length).map(|i| (i * 31 + name.len()) as u8).collect();
+    let path = scratch.0.join(name);
+    fs::write(&path, &bytes).unwrap();
+    (path, bytes)
+}
+
+fn pins(scratch: &Scratch, tag: &str) -> [PathBuf; 2] {
+    [
+        scratch.dir(&format!("pin-a-{tag}")).join("pin.json"),
+        scratch.dir(&format!("pin-b-{tag}")).join("pin.json"),
+    ]
+}
+
+#[test]
+fn creation_refuses_outside_the_qualified_platform() {
+    if qualified() {
+        return;
+    }
+    let scratch = Scratch::new("unqualified");
+    let (path, _) = source(&scratch, "source.bin", 10);
+    let [pin_a, pin_b] = pins(&scratch, "x");
+    let config = scratch.config(
+        "config.json",
+        &json!({"acknowledgeIndependentRetention": true, "capsuleDirectory": scratch.dir("caps"),
+            "pinOutputs": [pin_a, pin_b], "source": path}),
+    );
+    let (report, ok) = create(&["--custody", "transparent"], &config, None);
+    assert!(!ok);
+    assert!(report["error"]
+        .as_str()
+        .unwrap()
+        .contains("unsupported-environment"));
+}
+
+#[test]
+fn transparent_kits_restore_from_every_threshold() {
+    if !qualified() {
+        return;
+    }
+    let scratch = Scratch::new("transparent");
+    let (path, bytes) = source(&scratch, "source.bin", 70_000);
+    let [pin_a, pin_b] = pins(&scratch, "t");
+    let config = scratch.config(
+        "transparent.json",
+        &json!({"acknowledgeIndependentRetention": true, "capsuleDirectory": scratch.dir("caps"),
+            "pinOutputs": [pin_a, pin_b], "source": path}),
+    );
+    let (report, ok) = create(&["--custody", "transparent"], &config, None);
+    assert!(ok, "{report:#}");
+    assert_eq!(report["kitComplete"], true);
+    assert_eq!(report["errorCode"], Value::Null);
+    assert_eq!(report["privateMetadata"], "minimal-default");
+    assert_eq!(report["deliveryCheck"]["cover"], "exhaustive");
+    assert_eq!(report["deliveryCheck"]["planned"], 3);
+    assert_eq!(report["readback"]["byteIdentical"], 3);
+    assert_committed(&report, 5);
+    let found = capsules(&report);
+    assert!(found.iter().all(|capsule| capsule.ends_with(".qvct")));
+    assert_eq!(fs::read(&pin_a).unwrap(), fs::read(&pin_b).unwrap());
+    let restored = restore(&scratch, "t", &[&found[0], &found[2]], &pin_a, &[]);
+    assert_eq!(fs::read(restored).unwrap(), bytes);
+
+    // 3-of-5 under the threshold profile: one directory per share, every 3-subset checked.
+    let directories: Vec<PathBuf> = (0..5).map(|i| scratch.dir(&format!("share-{i}"))).collect();
+    let [pin_a, pin_b] = pins(&scratch, "threshold");
+    let config = scratch.config(
+        "threshold.json",
+        &json!({"acknowledgeIndependentRetention": true, "capsuleDirectories": directories,
+            "logicalName": "notes.txt", "mediaType": "text/plain",
+            "pinOutputs": [pin_a, pin_b], "source": path, "threshold": 3}),
+    );
+    let (report, ok) = create(
+        &["--profile", "QV-PERSONAL-TRANSPARENT-THRESHOLD-v1"],
+        &config,
+        None,
+    );
+    assert!(ok, "{report:#}");
+    assert_eq!(report["deliveryCheck"]["planned"], 10);
+    assert_eq!(report["privateMetadata"], "operator-chosen");
+    assert_eq!(
+        report["archiveStateProfileId"],
+        "QV-PERSONAL-TRANSPARENT-THRESHOLD-v1"
+    );
+    let found = capsules(&report);
+    for (index, capsule) in found.iter().enumerate() {
+        assert!(capsule.starts_with(text(&directories[index])));
+    }
+    let restored = restore(
+        &scratch,
+        "threshold",
+        &[&found[1], &found[3], &found[4]],
+        &pin_a,
+        &[],
+    );
+    assert_eq!(fs::read(restored).unwrap(), bytes);
+
+    // Multi-entry, transparent: two sources, restored as a directory tree.
+    let (second, second_bytes) = source(&scratch, "second.bin", 5_000);
+    let [pin_a, pin_b] = pins(&scratch, "multi");
+    let config = scratch.config(
+        "multi.json",
+        &json!({"acknowledgeIndependentRetention": true, "capsuleDirectory": scratch.dir("multi"),
+            "pinOutputs": [pin_a, pin_b], "sources": [
+                {"logicalName": "docs/b.bin", "mediaType": "application/octet-stream", "source": second},
+                {"logicalName": "docs/a.bin", "mediaType": "application/octet-stream", "source": path}]}),
+    );
+    let (report, ok) = create(
+        &[
+            "--profile",
+            "QV-PERSONAL-MULTI-ENTRY-v1",
+            "--custody",
+            "transparent",
+        ],
+        &config,
+        None,
+    );
+    assert!(ok, "{report:#}");
+    let found = capsules(&report);
+    let tree = scratch.dir("out-multi").join("tree");
+    let (restored, ok) = qv(
+        &[
+            "v3",
+            "restore",
+            "--capsule",
+            &found[0],
+            &found[1],
+            "--intent",
+            text(&pin_a),
+            "--output",
+            text(&tree),
+            "--output-directory",
+        ],
+        None,
+    );
+    assert!(ok, "{restored:#}");
+    assert_eq!(fs::read(tree.join("docs/a.bin")).unwrap(), bytes);
+    assert_eq!(fs::read(tree.join("docs/b.bin")).unwrap(), second_bytes);
+}
+
+#[test]
+fn provisioned_keys_create_owner_and_custodian_kits() {
+    if !qualified() {
+        return;
+    }
+    let scratch = Scratch::new("sealed");
+    let (path, bytes) = source(&scratch, "source.bin", 40_000);
+    let keys: Vec<PathBuf> = (0..3)
+        .map(|i| scratch.dir(&format!("key-{i}")).join("key.p8"))
+        .collect();
+    for (index, key) in keys.iter().enumerate() {
+        let config = scratch.config(
+            &format!("provision-{index}.json"),
+            &json!({"keyBackupOutput": key}),
+        );
+        let (report, ok) = qv(
+            &["v3", "provision-key", "--config", text(&config)],
+            Some(SECRET),
+        );
+        assert!(ok, "{report:#}");
+        assert_eq!(report["keyProvisioned"], true);
+        assert_eq!(report["fingerprint"].as_str().unwrap().len(), 39);
+        assert_committed(&report, 3);
+        assert_eq!(fs::metadata(key).unwrap().len(), 198);
+    }
+    let with = |key: &Path, suffix: &str| PathBuf::from(format!("{}{suffix}", key.display()));
+
+    // Owner key, 2-of-4, every carrier raised to class 2.
+    let owner_output = scratch.dir("owner-key").join("owner.p8");
+    let [pin_a, pin_b] = pins(&scratch, "owner");
+    let owner = json!({"acknowledgeIndependentRetention": true, "capsuleCount": 4,
+        "capsuleDirectory": scratch.dir("owner-caps"), "keyBackup": keys[0],
+        "keyBackupOutput": owner_output, "keyRef": with(&keys[0], ".public-ref.json"),
+        "paddingFloorClassId": 2, "pinOutputs": [pin_a, pin_b], "source": path, "threshold": 2});
+    let config = scratch.config("owner.json", &owner);
+    let (report, ok) = create(&[], &config, Some(SECRET));
+    assert!(ok, "{report:#}");
+    assert_eq!(report["kitComplete"], true);
+    assert_eq!(report["custodyMode"], "owner-key");
+    assert_eq!(report["deliveryCheck"]["planned"], 6);
+    assert_committed(&report, 8);
+    let found = capsules(&report);
+    let sizes: Vec<u64> = found
+        .iter()
+        .map(|c| fs::metadata(c).unwrap().len())
+        .collect();
+    assert!(sizes.iter().all(|size| *size == sizes[0]), "{sizes:?}");
+    let restored = restore(
+        &scratch,
+        "owner",
+        &[&found[3], &found[0]],
+        &pin_a,
+        &[(&owner_output, &with(&owner_output, ".public-ref.json"))],
+    );
+    assert_eq!(fs::read(restored).unwrap(), bytes);
+
+    // Another secret opens nothing and writes nothing.
+    let mut other = owner.clone();
+    let [pin_a2, pin_b2] = pins(&scratch, "wrong");
+    other["keyBackupOutput"] = json!(scratch.dir("owner-key-2").join("owner.p8"));
+    other["capsuleDirectory"] = json!(scratch.dir("wrong-caps"));
+    other["pinOutputs"] = json!([pin_a2, pin_b2]);
+    let config = scratch.config("wrong.json", &other);
+    let wrong = [b"f".repeat(64), b"\n".to_vec()].concat();
+    let (report, ok) = create(&[], &config, Some(&wrong));
+    assert!(!ok);
+    assert_eq!(report["kitComplete"], false);
+    assert_eq!(report["errorCode"], "kit-incomplete");
+    assert_eq!(report["outputs"], json!([]));
+
+    // Distinct custodians: one key and one directory per capsule; the creator holds no key.
+    let directories: Vec<PathBuf> = (0..3)
+        .map(|i| scratch.dir(&format!("custodian-{i}")))
+        .collect();
+    let public: Vec<PathBuf> = keys
+        .iter()
+        .map(|key| with(key, ".public-key.der"))
+        .collect();
+    let [pin_a, pin_b] = pins(&scratch, "custodian");
+    let config = scratch.config(
+        "custodian.json",
+        &json!({"acknowledgeIndependentRetention": true, "capsuleDirectories": directories,
+            "pinOutputs": [pin_a, pin_b], "publicKeys": public, "source": path}),
+    );
+    let (report, ok) = create(&["--custody", "distinct-custodian"], &config, None);
+    assert!(ok, "{report:#}");
+    assert_eq!(report["kitDelivered"], true);
+    assert_eq!(report["kitComplete"], false);
+    assert_eq!(report["custodianConfirmation"], "pending");
+    assert_eq!(report["reconstructionCheck"]["planned"], 3);
+    assert_eq!(report["readback"]["framing"], 3);
+    let found = capsules(&report);
+    let restored = restore(
+        &scratch,
+        "custodian",
+        &[&found[1], &found[2]],
+        &pin_a,
+        &[
+            (&keys[1], &with(&keys[1], ".public-ref.json")),
+            (&keys[2], &with(&keys[2], ".public-ref.json")),
+        ],
+    );
+    assert_eq!(fs::read(restored).unwrap(), bytes);
+
+    // A repeated custodian key is refused before anything is created.
+    let config = scratch.config(
+        "repeated.json",
+        &json!({"acknowledgeIndependentRetention": true,
+            "capsuleDirectories": [scratch.dir("r0"), scratch.dir("r1"), scratch.dir("r2")],
+            "pinOutputs": pins(&scratch, "repeated"), "publicKeys": [public[0], public[1], public[0]],
+            "source": path}),
+    );
+    let (report, ok) = create(&["--custody", "distinct-custodian"], &config, None);
+    assert!(!ok);
+    assert!(
+        report["error"].as_str().unwrap().contains("repeated"),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn the_configuration_and_retention_directories_are_closed() {
+    if !qualified() {
+        return;
+    }
+    let scratch = Scratch::new("closed");
+    let (path, _) = source(&scratch, "source.bin", 100);
+    let caps = scratch.dir("caps");
+    let [pin_a, pin_b] = pins(&scratch, "c");
+    let base = json!({"acknowledgeIndependentRetention": true, "capsuleDirectory": caps,
+        "pinOutputs": [pin_a, pin_b], "source": path});
+    let mut cases: Vec<(&str, Value)> = Vec::new();
+    let mut extra = base.clone();
+    extra["outputMode"] = json!("directory");
+    cases.push(("an unknown member", extra));
+    let mut unacknowledged = base.clone();
+    unacknowledged["acknowledgeIndependentRetention"] = json!(false);
+    cases.push(("an unacknowledged retention", unacknowledged));
+    let mut relative = base.clone();
+    relative["source"] = json!("source.bin");
+    cases.push(("a relative path", relative));
+    let mut dotted = base.clone();
+    dotted["source"] = json!(format!("{}/../source.bin", caps.display()));
+    cases.push(("a dot segment", dotted));
+    let mut lone = base.clone();
+    lone["logicalName"] = json!("x.txt");
+    cases.push(("a name without a media type", lone));
+    let mut shared = base.clone();
+    shared["pinOutputs"] = json!([pin_a, caps.join("pin.json")]);
+    cases.push(("a pin beside the capsules", shared));
+    for (case, value) in cases {
+        let config = scratch.config("case.json", &value);
+        let (report, ok) = create(&["--custody", "transparent"], &config, None);
+        assert!(!ok, "{case}");
+        assert!(report["error"].is_string(), "{case}: {report:#}");
+        assert_eq!(fs::read_dir(&caps).unwrap().count(), 0, "{case}");
+    }
+    // Not canonical JSON.
+    let config = scratch.0.join("spaced.json");
+    fs::write(
+        &config,
+        format!(" {}", serde_json::to_string(&base).unwrap()),
+    )
+    .unwrap();
+    assert!(!create(&["--custody", "transparent"], &config, None).1);
+    // A threshold profile takes no custody mode.
+    let config = scratch.config("base.json", &base);
+    assert!(
+        !create(
+            &[
+                "--profile",
+                "QV-PERSONAL-TRANSPARENT-THRESHOLD-v1",
+                "--custody",
+                "transparent"
+            ],
+            &config,
+            None
+        )
+        .1
+    );
+}
+
+#[test]
+fn clean_orphan_removes_an_abandoned_creation_stage() {
+    let scratch = Scratch::new("orphan");
+    let parent = scratch.dir("caps");
+    let stage = parent.join(format!(".qv-v3-create-v1-{}", "0123456789abcdef".repeat(2)));
+    DirBuilder::new().mode(0o700).create(&stage).unwrap();
+    let staged = stage.join("output.stage");
+    fs::write(&staged, b"partial").unwrap();
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o600)).unwrap();
+    let (report, ok) = qv(&["v3", "clean-orphan", "--stage", text(&stage)], None);
+    assert!(ok, "{report:#}");
+    assert!(!stage.exists());
+}

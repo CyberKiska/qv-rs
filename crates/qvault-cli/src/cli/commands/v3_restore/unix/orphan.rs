@@ -1,5 +1,6 @@
 //! Remove one managed stage from a directory without an active publisher.
 //! Cwd is a directory handle here. The binary exits after this operation.
+use super::super::super::v3_fs::CREATE_STAGE_PREFIX;
 use super::{explicit_path, refuse, CliContext, OutputParent, STAGING_PREFIX};
 use anyhow::Result;
 use std::fs::{self, File};
@@ -17,13 +18,10 @@ pub(in super::super) fn clean(path: &Path, ctx: CliContext) -> Result<()> {
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(changed)?;
-    let tree = name.starts_with(super::tree::PREFIX);
-    let suffix = name
-        .strip_prefix(if tree {
-            super::tree::PREFIX
-        } else {
-            STAGING_PREFIX
-        })
+    // A restore stage holds one output or a tree; a creation stage holds one output.
+    let suffix = [super::tree::PREFIX, STAGING_PREFIX, CREATE_STAGE_PREFIX]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
         .ok_or_else(changed)?;
     if suffix.len() != 32
         || !suffix
@@ -62,7 +60,7 @@ pub(in super::super) fn clean(path: &Path, ctx: CliContext) -> Result<()> {
             serde_json::json!({"command":"v3 clean-orphan","ok":true,"cliSchemaVersion":1,"cleanup":"complete"})
         );
     } else if !ctx.quiet {
-        println!("Removed abandoned Rust restore stage.");
+        println!("Removed abandoned Rust stage.");
     }
     Ok(())
 }

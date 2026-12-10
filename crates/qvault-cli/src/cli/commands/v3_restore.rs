@@ -68,7 +68,6 @@ mod unix {
     use qvault_core::bytes::to_hex;
     use qvault_core::error::{coded, QvCode};
     use qvault_core::v3::archive_objects::TypedReference;
-    use qvault_core::v3::format::{decode_canonical_json, JsonDecoderLimits};
     use qvault_core::v3::m2::{
         open_qvcs_source, read_qvcs_structure_source, read_qvct_source,
         recover_qvcs_sources_to_transactional_publication,
@@ -81,7 +80,6 @@ mod unix {
     };
     use qvault_openssl_provider::{open_ml_kem_1024_seed_backup, Pkcs8BackupError};
     use serde_json::json;
-    use serde_json::Value;
     use zeroize::Zeroizing;
 
     use super::super::super::errors::qv_code_string;
@@ -91,8 +89,8 @@ mod unix {
     #[cfg(test)]
     use super::super::v3_fs::is_anonymous_secret_pipe;
     use super::super::v3_fs::{
-        explicit_path, inputs_unchanged, open_regular, read_backup_secrets, read_bounded_control,
-        refuse, FileIdentity, OutputParent,
+        explicit_path, inputs_unchanged, open_regular, public_key_reference, read_backup_secrets,
+        read_bounded_control, refuse, FileIdentity, OutputParent,
     };
 
     const MINIMUM_CAPSULES: usize = 2;
@@ -1099,40 +1097,6 @@ mod unix {
             eprintln!("Inputs: {}", names.join(", "));
         }
         error
-    }
-
-    fn public_key_reference(bytes: &[u8]) -> Result<TypedReference> {
-        let invalid = || refuse("key reference: not a canonical public-key reference");
-        let decoded = decode_canonical_json(
-            bytes,
-            JsonDecoderLimits {
-                maximum_bytes: MAXIMUM_CONTROL_BYTES as usize,
-                maximum_depth: 2,
-                maximum_object_members: 3,
-                maximum_array_items: 0,
-                maximum_string_utf8_bytes: 128,
-            },
-        )
-        .map_err(|_| invalid())?;
-        let object = decoded.value.as_object().ok_or_else(invalid)?;
-        let field = |name: &str| object.get(name).and_then(Value::as_str).map(str::to_owned);
-        let reference = TypedReference {
-            digest_algorithm: field("digestAlgorithm").ok_or_else(invalid)?,
-            digest_value: field("digestValue").ok_or_else(invalid)?,
-            object_type: field("objectType").ok_or_else(invalid)?,
-        };
-        if object.len() != 3
-            || reference.object_type != "public-key"
-            || reference.digest_algorithm != "QV-DIGEST-SHA3-512-v1"
-            || reference.digest_value.len() != 128
-            || !reference
-                .digest_value
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
-            return Err(invalid());
-        }
-        Ok(reference)
     }
 
     fn recovery_failure(error: M2Error) -> anyhow::Error {

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 mod commands;
 mod errors;
@@ -47,7 +47,17 @@ enum V3Command {
     Audit(V3AuditArgs),
     /// Audit detached signatures on a separately pinned governed state.
     AuditApproval(V3ApprovalArgs),
-    /// Remove one abandoned Rust restore stage after its writer exits.
+    /// Create a kit from an absolute canonical JSON configuration, in the JavaScript creator's
+    /// grammar; the owner-key secret is read from fd 3.
+    Create(V3CreateArgs),
+    /// Provision a protected ML-KEM-1024 key: {"keyBackupOutput": "/abs/key.p8"} writes the
+    /// backup sealed under the fd-3 secret, its public-key reference and its public key.
+    ProvisionKey {
+        /// Absolute canonical JSON configuration.
+        #[arg(long)]
+        config: PathBuf,
+    },
+    /// Remove one abandoned Rust restore or creation stage after its writer exits.
     CleanOrphan {
         /// Exact versioned stage path inside its private output directory.
         #[arg(long)]
@@ -55,6 +65,31 @@ enum V3Command {
     },
     Restore(V3RestoreArgs),
     Verify(V3VerifyArgs),
+}
+
+#[derive(Parser)]
+struct V3CreateArgs {
+    #[arg(
+        long,
+        value_enum,
+        help = "Custody of the capsules; owner-key by default"
+    )]
+    custody: Option<Custody>,
+    #[arg(
+        long,
+        help = "QV-PERSONAL-TRANSPARENT-THRESHOLD-v1 or QV-PERSONAL-TRANSPARENT-INVENTORY-v1 \
+                (transparent, one directory per capsule), or QV-PERSONAL-MULTI-ENTRY-v1"
+    )]
+    profile: Option<String>,
+    #[arg(long, help = "Absolute canonical JSON configuration")]
+    config: PathBuf,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Custody {
+    OwnerKey,
+    DistinctCustodian,
+    Transparent,
 }
 
 #[derive(Parser)]
