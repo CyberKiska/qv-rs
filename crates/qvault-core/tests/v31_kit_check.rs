@@ -2,7 +2,10 @@
 //! and the full set recover the source, and a subset below the threshold, another key or
 //! different source bytes do not.
 use qvault_core::v3::create::{create_personal_kit, CreationEntry, Disclosure, PersonalKit};
-use qvault_core::v3::kit_check::{recovers_entries, self_check_subsets, SeedKey};
+use qvault_core::v3::kit_check::{
+    recovers_entries, recovers_expected_entries, self_check_subsets, EntryFingerprint,
+    ExpectedEntries, SeedKey,
+};
 use qvault_core::v3::m2::{reseal_qvcs, M2ErrorCode, M2Result, RecoveryIntent};
 
 fn random_seed() -> [u8; 64] {
@@ -57,6 +60,72 @@ fn every_subset_recovers(
     assert!(recovers_entries(&pick(capsules, &all), pin, key, entries, || false).unwrap());
     let below: Vec<usize> = (0..threshold - 1).collect();
     assert!(!recovers_entries(&pick(capsules, &below), pin, key, entries, || false).unwrap());
+}
+
+#[test]
+fn delivered_entries_match_the_original_fingerprints_after_source_wipe() {
+    let good = CreationEntry {
+        logical_name: "a",
+        media_type: None,
+        bytes: b"right",
+    };
+    let key = SeedKey::from_seed(&random_seed()).unwrap();
+    let (kit, pin) = create(
+        qvault_core::v3::archive_objects::archive_state::PROFILE_ID,
+        2,
+        3,
+        &[good],
+        &Disclosure::Sealed {
+            recipients: &[key.public_key(); 3],
+            self_check: None,
+            padding_floor_class_id: 1,
+        },
+    );
+    for (expected, accepted) in [
+        (good, true),
+        (
+            CreationEntry {
+                bytes: b"wrong",
+                ..good
+            },
+            false,
+        ),
+        (CreationEntry { bytes: b"", ..good }, false),
+        (
+            CreationEntry {
+                logical_name: "b",
+                ..good
+            },
+            false,
+        ),
+        (
+            CreationEntry {
+                media_type: Some("text/plain"),
+                ..good
+            },
+            false,
+        ),
+    ] {
+        let fingerprint = {
+            let source = zeroize::Zeroizing::new(expected.bytes.to_vec());
+            EntryFingerprint::capture(&CreationEntry {
+                bytes: &source,
+                ..expected
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            recovers_expected_entries(
+                &pick(&kit.capsules, &[0, 1]),
+                &pin,
+                Some(&key),
+                ExpectedEntries::Fingerprints(&[fingerprint]),
+                || false
+            )
+            .unwrap(),
+            accepted
+        );
+    }
 }
 
 #[test]

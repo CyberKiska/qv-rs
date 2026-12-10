@@ -11,11 +11,12 @@ use crate::v3::archive_objects::TypedReference;
 use crate::v3::create::CreationEntry;
 use crate::v3::m2::{
     recipient_public_key_digest, recover_qvcs_sources_to_transactional_publication,
-    recover_qvct_sources_to_transactional_publication, ExploratoryImmutableByteSource,
-    ExploratoryQvrpStagedPublication, ExploratoryTransactionalStore, M2Error, M2ErrorCode,
-    M2Result, QvcsCandidate, QvrpEntryPublicationContext, QvrpPublicationAuthorization,
-    RecoveryIntent, RecoveryPublicationCounters, SliceSource, SpoolOperationError,
-    SpoolOperationResult, Stage11Limits,
+    recover_qvct_sources_to_transactional_publication, representation_entry_digest,
+    ExploratoryImmutableByteSource, ExploratoryQvrpStagedPublication,
+    ExploratoryTransactionalStore, M2Error, M2ErrorCode, M2Result, QvcsCandidate,
+    QvrpEntryPublicationContext, QvrpPublicationAuthorization, RecoveryIntent,
+    RecoveryPublicationCounters, SliceSource, SpoolOperationError, SpoolOperationResult,
+    Stage11Limits,
 };
 
 /// Beyond this many subsets of the threshold size, the check uses cyclic windows.
@@ -219,10 +220,38 @@ impl ExploratoryTransactionalStore for MemoryStore {
     }
 }
 
-/// Receives the recovered entries and compares them with the source, byte for byte; without a
-/// source it checks only that every announced entry arrives whole, then discards it.
+/// Source-derived private metadata for delivery checks after source plaintext is dropped.
+pub struct EntryFingerprint {
+    name: Zeroizing<String>,
+    media: Option<Zeroizing<String>>,
+    length: u64,
+    digest: Zeroizing<[u8; 64]>,
+}
+
+impl EntryFingerprint {
+    pub fn capture(entry: &CreationEntry<'_>) -> M2Result<Self> {
+        Ok(Self {
+            name: Zeroizing::new(entry.logical_name.to_owned()),
+            media: entry
+                .media_type
+                .map(|media| Zeroizing::new(media.to_owned())),
+            length: entry.bytes.len() as u64,
+            digest: Zeroizing::new(representation_entry_digest(entry.bytes)?),
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum ExpectedEntries<'a> {
+    Bytes(&'a [CreationEntry<'a>]),
+    Fingerprints(&'a [EntryFingerprint]),
+}
+
+/// The reader verifies each emitted entry's bytes against its authenticated, length-bound
+/// digest. In fingerprint mode the independent source digest must match that context. In
+/// byte mode every emitted chunk is additionally compared with the original source bytes.
 struct Comparison<'a> {
-    expected: Option<&'a [CreationEntry<'a>]>,
+    expected: Option<ExpectedEntries<'a>>,
     entry_count: usize,
     committed: bool,
 }
@@ -242,8 +271,20 @@ impl ExploratoryQvrpStagedPublication for Comparison<'_> {
     ) -> SpoolOperationResult<usize> {
         let count = authorization.entry_count as usize;
         if let Some(expected) = self.expected {
-            let total: usize = expected.iter().map(|entry| entry.bytes.len()).sum();
-            if count != expected.len() || authorization.aggregate_entry_bytes != total as u64 {
+            let (entries, total) = match expected {
+                ExpectedEntries::Bytes(entries) => (
+                    entries.len(),
+                    entries
+                        .iter()
+                        .map(|entry| entry.bytes.len() as u64)
+                        .sum::<u64>(),
+                ),
+                ExpectedEntries::Fingerprints(entries) => (
+                    entries.len(),
+                    entries.iter().map(|entry| entry.length).sum::<u64>(),
+                ),
+            };
+            if count != entries || authorization.aggregate_entry_bytes != total {
                 return Err(SpoolOperationError);
             }
         }
@@ -264,10 +305,30 @@ impl ExploratoryQvrpStagedPublication for Comparison<'_> {
             return Err(SpoolOperationError);
         }
         if let Some(expected) = self.expected {
-            let expected = &expected[index];
-            if context.logical_name != expected.logical_name
-                || context.media_type != expected.media_type
-                || context.expected_byte_length != expected.bytes.len() as u64
+            let (name, media, length) = match expected {
+                ExpectedEntries::Bytes(entries) => {
+                    let entry = &entries[index];
+                    (
+                        entry.logical_name,
+                        entry.media_type,
+                        entry.bytes.len() as u64,
+                    )
+                }
+                ExpectedEntries::Fingerprints(entries) => {
+                    let entry = &entries[index];
+                    if *entry.digest != *context.representation_entry_digest {
+                        return Err(SpoolOperationError);
+                    }
+                    (
+                        entry.name.as_str(),
+                        entry.media.as_ref().map(|m| m.as_str()),
+                        entry.length,
+                    )
+                }
+            };
+            if context.logical_name != name
+                || context.media_type != media
+                || context.expected_byte_length != length
             {
                 return Err(SpoolOperationError);
             }
@@ -298,11 +359,7 @@ impl ExploratoryQvrpStagedPublication for Comparison<'_> {
         entry: &mut Entry,
         context: QvrpEntryPublicationContext<'_>,
     ) -> SpoolOperationResult<bool> {
-        let length = match self.expected {
-            Some(expected) => expected[entry.index].bytes.len() as u64,
-            None => context.expected_byte_length,
-        };
-        if entry.written as u64 != length {
+        if entry.written as u64 != context.expected_byte_length {
             return Ok(false);
         }
         *entries += 1;
@@ -323,8 +380,10 @@ impl ExploratoryQvrpStagedPublication for Comparison<'_> {
     ) -> SpoolOperationResult<bool> {
         let end = entry.written + bytes.len();
         let fits = match self.expected {
-            Some(expected) => expected[entry.index].bytes.get(entry.written..end) == Some(bytes),
-            None => end as u64 <= context.expected_byte_length,
+            Some(ExpectedEntries::Bytes(entries)) => {
+                entries[entry.index].bytes.get(entry.written..end) == Some(bytes)
+            }
+            _ => end as u64 <= context.expected_byte_length,
         };
         if offset != entry.written as u64 || !fits {
             return Ok(false);
@@ -344,6 +403,23 @@ pub fn recovers_entries(
     expected: &[CreationEntry<'_>],
     cancel: impl FnMut() -> bool,
 ) -> M2Result<bool> {
+    recovers_expected_entries(
+        capsules,
+        recovery_intent,
+        key,
+        ExpectedEntries::Bytes(expected),
+        cancel,
+    )
+}
+
+/// Verify a delivered kit against the original source bytes or their retained fingerprints.
+pub fn recovers_expected_entries(
+    capsules: &[&[u8]],
+    recovery_intent: &RecoveryIntent,
+    key: Option<&SeedKey>,
+    expected: ExpectedEntries<'_>,
+    cancel: impl FnMut() -> bool,
+) -> M2Result<bool> {
     recover(capsules, recovery_intent, key, Some(expected), cancel)
 }
 
@@ -361,7 +437,7 @@ fn recover(
     capsules: &[&[u8]],
     recovery_intent: &RecoveryIntent,
     key: Option<&SeedKey>,
-    expected: Option<&[CreationEntry<'_>]>,
+    expected: Option<ExpectedEntries<'_>>,
     mut cancel: impl FnMut() -> bool,
 ) -> M2Result<bool> {
     let mut sources: Vec<SliceSource<'_>> =

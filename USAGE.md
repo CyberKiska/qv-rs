@@ -46,6 +46,8 @@ Every output is a new file: nothing is replaced. The commands that write capsule
 
 For one source, omit both `logicalName` and `mediaType` to select `recovered.bin` and `application/octet-stream`. When specifying a name, supply `mediaType` as a valid lower-case media type or JSON `null` to omit the hint. Every multi-entry record requires `logicalName`, `mediaType` and `source`.
 
+In owner-key mode the creator releases the held source files and wipes their plaintext buffers after the last source revalidation, before publishing the first capsule. Its delivery checks compare the authenticated name, media type, length and representation-entry digest against a private fingerprint of each captured source. These fingerprints exist only in memory.
+
 Commands that may hold a secret disable core files first. A termination signal stops a transaction before its next output. An interrupted creation can leave a `.qv-v3-create-v1-<32 lowercase hex digits>` stage, which `v3 clean-orphan` removes.
 
 ## Exit status
