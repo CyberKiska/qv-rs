@@ -207,51 +207,92 @@ mod tests {
     }
 
     #[test]
-    fn sampled_numbers_match_json_stringify_when_node_is_available() {
+    fn sampled_numbers_match_pinned_json_stringify_results() {
         let samples = [
-            ("0", number_value(0.0)),
-            ("-0", number_value(-0.0)),
-            ("1", number_value(1.0)),
-            ("-1", number_value(-1.0)),
-            ("0.5", number_value(0.5)),
-            ("-0.5", number_value(-0.5)),
-            ("1e20", number_value(1e20)),
-            ("1e21", number_value(1e21)),
-            ("1e-7", number_value(1e-7)),
-            ("1e-6", number_value(1e-6)),
-            ("0.1 + 0.2", number_value(0.1 + 0.2)),
-            ("Number.MAX_SAFE_INTEGER", json!(9_007_199_254_740_991u64)),
-            ("-Number.MAX_SAFE_INTEGER", json!(-9_007_199_254_740_991i64)),
-            ("Number.MIN_VALUE", number_value(f64::from_bits(1))),
-            ("-Number.MIN_VALUE", number_value(-f64::from_bits(1))),
-            ("Number.MAX_VALUE", number_value(f64::MAX)),
-            ("-Number.MAX_VALUE", number_value(-f64::MAX)),
-            ("9007199254740993", json!(9_007_199_254_740_993u64)),
-            ("333333333.33333329", number_value(333_333_333.333_333_3)),
-            ("1e30", number_value(1e30)),
-            ("2e-3", number_value(2e-3)),
-            ("1e-27", number_value(1e-27)),
+            ("0", number_value(0.0), "0"),
+            ("-0", number_value(-0.0), "0"),
+            ("1", number_value(1.0), "1"),
+            ("-1", number_value(-1.0), "-1"),
+            ("0.5", number_value(0.5), "0.5"),
+            ("-0.5", number_value(-0.5), "-0.5"),
+            ("1e20", number_value(1e20), "100000000000000000000"),
+            ("1e21", number_value(1e21), "1e+21"),
+            ("1e-7", number_value(1e-7), "1e-7"),
+            ("1e-6", number_value(1e-6), "0.000001"),
+            ("0.1 + 0.2", number_value(0.1 + 0.2), "0.30000000000000004"),
+            (
+                "Number.MAX_SAFE_INTEGER",
+                json!(9_007_199_254_740_991u64),
+                "9007199254740991",
+            ),
+            (
+                "-Number.MAX_SAFE_INTEGER",
+                json!(-9_007_199_254_740_991i64),
+                "-9007199254740991",
+            ),
+            (
+                "Number.MIN_VALUE",
+                number_value(f64::from_bits(1)),
+                "5e-324",
+            ),
+            (
+                "-Number.MIN_VALUE",
+                number_value(-f64::from_bits(1)),
+                "-5e-324",
+            ),
+            (
+                "Number.MAX_VALUE",
+                number_value(f64::MAX),
+                "1.7976931348623157e+308",
+            ),
+            (
+                "-Number.MAX_VALUE",
+                number_value(-f64::MAX),
+                "-1.7976931348623157e+308",
+            ),
+            (
+                "9007199254740993",
+                json!(9_007_199_254_740_993u64),
+                "9007199254740992",
+            ),
+            (
+                "333333333.33333329",
+                number_value(333_333_333.333_333_3),
+                "333333333.3333333",
+            ),
+            ("1e30", number_value(1e30), "1e+30"),
+            ("2e-3", number_value(2e-3), "0.002"),
+            ("1e-27", number_value(1e-27), "1e-27"),
         ];
+        // The pinned strings are ECMAScript Number::toString results, so the check never depends on a
+        // JavaScript runtime being installed.
+        for (literal, value, expected) in &samples {
+            assert_eq!(canonicalize_value(value).unwrap(), *expected, "{literal}");
+        }
+        // Where Node is present it confirms the pins; QV_REQUIRE_NODE=1 makes its absence a failure.
         let script = format!(
             "for (const value of [{}]) console.log(JSON.stringify(value));",
             samples
                 .iter()
-                .map(|(literal, _)| *literal)
+                .map(|(literal, _, _)| *literal)
                 .collect::<Vec<_>>()
                 .join(",")
         );
-        let Ok(output) = Command::new("node").args(["-e", &script]).output() else {
+        let Some(output) = Command::new("node")
+            .args(["-e", &script])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+        else {
+            assert!(
+                std::env::var_os("QV_REQUIRE_NODE").is_none(),
+                "QV_REQUIRE_NODE is set but node did not run"
+            );
+            eprintln!("node is unavailable; the pinned ECMAScript strings were checked without it");
             return;
         };
-        if !output.status.success() {
-            return;
-        }
-        let expected = String::from_utf8(output.stdout).expect("node output is UTF-8");
-        let expected = expected.lines().collect::<Vec<_>>();
-        assert_eq!(expected.len(), samples.len());
-
-        for ((_, value), expected) in samples.iter().zip(expected) {
-            assert_eq!(canonicalize_value(value).unwrap(), expected);
-        }
+        let oracle = String::from_utf8(output.stdout).expect("node output is UTF-8");
+        let pinned: Vec<&str> = samples.iter().map(|(_, _, expected)| *expected).collect();
+        assert_eq!(oracle.lines().collect::<Vec<_>>(), pinned);
     }
 }
