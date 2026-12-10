@@ -67,7 +67,7 @@ pub const KMAC256_MAXIMUM_CUSTOMIZATION_BYTES: usize = 512;
 pub const KMAC256_MAXIMUM_OUTPUT_BYTES: usize = 64;
 /// The only OpenSSL provider property accepted by this adapter.
 pub const KMAC_PROVIDER_PROPERTIES: &str = "provider=default";
-/// The exact non-padded RFC 3394 / SP 800-38F cipher fetched for DEK unwrap.
+/// The exact non-padded RFC 3394 / SP 800-38F cipher fetched for DEK wrap and unwrap.
 pub const AES_256_KW_ALGORITHM: &str = "AES-256-WRAP";
 /// The only OpenSSL provider property accepted by the AES-KW adapter.
 pub const AES_256_KW_PROVIDER_PROPERTIES: &str = "provider=default";
@@ -131,6 +131,8 @@ pub enum AesKwError {
     ProviderIdentityMismatch,
     /// RFC 3394's integrity check failed or OpenSSL rejected the operation.
     IntegrityCheckFailed,
+    /// OpenSSL rejected a wrap operation.
+    ProviderOperationFailed,
 }
 
 impl fmt::Display for AesKwError {
@@ -142,6 +144,7 @@ impl fmt::Display for AesKwError {
                 "OpenSSL provider identity is not non-padded AES-256-KW"
             }
             Self::IntegrityCheckFailed => "AES-256-KW integrity check failed",
+            Self::ProviderOperationFailed => "OpenSSL AES-256-KW wrap failed",
         })
     }
 }
@@ -169,64 +172,115 @@ pub fn runtime_version_number() -> u64 {
     unsafe { openssl_sys::OpenSSL_version_num() as u64 }
 }
 
+/// One initialized RFC 3394 operation: the exact non-padded `AES-256-WRAP`
+/// cipher fetched from an explicitly loaded built-in default provider in a
+/// private library context. Fields drop in declaration order, the operation
+/// context first and the library context last.
+struct AesKwOperation {
+    context: CipherCtx,
+    _cipher: Cipher,
+    _provider: Provider,
+    _library: LibCtx,
+}
+
+impl AesKwOperation {
+    fn new(kek: &[u8; 32], wrap: bool) -> Result<Self, AesKwError> {
+        openssl::init();
+        if runtime_version_number() != EXPECTED_OPENSSL_RUNTIME_VERSION {
+            return Err(AesKwError::UnsupportedRuntime);
+        }
+        let library = LibCtx::new().map_err(|_| AesKwError::ProviderUnavailable)?;
+        // OSSL_PROVIDER_load disables fallback loading after this explicit load.
+        // The private context and property query prevent process-global provider
+        // configuration from selecting a different implementation.
+        let provider = Provider::load(Some(&library), "default")
+            .map_err(|_| AesKwError::ProviderUnavailable)?;
+        let cipher = Cipher::fetch(
+            Some(&library),
+            AES_256_KW_ALGORITHM,
+            Some(AES_256_KW_PROVIDER_PROPERTIES),
+        )
+        .map_err(|_| AesKwError::ProviderUnavailable)?;
+        // AES-256-WRAP-PAD has a distinct NID and a four-byte IV. The exact NID and
+        // geometry make an alias/substitution error fail before secret-bearing use.
+        if cipher.nid() != Nid::ID_AES256_WRAP
+            || cipher.key_length() != 32
+            || cipher.iv_length() != 8
+            || cipher.block_size() != 8
+        {
+            return Err(AesKwError::ProviderIdentityMismatch);
+        }
+        let mut context = CipherCtx::new().map_err(|_| AesKwError::ProviderUnavailable)?;
+        context.set_flags(CipherCtxFlags::FLAG_WRAP_ALLOW);
+        // Passing no IV selects RFC 3394's default A6A6A6A6A6A6A6A6 initial value.
+        if wrap {
+            context
+                .encrypt_init(Some(&cipher), Some(kek), None)
+                .map_err(|_| AesKwError::ProviderOperationFailed)?;
+        } else {
+            context
+                .decrypt_init(Some(&cipher), Some(kek), None)
+                .map_err(|_| AesKwError::IntegrityCheckFailed)?;
+        }
+        // This is defense in depth: non-padding is already fixed by the fetched
+        // algorithm identity. The safe wrapper exposes OpenSSL's padding control.
+        context.set_padding(false);
+        Ok(Self {
+            context,
+            _cipher: cipher,
+            _provider: provider,
+            _library: library,
+        })
+    }
+}
+
+/// Wrap exactly one 32-byte DEK under one 32-byte KEK using RFC 3394, through the
+/// same private provider, exact cipher identity and default IV as the unwrap.
+/// The wrapped value is public; any provider error or length mismatch fails closed.
+pub fn aes256_kw_wrap_32(kek: &[u8; 32], dek: &[u8; 32]) -> Result<[u8; 40], AesKwError> {
+    let mut operation = AesKwOperation::new(kek, true)?;
+    // openssl's checked wrap-mode update requires input + 8 bytes of output room.
+    let mut provider_output = [0_u8; 48];
+    let written = operation
+        .context
+        .cipher_update(dek, Some(provider_output.as_mut_slice()))
+        .map_err(|_| AesKwError::ProviderOperationFailed)?;
+    if written != 40 {
+        return Err(AesKwError::ProviderOperationFailed);
+    }
+    let final_written = operation
+        .context
+        .cipher_final(&mut provider_output[written..])
+        .map_err(|_| AesKwError::ProviderOperationFailed)?;
+    if final_written != 0 {
+        return Err(AesKwError::ProviderOperationFailed);
+    }
+    let mut wrapped = [0_u8; 40];
+    wrapped.copy_from_slice(&provider_output[..40]);
+    Ok(wrapped)
+}
+
 /// Unwrap exactly one 32-byte DEK under one 32-byte KEK using RFC 3394.
 ///
-/// This fixed-geometry entry point fetches `AES-256-WRAP` (not
-/// `AES-256-WRAP-PAD`) from an explicitly loaded built-in default provider in
-/// a private library context. Passing no IV selects RFC 3394's default
-/// `A6A6A6A6A6A6A6A6` initial value. Any provider error, length mismatch, or
-/// integrity failure is fail closed; provider output is zeroized on every
-/// return path.
+/// Any provider error, length mismatch, or integrity failure is fail closed;
+/// provider output is zeroized on every return path.
 pub fn aes256_kw_unwrap_32(
     kek: &[u8; 32],
     wrapped: &[u8; 40],
 ) -> Result<Zeroizing<[u8; 32]>, AesKwError> {
-    openssl::init();
-    if runtime_version_number() != EXPECTED_OPENSSL_RUNTIME_VERSION {
-        return Err(AesKwError::UnsupportedRuntime);
-    }
-
-    let library_context = LibCtx::new().map_err(|_| AesKwError::ProviderUnavailable)?;
-    // OSSL_PROVIDER_load disables fallback loading after this explicit load.
-    // The private context and property query prevent process-global provider
-    // configuration from selecting a different implementation.
-    let _provider = Provider::load(Some(&library_context), "default")
-        .map_err(|_| AesKwError::ProviderUnavailable)?;
-    let cipher = Cipher::fetch(
-        Some(&library_context),
-        AES_256_KW_ALGORITHM,
-        Some(AES_256_KW_PROVIDER_PROPERTIES),
-    )
-    .map_err(|_| AesKwError::ProviderUnavailable)?;
-    // AES-256-WRAP-PAD has a distinct NID and a four-byte IV. The exact NID and
-    // geometry make an alias/substitution error fail before secret-bearing use.
-    if cipher.nid() != Nid::ID_AES256_WRAP
-        || cipher.key_length() != 32
-        || cipher.iv_length() != 8
-        || cipher.block_size() != 8
-    {
-        return Err(AesKwError::ProviderIdentityMismatch);
-    }
-
-    let mut context = CipherCtx::new().map_err(|_| AesKwError::ProviderUnavailable)?;
-    context.set_flags(CipherCtxFlags::FLAG_WRAP_ALLOW);
-    context
-        .decrypt_init(Some(&cipher), Some(kek), None)
-        .map_err(|_| AesKwError::IntegrityCheckFailed)?;
-    // This is defense in depth: non-padding is already fixed by the fetched
-    // algorithm identity. The safe wrapper exposes OpenSSL's padding control.
-    context.set_padding(false);
-
+    let mut operation = AesKwOperation::new(kek, false)?;
     // openssl's checked wrap-mode update requires input + 8 bytes even when
     // unwrapping. Zeroizing covers provider output on success and failure.
     let mut provider_output = Zeroizing::new([0_u8; 48]);
-    let written = context
+    let written = operation
+        .context
         .cipher_update(wrapped, Some(provider_output.as_mut_slice()))
         .map_err(|_| AesKwError::IntegrityCheckFailed)?;
     if written != 32 {
         return Err(AesKwError::IntegrityCheckFailed);
     }
-    let final_written = context
+    let final_written = operation
+        .context
         .cipher_final(&mut provider_output[written..])
         .map_err(|_| AesKwError::IntegrityCheckFailed)?;
     if final_written != 0 {
@@ -698,6 +752,10 @@ mod tests {
         assert_eq!(
             aes256_kw_unwrap_32(&kek, &wrapped).unwrap().as_slice(),
             expected
+        );
+        assert_eq!(
+            aes256_kw_wrap_32(&kek, &expected.try_into().unwrap()).unwrap(),
+            wrapped
         );
     }
 

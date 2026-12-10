@@ -251,6 +251,17 @@ fn rust_executes_the_shared_composition_crypto_and_identity_kat() {
         hex::encode(aes_kw_wrap(&kek, &dek)),
         string(expected, "wrappedDekHex")
     );
+    // The product wrap (OpenSSL) agrees with the KAT and the independent oracle above.
+    assert_eq!(
+        hex::encode(
+            qvault_openssl_provider::aes256_kw_wrap_32(
+                kek.as_slice().try_into().expect("32-byte KEK"),
+                dek.as_slice().try_into().expect("32-byte DEK"),
+            )
+            .expect("provider wrap")
+        ),
+        string(expected, "wrappedDekHex")
+    );
     let tag_key_context = bytes(expected, "slotTagKeyContextHex");
     let slot_tag_key =
         kmac256(&dek, &tag_key_context, 32, "QV-v3 slot-set tag key").expect("KMAC slot tag key");
