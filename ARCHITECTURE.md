@@ -149,3 +149,7 @@ and the new key must sign its genesis-consistency request. This local audit
 never installs the candidate. Durable activation requires an external
 anti-rollback compare-and-swap. These time witnesses use the pinned
 SLH-DSA provider. RFC 3161 TSA tokens require a separately trusted adapter.
+
+### Recovery field verification
+
+The Shamir byte field uses the polynomial `0x11b`. The erasure field uses `0x11d` with evaluation points `2^j`. Test-only polynomial long division provides an independent multiplication oracle. Interpolating the first k unit vectors at the evaluation points gives an independent construction of the systematic generator. The exhaustive personal-geometry matrix test runs separately in release mode because it inverts every admissible k-column subset.
