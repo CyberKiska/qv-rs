@@ -530,6 +530,14 @@ fn unreadable_non_v3_and_repeated_inputs_are_excluded_not_refused() {
     let result = restore("missing", &[one, two, &missing]);
     assert_eq!(statuses(&result), ["opened", "opened", "unreadable"]);
 
+    // A file over the 17 MiB capsule bound is never read: it is a resource limit, not an unreadable file.
+    let oversize = scratch.0.join("oversize.qvcs");
+    fs::File::create(&oversize)
+        .and_then(|file| file.set_len(17 * 1024 * 1024 + 1))
+        .expect("sparse oversize file");
+    let result = restore("oversize", &[one, two, &oversize]);
+    assert_eq!(statuses(&result), ["opened", "opened", "resource-limit"]);
+
     let locked = damaged_copy(&scratch, "locked.qvcs", |_| {});
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
     // The superuser reads a mode 000 file; there is then nothing to show.

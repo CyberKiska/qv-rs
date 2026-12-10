@@ -1321,10 +1321,16 @@ mod unix {
         let mut kinds = Vec::with_capacity(count);
         for (position, path) in capsule_paths.iter().enumerate() {
             let role = format!("capsule {}", position + 1);
-            let Ok((file, identity)) = open_regular(path, &role, MAXIMUM_CAPSULE_BYTES) else {
+            // Opened unbounded only to tell an over-size file, which is never read, from an
+            // unreadable one.
+            let Ok((file, identity)) = open_regular(path, &role, u64::MAX) else {
                 statuses[position] = InputStatus::Unreadable;
                 continue;
             };
+            if identity.length > MAXIMUM_CAPSULE_BYTES {
+                statuses[position] = InputStatus::ResourceLimit;
+                continue;
+            }
             if inputs.iter().any(|(_, seen): &(File, FileIdentity)| {
                 seen.device == identity.device && seen.inode == identity.inode
             }) {
