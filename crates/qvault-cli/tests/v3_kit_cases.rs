@@ -140,6 +140,17 @@ fn run(
     pin: &Path,
     output: Option<&Path>,
 ) -> Output {
+    run_with_profile(command, capsules, keys, pin, output, None)
+}
+
+fn run_with_profile(
+    command: &str,
+    capsules: &[&Path],
+    keys: &[&(PathBuf, PathBuf)],
+    pin: &Path,
+    output: Option<&Path>,
+    profile: Option<&str>,
+) -> Output {
     let mut shell = Command::new("/bin/sh");
     shell.args(["-c", r#"exec "$@" 3<&0 </dev/null"#, "sh", cli()]);
     let mut direct = Command::new(cli());
@@ -151,6 +162,9 @@ fn run(
     process.args(["--json", "v3", command, "--capsule"]);
     process.args(capsules);
     process.arg("--intent").arg(pin);
+    if let Some(profile) = profile {
+        process.arg("--resource-profile").arg(profile);
+    }
     if let Some(output) = output {
         process.arg("--output").arg(output);
     }
@@ -938,4 +952,72 @@ fn personal_reshare_epoch_one_preserves_old_state_and_separates_the_quorums() {
         .success());
         assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
     }
+}
+
+#[test]
+fn explicit_large_profile_restores_and_verifies_sealed_and_transparent_kits() {
+    let scratch = Scratch::new("large-pair");
+    for (index, kit) in [owner(), transparent()].into_iter().enumerate() {
+        let capsules = paths(&kit, &[0, 1]);
+        let keys: Vec<_> = kit.keys.iter().collect();
+        let output = scratch.0.join(format!("restored-{index}"));
+        let verified = run_with_profile("verify", &capsules, &keys, &kit.pin, None, Some("large"));
+        assert!(verified.status.success(), "{verified:?}");
+        assert_eq!(report(&verified)["recoverable"], true);
+        let result = run_with_profile(
+            "restore",
+            &capsules,
+            &keys,
+            &kit.pin,
+            Some(&output),
+            Some("large"),
+        );
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(fs::read(&output).unwrap(), entry());
+        let again = run_with_profile(
+            "restore",
+            &capsules,
+            &keys,
+            &kit.pin,
+            Some(&output),
+            Some("large"),
+        );
+        assert!(!again.status.success());
+        assert_eq!(fs::read(&output).unwrap(), entry());
+    }
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
+}
+
+#[test]
+fn explicit_large_profile_refuses_oversized_spare_before_opening_keys() {
+    let scratch = Scratch::new("large-cap");
+    let kit = owner();
+    let oversized = scratch.0.join("oversized.qvcs");
+    fs::File::create(&oversized)
+        .unwrap()
+        .set_len(1_073_768_069)
+        .unwrap();
+    let output = scratch.0.join("refused");
+    // No backup and no descriptor 3. Public preflight must report the size first.
+    for command in ["verify", "restore"] {
+        let result = run_with_profile(
+            command,
+            &[&kit.capsules[0], &kit.capsules[1], &oversized],
+            &[],
+            &kit.pin,
+            (command == "restore").then_some(output.as_path()),
+            Some("large"),
+        );
+        assert!(!result.status.success());
+        assert!(
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            )
+            .contains("resource-limit"),
+            "{result:?}"
+        );
+    }
+    assert!(!output.exists());
 }

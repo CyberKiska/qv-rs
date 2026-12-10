@@ -164,3 +164,25 @@ A write or stage-sync failure before the exclusive link leaves the destination a
 ### Threshold slot provider errors
 
 The fixed-size RFC 3394 opener accepts an integrity mismatch as a closed slot only when the pinned OpenSSL default provider reports its exact wrap-integrity failure during update. Any other update failure, any finalization failure or an unexpected successful output length terminates the slot search and discards every candidate DEK. The caller never proceeds to payload decryption after an operational error. The provider and algorithm do not change between candidates.
+
+### Explicit single-entry large reader resource profile
+
+The opt-in reader profile admits one to sixteen held carrier lengths for verify,
+or two to sixteen for restore. Each length is in 1..=1,073,768,068 bytes. From
+their sum S derive the QVPL and QVRP ceiling Q = min(S, 1,100,000,000) and
+the entry ceiling E = min(Q, 1,000,000,000). This is local admission policy.
+The pin and wire profiles continue to govern authenticity and disclosure.
+
+With m inputs and k = min(m, 15), reserve at most
+(Q + k × 4096 − 1) × m + 2 × k³ Reed–Solomon work units. Check the actual
+work again before creating the matrix. Retain the 9 MiB live-secret bound.
+Let enc(x) = x + 24 × ceil(x / 1 MiB). The total scratch budget is
+sum(enc(carrier length)) + 2 × enc(Q). Bound the largest store by
+enc(max(Q, largest carrier)) and the number of live stores by m + 2. Restore
+also needs E bytes for its tentative output. A disk-space observation races
+other writers, so write limits and rollback remain mandatory.
+
+Single-entry large recovery uses descriptor-relative 0600 ciphertext stores
+unlinked before data is written. It authenticates the complete payload before
+interpreting its private representation and publishing any plaintext. The
+ordinary profile retains its existing resource policy.

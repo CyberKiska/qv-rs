@@ -9,6 +9,7 @@ mod qvrp;
 mod qvsh;
 mod recovery;
 mod recovery_preflight;
+mod resources;
 mod spool;
 
 pub use qvcl::{
@@ -49,6 +50,7 @@ pub use recovery::{
 };
 pub(crate) use recovery::{reconstruct_qvpl, reconstruct_secret};
 pub use recovery_preflight::RecoveryPreflightCounters;
+pub use resources::{LargeRecoveryAdmission, RecoveryResourceLimits, LARGE_CARRIER_BYTES};
 pub use spool::{
     create_exploratory_encrypted_transactional_spool, encode_local_spool_record_aad,
     EncryptedTransactionalSpool, ExploratoryQvrpStagedPublication, ExploratoryStagedPublication,

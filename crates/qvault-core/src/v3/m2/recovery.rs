@@ -25,9 +25,7 @@ use super::qvcs::{
     prepare_authorized_qvcs_source_open, read_qvcs_source_structure_internal,
 };
 use super::qvct::{open_qvct_source_to_authenticated_qvfr_spool, SourceBackedQvctCapsule};
-use super::qvrp::{
-    enforce_advertised_recovery_aggregate, enforce_advertised_recovery_total, QvrpStreamValidator,
-};
+use super::qvrp::QvrpStreamValidator;
 use super::recovery_preflight::{run_recovery_preflight, RecoveryPreflightProfile};
 use super::spool::{
     begin_exploratory_encrypted_transactional_spool, AuthenticatedSpoolReader, BoundedQvrpMemory,
@@ -42,7 +40,6 @@ use super::{
 
 /// The in-memory reconstruction bound: one mebibyte of QVPL frame.
 const QVPL_LOCAL_MAXIMUM_BYTES: usize = 1024 * 1024;
-const SOURCE_RECOVERY_QVPL_MAXIMUM_BYTES: u64 = 17 * 1024 * 1024;
 const TRACKED_LIVE_SECRET_MAXIMUM_BYTES: u64 = 9 * 1024 * 1024;
 const SEALED_DISCLOSURE_PROFILE_ID: &str = "QV-DISCLOSURE-SEALED-METADATA-MINIMIZED-v1";
 
@@ -806,7 +803,11 @@ struct VerifiedQvplControl {
     raw_sha3_512: Zeroizing<[u8; 64]>,
 }
 
-fn parse_qvpl_prefix(prefix: &[u8; 24], total_length: u64) -> M2Result<(usize, u32, u64)> {
+fn parse_qvpl_prefix(
+    prefix: &[u8; 24],
+    total_length: u64,
+    maximum_representation: u64,
+) -> M2Result<(usize, u32, u64)> {
     let header_length = usize::try_from(u32::from_be_bytes(
         prefix[8..12].try_into().expect("exact prefix"),
     ))
@@ -819,7 +820,9 @@ fn parse_qvpl_prefix(prefix: &[u8; 24], total_length: u64) -> M2Result<(usize, u
     {
         return fail(M2ErrorCode::ResourceLimit);
     }
-    enforce_advertised_recovery_total(plaintext_length)?;
+    if plaintext_length == 0 || plaintext_length > maximum_representation {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
     if &prefix[..4] != b"QVPL"
         || u16::from_be_bytes(prefix[4..6].try_into().expect("exact prefix")) != 1
         || u16::from_be_bytes(prefix[6..8].try_into().expect("exact prefix")) != 0
@@ -864,6 +867,7 @@ fn expected_payload_record_length(
 }
 
 fn verify_qvpl_spool_control<S: ExploratoryTransactionalStore>(
+    maximum_representation: u64,
     spool: &mut EncryptedTransactionalSpool<S>,
     expected_payload_identity: &[u8; 64],
     cancel: &mut impl FnMut() -> bool,
@@ -884,7 +888,8 @@ fn verify_qvpl_spool_control<S: ExploratoryTransactionalStore>(
         &mut raw_hasher,
         cancel,
     )?;
-    let (header_length, record_count, plaintext_length) = parse_qvpl_prefix(&prefix, total_length)?;
+    let (header_length, record_count, plaintext_length) =
+        parse_qvpl_prefix(&prefix, total_length, maximum_representation)?;
     let mut header_bytes = Zeroizing::new(vec![0_u8; header_length]);
     read_hashed(
         &mut reader,
@@ -955,22 +960,17 @@ fn verify_qvpl_spool_control<S: ExploratoryTransactionalStore>(
     })
 }
 
-struct AuthenticatedQvrpMemory {
-    authenticated: AuthenticatedPayloadInfo,
-    header: PayloadHeader,
-    memory: BoundedQvrpMemory,
-    validation: Zeroizing<super::QvrpValidationResult>,
-}
-
 #[allow(clippy::too_many_arguments)]
-fn authenticate_qvpl_to_qvrp_memory<S: ExploratoryTransactionalStore>(
+fn authenticate_qvpl_records<S: ExploratoryTransactionalStore, C: FnMut() -> bool>(
+    resources: super::RecoveryResourceLimits,
     qvpl_spool: &mut EncryptedTransactionalSpool<S>,
     expected_payload_identity: &[u8; 64],
     expected_raw_qvpl_sha3_512: &[u8; 64],
     authenticated_dek: &AuthenticatedDek,
     provider_work_count: &CheckedProviderCounter,
-    cancel: &mut impl FnMut() -> bool,
-) -> M2Result<AuthenticatedQvrpMemory> {
+    mut record: impl FnMut(Zeroizing<Vec<u8>>, &mut C) -> M2Result<()>,
+    cancel: &mut C,
+) -> M2Result<(AuthenticatedPayloadInfo, PayloadHeader)> {
     let total_length = qvpl_spool.info().total_plaintext_length;
     let mut reader = qvpl_spool.authenticated_reader(
         expected_payload_identity,
@@ -987,7 +987,8 @@ fn authenticate_qvpl_to_qvrp_memory<S: ExploratoryTransactionalStore>(
         &mut raw_hasher,
         cancel,
     )?;
-    let (header_length, record_count, plaintext_length) = parse_qvpl_prefix(&prefix, total_length)?;
+    let (header_length, record_count, plaintext_length) =
+        parse_qvpl_prefix(&prefix, total_length, resources.representation())?;
     let mut header_bytes = Zeroizing::new(vec![0_u8; header_length]);
     read_hashed(
         &mut reader,
@@ -1010,93 +1011,76 @@ fn authenticate_qvpl_to_qvrp_memory<S: ExploratoryTransactionalStore>(
     )
     .map_err(|error| map_payload(error.code()))?;
     provider_work_count.value()?;
-    let mut records = Vec::with_capacity(record_count as usize);
-    (|| {
-        let mut aggregate_plaintext = 0_u64;
-        for record_index in 0..record_count {
-            cancelled(cancel)?;
-            let mut record_prefix = Zeroizing::new([0_u8; 8]);
-            read_hashed(
-                &mut reader,
-                record_prefix.as_mut(),
-                &mut identity_hasher,
-                &mut raw_hasher,
-                cancel,
-            )?;
-            let encoded_index =
-                u32::from_be_bytes(record_prefix[..4].try_into().expect("exact record prefix"));
-            let ciphertext_length = usize::try_from(u32::from_be_bytes(
-                record_prefix[4..].try_into().expect("exact record prefix"),
-            ))
-            .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
-            let expected_length =
-                expected_payload_record_length(plaintext_length, record_count, record_index)?;
-            if encoded_index != record_index || ciphertext_length != expected_length {
-                return fail(M2ErrorCode::FormatInvalid);
-            }
-            let mut plaintext = Zeroizing::new(vec![0_u8; ciphertext_length]);
-            read_hashed(
-                &mut reader,
-                plaintext.as_mut_slice(),
-                &mut identity_hasher,
-                &mut raw_hasher,
-                cancel,
-            )?;
-            let mut tag = Zeroizing::new([0_u8; 16]);
-            read_hashed(
-                &mut reader,
-                tag.as_mut(),
-                &mut identity_hasher,
-                &mut raw_hasher,
-                cancel,
-            )?;
-            authenticator
-                .authenticate_record(
-                    record_index,
-                    &mut plaintext,
-                    &tag,
-                    || provider_work_count.observe(),
-                    &mut *cancel,
-                )
-                .map_err(|error| map_payload(error.code()))?;
-            provider_work_count.value()?;
-            aggregate_plaintext = aggregate_plaintext
-                .checked_add(
-                    u64::try_from(plaintext.len())
-                        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
-                )
-                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
-            records.push(plaintext);
-        }
-        if aggregate_plaintext != plaintext_length {
-            return fail(M2ErrorCode::PayloadAuthenticationFailed);
-        }
-        reader.finish(cancel)?;
-        let mut payload_identity: [u8; 64] = identity_hasher.finalize().into();
-        let payload_matches = timing_safe_equal(&payload_identity, expected_payload_identity);
-        payload_identity.zeroize();
-        let mut raw_identity: [u8; 64] = raw_hasher.finalize().into();
-        let raw_matches = timing_safe_equal(&raw_identity, expected_raw_qvpl_sha3_512);
-        raw_identity.zeroize();
-        if !payload_matches || !raw_matches {
-            return fail(M2ErrorCode::FixityFailed);
-        }
-        // reader.finish consumed and wiped the one-record QVPL cache.
-        // No QVRP parser or staging operation runs before every tag, EOF and identity.
-        let mut validator = QvrpStreamValidator::new(plaintext_length)?;
-        for plaintext in &records {
-            validator.push(plaintext.as_slice(), cancel)?;
-        }
-        let validation = validator.finish()?;
-        enforce_advertised_recovery_aggregate(validation.aggregate_entry_bytes)?;
+    let mut aggregate_plaintext = 0_u64;
+    for record_index in 0..record_count {
         cancelled(cancel)?;
-        Ok(AuthenticatedQvrpMemory {
-            authenticated: authenticator.info(),
-            header,
-            memory: BoundedQvrpMemory::new(records, plaintext_length)?,
-            validation: Zeroizing::new(validation),
-        })
-    })()
+        let mut record_prefix = Zeroizing::new([0_u8; 8]);
+        read_hashed(
+            &mut reader,
+            record_prefix.as_mut(),
+            &mut identity_hasher,
+            &mut raw_hasher,
+            cancel,
+        )?;
+        let encoded_index =
+            u32::from_be_bytes(record_prefix[..4].try_into().expect("exact record prefix"));
+        let ciphertext_length = usize::try_from(u32::from_be_bytes(
+            record_prefix[4..].try_into().expect("exact record prefix"),
+        ))
+        .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        let expected_length =
+            expected_payload_record_length(plaintext_length, record_count, record_index)?;
+        if encoded_index != record_index || ciphertext_length != expected_length {
+            return fail(M2ErrorCode::FormatInvalid);
+        }
+        let mut plaintext = Zeroizing::new(vec![0_u8; ciphertext_length]);
+        read_hashed(
+            &mut reader,
+            plaintext.as_mut_slice(),
+            &mut identity_hasher,
+            &mut raw_hasher,
+            cancel,
+        )?;
+        let mut tag = Zeroizing::new([0_u8; 16]);
+        read_hashed(
+            &mut reader,
+            tag.as_mut(),
+            &mut identity_hasher,
+            &mut raw_hasher,
+            cancel,
+        )?;
+        authenticator
+            .authenticate_record(
+                record_index,
+                &mut plaintext,
+                &tag,
+                || provider_work_count.observe(),
+                &mut *cancel,
+            )
+            .map_err(|error| map_payload(error.code()))?;
+        provider_work_count.value()?;
+        aggregate_plaintext = aggregate_plaintext
+            .checked_add(
+                u64::try_from(plaintext.len())
+                    .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
+            )
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        record(plaintext, cancel)?;
+    }
+    if aggregate_plaintext != plaintext_length {
+        return fail(M2ErrorCode::PayloadAuthenticationFailed);
+    }
+    reader.finish(cancel)?;
+    let mut payload_identity: [u8; 64] = identity_hasher.finalize().into();
+    let payload_matches = timing_safe_equal(&payload_identity, expected_payload_identity);
+    payload_identity.zeroize();
+    let mut raw_identity: [u8; 64] = raw_hasher.finalize().into();
+    let raw_matches = timing_safe_equal(&raw_identity, expected_raw_qvpl_sha3_512);
+    raw_identity.zeroize();
+    if !payload_matches || !raw_matches {
+        return fail(M2ErrorCode::FixityFailed);
+    }
+    Ok((authenticator.info(), header))
 }
 
 struct SourceReconstructionInfo {
@@ -1175,6 +1159,7 @@ fn checked_source_scratch_preflight(
 fn reconstruct_source_qvpl_spool<S: ExploratoryTransactionalStore, C: SourceRecoveryCapsule<S>>(
     capsules: &mut [C],
     expected_payload_identity: &[u8; 64],
+    maximum_reconstructed_bytes: u64,
     maximum_work_units: u64,
     create_store: impl FnOnce() -> SpoolOperationResult<S>,
     random_bytes: impl FnOnce(&mut [u8]) -> SpoolOperationResult<()>,
@@ -1189,7 +1174,7 @@ fn reconstruct_source_qvpl_spool<S: ExploratoryTransactionalStore, C: SourceReco
         return fail(M2ErrorCode::InsufficientFragmentCoverage);
     }
     if first_fragment.original_length == 0
-        || first_fragment.original_length > SOURCE_RECOVERY_QVPL_MAXIMUM_BYTES
+        || first_fragment.original_length > maximum_reconstructed_bytes
     {
         return fail(M2ErrorCode::ResourceLimit);
     }
@@ -1265,7 +1250,7 @@ fn reconstruct_source_qvpl_spool<S: ExploratoryTransactionalStore, C: SourceReco
         .collect();
     let mut stager = Some(begin_exploratory_encrypted_transactional_spool(
         SpoolCreateRequest {
-            maximum_total_plaintext_bytes: SOURCE_RECOVERY_QVPL_MAXIMUM_BYTES,
+            maximum_total_plaintext_bytes: maximum_reconstructed_bytes,
             source_binding_sha3_512: expected_payload_identity,
             spool_purpose: SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication,
             total_plaintext_length: first_fragment.original_length,
@@ -1714,6 +1699,7 @@ fn recover_opened_source_capsules_to_transactional_publication<
     mut capsules: Vec<C>,
     observed_disclosure_profile_id: &str,
     recovery_intent: &RecoveryIntent,
+    resources: super::RecoveryResourceLimits,
     limits: Stage11Limits,
     authorize_recovery_secret_work: impl FnOnce() -> bool,
     authorize_plaintext_release: impl FnOnce(&PayloadHeader) -> bool,
@@ -1727,6 +1713,7 @@ fn recover_opened_source_capsules_to_transactional_publication<
     let provider_work_count = CheckedProviderCounter::default();
     let mut qvpl_spool: Option<EncryptedTransactionalSpool<S>> = None;
     let mut publication_authorization = Some(authorize_publication);
+    let mut representation_store = None;
     let result = (|| {
         let mut stage10_contexts = Vec::with_capacity(capsules.len());
         for capsule in &capsules {
@@ -1773,7 +1760,10 @@ fn recover_opened_source_capsules_to_transactional_publication<
         let (spool, reconstruction) = reconstruct_source_qvpl_spool(
             &mut capsules,
             &expected_payload_identity,
-            limits.maximum_rs_work_units,
+            resources.reconstructed(),
+            limits
+                .maximum_rs_work_units
+                .min(resources.large.map_or(u64::MAX, |a| a.maximum_work_units())),
             || {
                 create_store(
                     SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication,
@@ -1806,6 +1796,7 @@ fn recover_opened_source_capsules_to_transactional_publication<
             return Err(error);
         }
         let mut qvpl_control = verify_qvpl_spool_control(
+            resources.representation(),
             qvpl_spool
                 .as_mut()
                 .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
@@ -1859,25 +1850,78 @@ fn recover_opened_source_capsules_to_transactional_publication<
             || (cancel.borrow_mut())(),
         )?;
         provider_work_count.value()?;
-        let authenticated = authenticate_qvpl_to_qvrp_memory(
-            qvpl_spool
-                .as_mut()
-                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
+        let spool = qvpl_spool
+            .as_mut()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?;
+        let mut records = Vec::new();
+        let (authenticated, header) = authenticate_qvpl_records(
+            resources,
+            spool,
             &expected_payload_identity,
             &raw_qvpl_sha3_512,
             &authenticated_dek,
             &provider_work_count,
+            |record, _| {
+                if resources.large.is_none() {
+                    records.push(record);
+                }
+                Ok(())
+            },
             &mut || (cancel.borrow_mut())(),
         )?;
-        // Payload authentication has finished; neither secret is needed by publication.
+        // Every payload tag, EOF and identity has been authenticated. Large recovery
+        // replays the encrypted QVPL, so no representation-sized plaintext buffer is needed.
+        let mut validator = QvrpStreamValidator::new(header.plaintext_length)?;
+        let memory = if resources.large.is_some() {
+            let purpose = SpoolPurpose::ValidatedQvrpBeforeStage12Release;
+            let mut stager = begin_exploratory_encrypted_transactional_spool(
+                SpoolCreateRequest {
+                    maximum_total_plaintext_bytes: resources.representation(),
+                    source_binding_sha3_512: &expected_payload_identity,
+                    spool_purpose: purpose,
+                    total_plaintext_length: header.plaintext_length,
+                },
+                || create_store(purpose, 0),
+                |out| random_bytes(purpose, 0, out),
+                &mut || (cancel.borrow_mut())(),
+            )?;
+            let replay = authenticate_qvpl_records(
+                resources,
+                spool,
+                &expected_payload_identity,
+                &raw_qvpl_sha3_512,
+                &authenticated_dek,
+                &provider_work_count,
+                |record, cancelled| {
+                    validator.push(&record, cancelled)?;
+                    stager.push(&record, cancelled)
+                },
+                &mut || (cancel.borrow_mut())(),
+            );
+            if let Err(error) = replay {
+                stager.rollback()?;
+                return Err(error);
+            }
+            representation_store = Some(stager.finish(&mut || (cancel.borrow_mut())())?);
+            None
+        } else {
+            for record in &records {
+                validator.push(record, &mut || (cancel.borrow_mut())())?;
+            }
+            Some(BoundedQvrpMemory::new(records, header.plaintext_length)?)
+        };
+        // Publication needs no DEK or recovery secret from either pass.
         drop(authenticated_dek);
         drop(secret);
-        let AuthenticatedQvrpMemory {
-            authenticated,
-            header,
-            memory,
-            validation,
-        } = authenticated;
+        let validation = Zeroizing::new(validator.finish()?);
+        if resources.large.is_none() {
+            super::qvrp::enforce_advertised_recovery_aggregate(validation.aggregate_entry_bytes)?;
+        } else if validation.aggregate_entry_bytes > resources.entries()
+            || validation.entry_count != 1
+        {
+            return fail(M2ErrorCode::ResourceLimit);
+        }
+        cancelled(&mut || (cancel.borrow_mut())())?;
         if !timing_safe_equal(&authenticated.payload_identity, &expected_payload_identity)
             || validation.manifest_digest
                 != fixed_hex::<64>(&expected_context.representation_manifest_ref["digestValue"])?
@@ -1910,15 +1954,27 @@ fn recover_opened_source_capsules_to_transactional_publication<
         )?);
         let anchored_state_digest =
             Zeroizing::new(fixed_hex::<64>(&expected_context.state_ref["digestValue"])?);
-        let publication_info = memory.publish(
-            &validation.manifest_bytes,
-            &validation.manifest_digest,
-            publication,
-            publication_authorization
-                .take()
-                .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?,
-            &mut || (cancel.borrow_mut())(),
-        )?;
+        let authorize = publication_authorization
+            .take()
+            .ok_or_else(|| M2Error::new(M2ErrorCode::StagingFailed))?;
+        let publication_info = match (memory, &mut representation_store) {
+            (Some(memory), None) => memory.publish(
+                &validation.manifest_bytes,
+                &validation.manifest_digest,
+                publication,
+                authorize,
+                &mut || (cancel.borrow_mut())(),
+            )?,
+            (None, Some(store)) => store.publish_validated_qvrp(
+                &expected_payload_identity,
+                &validation.manifest_bytes,
+                &validation.manifest_digest,
+                publication,
+                authorize,
+                &mut || (cancel.borrow_mut())(),
+            )?,
+            _ => return fail(M2ErrorCode::StagingFailed),
+        };
         counters.stage11.provider_work_count = provider_work_count.value()?;
         counters.stage11.plaintext_callback_count = 0;
         let _ = reconstruction.basis_fragment_indices;
@@ -1932,6 +1988,9 @@ fn recover_opened_source_capsules_to_transactional_publication<
     counters.stage11.provider_work_count = provider_work_count.reported_value();
     if result.is_err() {
         let mut cleanup_failed = rollback_source_capsules(&mut capsules).is_err();
+        if let Some(store) = representation_store.as_mut() {
+            cleanup_failed |= store.rollback().is_err();
+        }
         if let Some(spool) = qvpl_spool.as_mut() {
             cleanup_failed |= spool.rollback().is_err();
         }
@@ -1948,7 +2007,7 @@ pub fn recover_qvct_sources_to_transactional_publication<
     P: ExploratoryQvrpStagedPublication,
 >(
     sources: &mut [&mut dyn ExploratoryImmutableByteSource],
-    maximum_authenticated_qvfr_bytes: u64,
+    resources: impl Into<super::RecoveryResourceLimits>,
     recovery_intent: &RecoveryIntent,
     limits: Stage11Limits,
     authorize_recovery_secret_work: impl FnOnce() -> bool,
@@ -1961,6 +2020,12 @@ pub fn recover_qvct_sources_to_transactional_publication<
     cancel: impl FnMut() -> bool,
 ) -> M2Result<RecoveryPublicationResult> {
     *counters = RecoveryPublicationCounters::default();
+    let resources = resources.into();
+    resources.check_batch(sources)?;
+    if resources.large.is_some() && recovery_intent.requires_multi_entry() {
+        return fail(M2ErrorCode::PolicyIneligible);
+    }
+    let maximum_authenticated_qvfr_bytes = resources.fragment;
     if sources.is_empty() {
         return fail(M2ErrorCode::FormatInvalid);
     }
@@ -1976,7 +2041,7 @@ pub fn recover_qvct_sources_to_transactional_publication<
     let cancel = RefCell::new(cancel);
     for source in sources.iter_mut() {
         cancelled(&mut || (cancel.borrow_mut())())?;
-        if source.total_byte_length() > super::qvct::LOCAL_MAXIMUM_BYTES as u64 {
+        if source.total_byte_length() > resources.carrier() {
             return fail(M2ErrorCode::ResourceLimit);
         }
         super::qvct::read_qvct_source(*source, &mut || (cancel.borrow_mut())())?;
@@ -2003,7 +2068,7 @@ pub fn recover_qvct_sources_to_transactional_publication<
         for (index, source) in sources.iter_mut().enumerate() {
             capsules.push(open_qvct_source_to_authenticated_qvfr_spool(
                 *source,
-                maximum_authenticated_qvfr_bytes,
+                resources,
                 || create_store(SpoolPurpose::AuthenticatedQvfrFromQvctSource, index),
                 |bytes| random_bytes(SpoolPurpose::AuthenticatedQvfrFromQvctSource, index, bytes),
                 || (cancel.borrow_mut())(),
@@ -2019,6 +2084,7 @@ pub fn recover_qvct_sources_to_transactional_publication<
         capsules,
         TRANSPARENT_DISCLOSURE_PROFILE_ID,
         recovery_intent,
+        resources,
         limits,
         authorize_recovery_secret_work,
         authorize_plaintext_release,
@@ -2038,7 +2104,7 @@ pub fn recover_qvcs_sources_to_transactional_publication<
 >(
     sources: &mut [&mut dyn ExploratoryImmutableByteSource],
     qvcs_candidates: &[QvcsCandidate<'_>],
-    maximum_authenticated_qvfr_bytes: u64,
+    resources: impl Into<super::RecoveryResourceLimits>,
     recovery_intent: &RecoveryIntent,
     limits: Stage11Limits,
     mut authorize_carrier_secret_work: impl FnMut(usize) -> bool,
@@ -2052,6 +2118,12 @@ pub fn recover_qvcs_sources_to_transactional_publication<
     cancel: impl FnMut() -> bool,
 ) -> M2Result<RecoveryPublicationResult> {
     *counters = RecoveryPublicationCounters::default();
+    let resources = resources.into();
+    resources.check_batch(sources)?;
+    if resources.large.is_some() && recovery_intent.requires_multi_entry() {
+        return fail(M2ErrorCode::PolicyIneligible);
+    }
+    let maximum_authenticated_qvfr_bytes = resources.fragment;
     if recovery_intent.requires_transparent_carriers() {
         return fail(M2ErrorCode::PolicyIneligible);
     }
@@ -2067,7 +2139,7 @@ pub fn recover_qvcs_sources_to_transactional_publication<
         let mut structures = Vec::with_capacity(sources.len());
         for source in sources.iter_mut() {
             cancelled(&mut || (cancel.borrow_mut())())?;
-            if source.total_byte_length() > super::qvcs::LOCAL_MAXIMUM_BYTES as u64 {
+            if source.total_byte_length() > resources.carrier() {
                 return fail(M2ErrorCode::ResourceLimit);
             }
             structures.push(read_qvcs_source_structure_internal(*source, &mut || {
@@ -2168,6 +2240,7 @@ pub fn recover_qvcs_sources_to_transactional_publication<
         capsules,
         SEALED_DISCLOSURE_PROFILE_ID,
         recovery_intent,
+        resources,
         limits,
         authorize_recovery_secret_work,
         authorize_plaintext_release,
@@ -2196,7 +2269,11 @@ mod tests {
             prefix[12..16].copy_from_slice(&count.to_be_bytes());
             prefix[16..24].copy_from_slice(&length.to_be_bytes());
             let total = 25 + length + u64::from(count) * 24;
-            let result = parse_qvpl_prefix(&prefix, total);
+            let result = parse_qvpl_prefix(
+                &prefix,
+                total,
+                super::super::qvrp::ADVERTISED_TOTAL_MAXIMUM_BYTES,
+            );
             if length == 8_388_608 {
                 assert_eq!(result.unwrap(), (1, 8, length));
             } else {

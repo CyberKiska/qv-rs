@@ -983,12 +983,13 @@ pub(crate) fn admit_transparent_qvic_source_with_fragment_route<
 >(
     source: &mut S,
     maximum_fragment_bytes: usize,
+    maximum_carrier_bytes: u64,
     route_fragment: &mut F,
     cancel: &mut C,
 ) -> M2Result<AdmittedQvicControl> {
     let inner_length = usize::try_from(source.total_byte_length())
         .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
-    if inner_length == 0 || inner_length > super::qvic::LOCAL_MAXIMUM_BYTES {
+    if inner_length == 0 || inner_length as u64 > maximum_carrier_bytes {
         return fail(M2ErrorCode::ResourceLimit);
     }
     let mut collector = QvicStreamCollector::new(inner_length, maximum_fragment_bytes)?;
@@ -1034,12 +1035,14 @@ pub(crate) fn admit_transparent_qvic_source_with_fragment_route<
 pub(crate) fn verify_transparent_qvic_source<S: ExploratoryImmutableByteSource + ?Sized>(
     source: &mut S,
     maximum_fragment_bytes: usize,
+    maximum_carrier_bytes: u64,
     cancel: &mut impl FnMut() -> bool,
 ) -> M2Result<AdmittedQvicControl> {
     let mut discard_fragment = |_: usize, _: &[u8], _: &mut _| -> M2Result<()> { Ok(()) };
     admit_transparent_qvic_source_with_fragment_route(
         source,
         maximum_fragment_bytes,
+        maximum_carrier_bytes,
         &mut discard_fragment,
         cancel,
     )
@@ -1645,15 +1648,17 @@ pub fn open_qvcs_source<
 >(
     source: &mut R,
     candidates: &[QvcsCandidate<'_>],
-    maximum_authenticated_qvfr_bytes: u64,
+    resources: impl Into<super::RecoveryResourceLimits>,
     authorize_secret_work: impl FnOnce(QvcsSourceResult) -> bool,
     create_store: impl FnOnce() -> SpoolOperationResult<S>,
     random_bytes: impl FnOnce(&mut [u8]) -> SpoolOperationResult<()>,
     counters: &mut QvcsOpenCounters,
     mut cancel: impl FnMut() -> bool,
 ) -> M2Result<SourceBackedQvcsCapsule<S>> {
+    let resources = resources.into();
+    let maximum_authenticated_qvfr_bytes = resources.fragment;
     *counters = QvcsOpenCounters::default();
-    if source.total_byte_length() > LOCAL_MAXIMUM_BYTES as u64 {
+    if source.total_byte_length() > resources.carrier() {
         return fail(M2ErrorCode::ResourceLimit);
     }
     let structure = read_qvcs_source_structure_internal(source, &mut cancel)?;
