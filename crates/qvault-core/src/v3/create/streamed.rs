@@ -130,9 +130,49 @@ pub fn create_streamed_sealed_cohort(
     carriers: &mut [impl Read + Write + Seek],
     recipient_keys: &[&[u8]],
     floor: u16,
+    random: impl FnMut(&mut [u8]) -> M2Result<()>,
+    cancel: impl FnMut() -> bool,
+) -> M2Result<StreamedSealedKit> {
+    create_streamed_sealed_with_checks(
+        threshold,
+        name,
+        media,
+        length,
+        source,
+        payload,
+        fragments,
+        carriers,
+        recipient_keys,
+        None,
+        floor,
+        random,
+        cancel,
+    )
+}
+
+/// Optional check stores receive independently sealed copies of the same inner byte streams.
+#[allow(clippy::too_many_arguments)]
+pub fn create_streamed_sealed_with_checks<W: Read + Write + Seek>(
+    threshold: u8,
+    name: &str,
+    media: Option<&str>,
+    length: u64,
+    source: &mut (impl Read + Seek),
+    payload: &mut (impl Read + Write + Seek),
+    fragments: &mut [impl Read + Write + Seek],
+    carriers: &mut [W],
+    recipient_keys: &[&[u8]],
+    mut check_copies: Option<(&[u8], &mut [W])>,
+    floor: u16,
     mut random: impl FnMut(&mut [u8]) -> M2Result<()>,
     mut cancel: impl FnMut() -> bool,
 ) -> M2Result<StreamedSealedKit> {
+    if check_copies
+        .as_ref()
+        .is_some_and(|(_, stores)| stores.len() != carriers.len())
+    {
+        return Err(M2Error::new(M2ErrorCode::PolicyIneligible));
+    }
     if fragments.len() != carriers.len() || fragments.len() != recipient_keys.len() {
         return Err(M2Error::new(M2ErrorCode::PolicyIneligible));
     }
@@ -143,10 +183,14 @@ pub fn create_streamed_sealed_cohort(
     {
         return Err(M2Error::new(M2ErrorCode::FormatInvalid));
     }
-    // Validate all three recipient keys before drawing any secret material.
+    // Validate all recipient and self-check keys before drawing any secret material.
     use fips203::ml_kem_1024;
     use fips203::traits::SerDes;
-    for &key in recipient_keys {
+    for key in recipient_keys
+        .iter()
+        .copied()
+        .chain(check_copies.as_ref().map(|(key, _)| *key))
+    {
         ml_kem_1024::EncapsKey::try_from_bytes(key.try_into().map_err(|_| fixity())?)
             .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
     }
@@ -181,26 +225,32 @@ pub fn create_streamed_sealed_cohort(
     let mut salts = BTreeSet::new();
     for (index, p) in kit.prefixes.into_iter().enumerate() {
         check(&mut cancel)?;
-        let mut salt = [0u8; 32];
-        random(&mut salt)?;
-        if !salts.insert(salt) {
-            return Err(M2Error::new(M2ErrorCode::ProviderFailure));
-        }
         let f = &mut fragments[index];
         if f.seek(io::SeekFrom::End(0)).map_err(io_failure)? != kit.fragment_length {
             return Err(fixity());
         }
-        f.rewind().map_err(io_failure)?;
-        let mut inner = p.as_slice().chain(f);
-        crate::v3::m2::seal_large_qvic(
-            p.len() as u64 + kit.fragment_length,
-            &mut inner,
-            &mut carriers[index],
-            recipient_keys[index],
-            class,
-            &salt,
-            &mut cancel,
-        )?;
+        let mut seal = |recipient: &[u8], out: &mut W| -> M2Result<()> {
+            let mut salt = [0; 32];
+            random(&mut salt)?;
+            if !salts.insert(salt) {
+                return Err(M2Error::new(M2ErrorCode::ProviderFailure));
+            }
+            f.rewind().map_err(io_failure)?;
+            let mut inner = p.as_slice().chain(&mut *f);
+            crate::v3::m2::seal_large_qvic(
+                p.len() as u64 + kit.fragment_length,
+                &mut inner,
+                out,
+                recipient,
+                class,
+                &salt,
+                &mut cancel,
+            )
+        };
+        seal(recipient_keys[index], &mut carriers[index])?;
+        if let Some((check_key, stores)) = &mut check_copies {
+            seal(check_key, &mut stores[index])?;
+        }
     }
     Ok(StreamedSealedKit {
         padded_size_class: class,

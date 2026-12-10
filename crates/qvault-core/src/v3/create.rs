@@ -7,9 +7,9 @@
 
 mod streamed;
 pub use streamed::{
-    create_streamed_sealed_cohort, create_streamed_sealed_kit, create_streamed_transparent_cohort,
-    create_streamed_transparent_kit, StreamedSealedKit, StreamedTransparentKit,
-    MAXIMUM_STREAMED_ENTRY,
+    create_streamed_sealed_cohort, create_streamed_sealed_kit, create_streamed_sealed_with_checks,
+    create_streamed_transparent_cohort, create_streamed_transparent_kit, StreamedSealedKit,
+    StreamedTransparentKit, MAXIMUM_STREAMED_ENTRY,
 };
 
 use std::collections::{BTreeMap, BTreeSet};

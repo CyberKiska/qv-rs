@@ -2123,6 +2123,9 @@ pub fn recover_qvcs_sources_to_transactional_publication<
     if resources.large.is_some() && recovery_intent.requires_multi_entry() {
         return fail(M2ErrorCode::PolicyIneligible);
     }
+    if resources.large.is_some() && qvcs_candidates.len() > 16 {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
     let maximum_authenticated_qvfr_bytes = resources.fragment;
     if recovery_intent.requires_transparent_carriers() {
         return fail(M2ErrorCode::PolicyIneligible);

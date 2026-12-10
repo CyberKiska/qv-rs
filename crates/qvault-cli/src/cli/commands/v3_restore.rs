@@ -1169,7 +1169,7 @@ pub(crate) mod unix {
     /// known, so transparent restores never touch a secret.
     enum KeyInput<'a> {
         None,
-        /// One to three protected backups with their public references, paired by
+        /// A profile-bounded list of protected backups with their public references, paired by
         /// order, and one secret line per key on fd 3.
         Protected {
             keys: Vec<(&'a Path, &'a Path)>,
@@ -1188,6 +1188,7 @@ pub(crate) mod unix {
         key_backups: &'a [PathBuf],
         key_refs: &'a [PathBuf],
         test_seed_stdin: bool,
+        large: bool,
     ) -> Result<KeyInput<'a>> {
         #[cfg(feature = "deterministic-test-vectors")]
         if test_seed_stdin {
@@ -1203,9 +1204,10 @@ pub(crate) mod unix {
         if key_backups.is_empty() && key_refs.is_empty() {
             return Ok(KeyInput::None);
         }
-        if key_backups.len() != key_refs.len() || key_backups.len() > MAXIMUM_KEYS {
+        let maximum = if large { 16 } else { MAXIMUM_KEYS };
+        if key_backups.len() != key_refs.len() || key_backups.len() > maximum {
             return Err(refuse(format!(
-                "--key-backup and --key-ref are used together, one to {MAXIMUM_KEYS} of each in the same number"
+                "--key-backup and --key-ref are used together, one to {maximum} of each in the same number"
             )));
         }
         Ok(KeyInput::Protected {
@@ -1317,7 +1319,12 @@ pub(crate) mod unix {
         let test_seed = args.unprotected_test_seed_stdin;
         #[cfg(not(feature = "deterministic-test-vectors"))]
         let test_seed = false;
-        let key = key_input(&args.key_backup, &args.key_ref, test_seed)?;
+        let key = key_input(
+            &args.key_backup,
+            &args.key_ref,
+            test_seed,
+            args.resource_profile.is_some(),
+        )?;
         restore_with_output(
             &args.capsules,
             &args.intent,
@@ -1334,7 +1341,12 @@ pub(crate) mod unix {
         let test_seed = args.unprotected_test_seed_stdin;
         #[cfg(not(feature = "deterministic-test-vectors"))]
         let test_seed = false;
-        let key = key_input(&args.key_backup, &args.key_ref, test_seed)?;
+        let key = key_input(
+            &args.key_backup,
+            &args.key_ref,
+            test_seed,
+            args.resource_profile.is_some(),
+        )?;
         verify_with(
             &args.capsules,
             &args.intent,

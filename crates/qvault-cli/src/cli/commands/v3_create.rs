@@ -656,9 +656,9 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
     let (mode, profile) = resolve(&args)?;
     let multiple = profile == MULTI_ENTRY_PROFILE_ID;
     let large = args.resource_profile.is_some();
-    if large && (multiple || mode == Mode::Custodian) {
+    if large && multiple {
         return Err(refuse(
-            "resource-limit: large creation supports single-entry owner-key or transparent kits",
+            "resource-limit: large creation supports single-entry kits",
         ));
     }
     let (mut required, mut optional): (Vec<&str>, Vec<&str>) = match mode {
@@ -829,6 +829,7 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
                 report.insert("resourceProfile".into(), json!("large"));
                 Some(streamed::preflight(
                     &layout[0].2,
+                    mode,
                     &capsule_parents,
                     &pin_parents,
                     Some((key_parent, key_name)),
@@ -857,7 +858,7 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
                     &mut checks,
                     &mut outputs,
                     &mut readback,
-                    Some((&key, floor)),
+                    streamed::Keys::Owner(&key, floor),
                 ),
                 None => owner_key(
                     key,
@@ -889,7 +890,6 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
             result.is_ok()
         }
         Mode::Custodian => {
-            let entries = source_entries(&layout, &sources);
             let mut keys = Vec::with_capacity(usize::from(geometry.1));
             for key in paths(&config["publicKeys"])? {
                 keys.push(custodian_key(&key)?);
@@ -899,48 +899,78 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
                     return Err(refuse("publicKeys: a custodian key is repeated"));
                 }
             }
-            let throwaway = SeedKey::from_seed(&*random_seed()?)?;
-            let result = (|| -> Result<()> {
-                let recipients: Vec<&[u8]> = keys.iter().map(|(key, _)| key.as_slice()).collect();
-                let (kit, intent) = create_kit(
-                    profile,
-                    geometry,
-                    &entries,
-                    &Disclosure::Sealed {
-                        recipients: &recipients,
-                        self_check: Some(throwaway.public_key()),
-                        padding_floor_class_id: floor,
-                    },
-                )?;
-                if !checks.run(|positions| {
-                    recover_copies(
-                        &kit.self_check_capsules,
-                        positions,
-                        &intent,
-                        Some(&throwaway),
-                        &entries,
-                    )
-                })? {
-                    return Err(anyhow!("creator self-check failed"));
-                }
-                if !sources_unchanged(&sources) {
-                    return Err(anyhow!("source changed"));
-                }
-                publish_capsules(
-                    &mut outputs,
-                    &kit,
+            let result = if large {
+                report.insert("resourceProfile".into(), json!("large"));
+                streamed::preflight(
+                    &layout[0].2,
+                    mode,
                     &capsule_parents,
-                    true,
-                    |index| {
-                        Some(json!({
-                            "custodianKeyRef": keys[index].1.digest_value,
-                            "custodianKeyFingerprint": fingerprint(&keys[index].1),
-                        }))
-                    },
-                    &mut readback,
-                )?;
-                outputs.pins(&pin_parents, &kit.recovery_intent)
-            })();
+                    &pin_parents,
+                    None,
+                    floor,
+                    geometry,
+                )
+                .and_then(|admitted| {
+                    streamed::create(
+                        admitted,
+                        profile,
+                        mode,
+                        &layout[0],
+                        &capsule_parents,
+                        &pin_parents,
+                        &mut checks,
+                        &mut outputs,
+                        &mut readback,
+                        streamed::Keys::Custodians(&keys, floor),
+                    )
+                })
+            } else {
+                (|| -> Result<()> {
+                    let entries = source_entries(&layout, &sources);
+                    let throwaway = SeedKey::from_seed(&*random_seed()?)?;
+
+                    let recipients: Vec<&[u8]> =
+                        keys.iter().map(|(key, _)| key.as_slice()).collect();
+                    let (kit, intent) = create_kit(
+                        profile,
+                        geometry,
+                        &entries,
+                        &Disclosure::Sealed {
+                            recipients: &recipients,
+                            self_check: Some(throwaway.public_key()),
+                            padding_floor_class_id: floor,
+                        },
+                    )?;
+                    if !checks.run(|positions| {
+                        recover_copies(
+                            &kit.self_check_capsules,
+                            positions,
+                            &intent,
+                            Some(&throwaway),
+                            &entries,
+                        )
+                    })? {
+                        return Err(anyhow!("creator self-check failed"));
+                    }
+                    if !sources_unchanged(&sources) {
+                        return Err(anyhow!("source changed"));
+                    }
+                    publish_capsules(
+                        &mut outputs,
+                        &kit,
+                        &capsule_parents,
+                        true,
+                        |index| {
+                            Some(json!({
+                                "custodianKeyRef": keys[index].1.digest_value,
+                                "custodianKeyFingerprint": fingerprint(&keys[index].1),
+                            }))
+                        },
+                        &mut readback,
+                    )?;
+                    outputs.pins(&pin_parents, &kit.recovery_intent)
+                })()
+            };
             report.insert("custodyMode".into(), json!("custodian-keys"));
             report.insert(
                 "openingKeyConcentration".into(),
@@ -961,6 +991,7 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
                 report.insert("resourceProfile".into(), json!("large"));
                 streamed::preflight(
                     &layout[0].2,
+                    mode,
                     &capsule_parents,
                     &pin_parents,
                     None,
@@ -978,7 +1009,7 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
                         &mut checks,
                         &mut outputs,
                         &mut readback,
-                        None,
+                        streamed::Keys::Transparent,
                     )
                 })
             } else {

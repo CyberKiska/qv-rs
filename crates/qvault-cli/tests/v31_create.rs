@@ -443,6 +443,61 @@ fn provisioned_keys_create_owner_and_custodian_kits() {
     );
     assert_eq!(fs::read(restored).unwrap(), bytes);
 
+    let (big, big_bytes) = source(&scratch, "large-source.bin", 2_000_001);
+    let large_dirs: Vec<_> = (0..3)
+        .map(|i| scratch.dir(&format!("large-custodian-{i}")))
+        .collect();
+    let large_pins = pins(&scratch, "large-custodian");
+    let config=scratch.config("large-custodian.json",&json!({"acknowledgeIndependentRetention":true,"capsuleDirectories":large_dirs,"pinOutputs":large_pins,"publicKeys":public,"source":big}));
+    let (large, ok) = create(
+        &[
+            "--custody",
+            "distinct-custodian",
+            "--resource-profile",
+            "large",
+        ],
+        &config,
+        None,
+    );
+    assert!(ok, "{large:#}");
+    assert_eq!(large["kitDelivered"], true);
+    assert_eq!(large["kitComplete"], false);
+    assert_eq!(large["custodianConfirmation"], "pending");
+    assert_eq!(large["reconstructionCheck"]["fullSet"], true);
+    assert_eq!(large["reconstructionCheck"]["planned"], 3);
+    assert_eq!(large["readback"]["byteIdentical"], 3);
+    assert_committed(&large, 5);
+    let selected = capsules(&large);
+    let output = scratch.0.join("after-custodians");
+    let one = with(&keys[0], ".public-ref.json");
+    let two = with(&keys[2], ".public-ref.json");
+    let command = [
+        "v3",
+        "restore",
+        "--resource-profile",
+        "large",
+        "--intent",
+        text(&large_pins[1]),
+        "--output",
+        text(&output),
+        "--key-backup",
+        text(&keys[0]),
+        "--key-ref",
+        text(&one),
+        "--key-backup",
+        text(&keys[2]),
+        "--key-ref",
+        text(&two),
+        "--capsule",
+        &selected[0],
+        &selected[2],
+    ];
+    assert!(!qv(&command, Some(SECRET)).1);
+    assert!(!output.exists());
+    let (restored, ok) = qv(&command, Some(&SECRET.repeat(2)));
+    assert!(ok, "{restored}");
+    assert_eq!(fs::read(output).unwrap(), big_bytes);
+
     // A repeated custodian key is refused before anything is created.
     let config = scratch.config(
         "repeated.json",

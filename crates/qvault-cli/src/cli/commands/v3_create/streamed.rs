@@ -3,7 +3,7 @@ use super::super::v3_fs::publish_stream;
 use super::super::v3_restore::unix::large::{anonymous_file, SpoolPool};
 use super::*;
 use qvault_core::v3::create::{
-    create_streamed_sealed_cohort, create_streamed_transparent_cohort, MAXIMUM_STREAMED_ENTRY,
+    create_streamed_sealed_with_checks, create_streamed_transparent_cohort, MAXIMUM_STREAMED_ENTRY,
 };
 use qvault_core::v3::kit_check::check_streamed_kit;
 use qvault_core::v3::m2::{
@@ -96,6 +96,13 @@ fn check_selection(
     )? && pool.empty())
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Keys<'a> {
+    Transparent,
+    Owner(&'a OwnerKey<'a>, u16),
+    Custodians(&'a [(Vec<u8>, TypedReference)], u16),
+}
+
 pub(super) struct Admitted {
     source: File,
     identity: FileIdentity,
@@ -103,8 +110,33 @@ pub(super) struct Admitted {
     geometry: (u8, u8),
 }
 
+#[derive(Default)]
+struct VolumeBudgets(std::collections::BTreeMap<u64, (u64, u64)>);
+
+impl VolumeBudgets {
+    fn charge(&mut self, device: u64, available: u64, bytes: u64) -> Result<()> {
+        let (free, needed) = self.0.entry(device).or_insert((available, 0));
+        *free = (*free).min(available);
+        *needed = needed
+            .checked_add(bytes)
+            .ok_or_else(|| refuse("resource-limit: creator disk budget overflow"))?;
+        if *needed > *free {
+            return Err(refuse("resource-limit: insufficient creator disk space"));
+        }
+        Ok(())
+    }
+    fn charge_directory(&mut self, dir: &File, bytes: u64) -> Result<()> {
+        self.charge(
+            dir.metadata()?.dev(),
+            qvault_directory::available_bytes(dir)?,
+            bytes,
+        )
+    }
+}
+
 pub(super) fn preflight(
     source_path: &Path,
+    mode: Mode,
     parents: &[&OutputParent],
     pins: &[(&OutputParent, OsString)],
     key_output: Option<(&OutputParent, &OsString)>,
@@ -132,25 +164,27 @@ pub(super) fn preflight(
     let n = u64::from(geometry.1);
     let fragment_bound = 36 + 4096 * payload_bound.div_ceil(4096 * u64::from(geometry.0));
     let inner_bound = fragment_bound + 2 * 1_048_576;
-    let carrier_bound = match key_output {
-        Some(_) => large_sealed_carrier_bytes(inner_bound, floor)?,
-        None => inner_bound,
-    };
-    let sealed_scratch = if key_output.is_some() {
-        n * carrier_bound
+    let sealed = matches!(mode, Mode::OwnerKey | Mode::Custodian);
+    let carrier_bound = if sealed {
+        large_sealed_carrier_bytes(inner_bound, floor)?
     } else {
-        0
+        inner_bound
     };
     let full = LargeRecoveryAdmission::from_lengths(&vec![carrier_bound; usize::from(geometry.1)])?;
-    let required = sealed_scratch
-        + payload_bound
-        + n * fragment_bound
-        + n * carrier_bound
-        + full.required_free_bytes(false);
-    for parent in parents {
-        if qvault_directory::available_bytes(&held_parent(parent)?)? < required {
-            return Err(refuse("resource-limit: insufficient creator disk space"));
+    let directory = held_parent(parents[0])?;
+    let mut volumes = VolumeBudgets::default();
+    volumes.charge_directory(&directory, payload_bound)?;
+    volumes.charge_directory(&directory, full.required_free_bytes(false))?;
+    for i in 0..n as usize {
+        volumes.charge_directory(&directory, fragment_bound)?;
+        if sealed {
+            volumes.charge_directory(&directory, carrier_bound)?;
         }
+        if mode == Mode::Custodian {
+            volumes.charge_directory(&directory, carrier_bound)?;
+        }
+        let destination = held_parent(parents[i.min(parents.len() - 1)])?;
+        volumes.charge_directory(&destination, carrier_bound)?;
     }
     let mut destinations = pins.to_vec();
     if let Some((parent, name)) = key_output {
@@ -161,9 +195,7 @@ pub(super) fn preflight(
     }
     for (parent, pin) in destinations {
         let dir = held_parent(parent)?;
-        if qvault_directory::available_bytes(&dir)? < 4096 {
-            return Err(refuse("resource-limit: insufficient control output space"));
-        }
+        volumes.charge_directory(&dir, 4096)?;
         match fs::symlink_metadata(parent.requested.join(&pin)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             _ => {
@@ -173,7 +205,6 @@ pub(super) fn preflight(
             }
         }
     }
-    let directory = held_parent(parents[0])?;
     Ok(Admitted {
         source,
         identity,
@@ -193,7 +224,7 @@ pub(super) fn create(
     checks: &mut Checks<'_>,
     outputs: &mut Outputs,
     readback: &mut [u64; 2],
-    key: Option<(&OwnerKey<'_>, u16)>,
+    keys: Keys<'_>,
 ) -> Result<()> {
     let Admitted {
         mut source,
@@ -211,67 +242,89 @@ pub(super) fn create(
             .collect()
     };
     let mut fragments = stores()?;
-    let owner = key.map(|(k, _)| k.unlock()).transpose()?;
+    let key = match keys {
+        Keys::Owner(key, _) => Some(key),
+        _ => None,
+    };
+    let owner = match keys {
+        Keys::Owner(key, _) => Some(key.unlock()?),
+        Keys::Custodians(_, _) => Some(SeedKey::from_seed(&*random_seed()?)?),
+        Keys::Transparent => None,
+    };
+    let sealed = owner.is_some();
+    let mut shadow = match keys {
+        Keys::Custodians(_, _) => Some(stores()?),
+        _ => None,
+    };
     let random = |out: &mut [u8]| {
         getrandom::fill(out).map_err(|_| M2Error::new(M2ErrorCode::ProviderFailure))
     };
-    let (prefixes, files, recovery_intent, entry_digest) =
-        if let (Some(owner), Some((_, floor))) = (&owner, key) {
-            let mut carriers = stores()?;
-            let kit = create_streamed_sealed_cohort(
-                threshold,
-                name,
-                *media,
-                length,
-                &mut source,
-                &mut payload,
-                &mut fragments,
-                &mut carriers,
-                &vec![owner.public_key(); count],
-                floor,
-                random,
-                cancelled,
-            )?;
-            drop(fragments);
-            (
-                vec![Zeroizing::new(Vec::new()); count],
-                carriers,
-                kit.recovery_intent,
-                kit.entry_digest,
-            )
-        } else {
-            let mut writers: Vec<_> = fragments
-                .iter()
-                .map(|f| BufWriter::with_capacity(1_048_576, f))
-                .collect();
-            let kit = create_streamed_transparent_cohort(
-                profile,
-                threshold,
-                name,
-                *media,
-                length,
-                &mut source,
-                &mut payload,
-                &mut writers,
-                random,
-                cancelled,
-            )?;
-            for writer in &mut writers {
-                writer.flush()?;
+    let (prefixes, files, recovery_intent, entry_digest) = if let Some(owner) = &owner {
+        let (recipients, floor) = match keys {
+            Keys::Owner(_, floor) => (vec![owner.public_key(); count], floor),
+            Keys::Custodians(keys, floor) => {
+                (keys.iter().map(|(key, _)| key.as_slice()).collect(), floor)
             }
-            drop(writers);
-            for fragment in &fragments {
-                if fragment.metadata()?.len() != kit.fragment_length {
-                    return Err(refuse("fragment readback mismatch"));
-                }
-            }
-            (
-                kit.prefixes,
-                fragments,
-                kit.recovery_intent,
-                kit.entry_digest,
-            )
+            Keys::Transparent => return Err(refuse("missing sealed recipients")),
         };
+        let mut carriers = stores()?;
+        let kit = create_streamed_sealed_with_checks(
+            threshold,
+            name,
+            *media,
+            length,
+            &mut source,
+            &mut payload,
+            &mut fragments,
+            &mut carriers,
+            &recipients,
+            shadow
+                .as_mut()
+                .map(|s| (owner.public_key(), s.as_mut_slice())),
+            floor,
+            random,
+            cancelled,
+        )?;
+        drop(fragments);
+        (
+            vec![Zeroizing::new(Vec::new()); count],
+            carriers,
+            kit.recovery_intent,
+            kit.entry_digest,
+        )
+    } else {
+        let mut writers: Vec<_> = fragments
+            .iter()
+            .map(|f| BufWriter::with_capacity(1_048_576, f))
+            .collect();
+        let kit = create_streamed_transparent_cohort(
+            profile,
+            threshold,
+            name,
+            *media,
+            length,
+            &mut source,
+            &mut payload,
+            &mut writers,
+            random,
+            cancelled,
+        )?;
+        for writer in &mut writers {
+            writer.flush()?;
+        }
+        drop(writers);
+        for fragment in &fragments {
+            if fragment.metadata()?.len() != kit.fragment_length {
+                return Err(refuse("fragment readback mismatch"));
+            }
+        }
+        (
+            kit.prefixes,
+            fragments,
+            kit.recovery_intent,
+            kit.entry_digest,
+        )
+    };
     drop(payload);
     let expected = EntryFingerprint::from_digest(name, *media, length, entry_digest);
     let intent = RecoveryIntent::from_canonical_json(&recovery_intent, cancelled)?;
@@ -295,47 +348,73 @@ pub(super) fn create(
             bytes: file.metadata()?.len(),
         });
     }
-    if mode == Mode::Threshold {
-        for subset in &checks.plan.subsets {
-            if !check_selection(
-                &capsules,
+    let all: Vec<_> = (0..count).collect();
+    if let Some(shadow_files) = shadow {
+        let shadows: Vec<_> = shadow_files
+            .iter()
+            .map(|f| {
+                Ok(Capsule {
+                    prefix: &[],
+                    file: f,
+                    bytes: f.metadata()?.len(),
+                })
+            })
+            .collect::<Result<_>>()?;
+        if !checks.run(|subset| {
+            check_selection(
+                &shadows,
                 subset,
                 &expected,
                 &intent,
                 &directory,
                 owner.as_ref(),
-            )? {
-                return Err(refuse("creator subset check failed"));
+            )
+        })? {
+            return Err(refuse("creator subset check failed"));
+        }
+    } else {
+        if mode == Mode::Threshold {
+            for subset in &checks.plan.subsets {
+                if !check_selection(
+                    &capsules,
+                    subset,
+                    &expected,
+                    &intent,
+                    &directory,
+                    owner.as_ref(),
+                )? {
+                    return Err(refuse("creator subset check failed"));
+                }
             }
         }
-    }
-    if !check_selection(
-        &capsules,
-        &(0..count).collect::<Vec<_>>(),
-        &expected,
-        &intent,
-        &directory,
-        owner.as_ref(),
-    )? {
-        return Err(refuse("creator self-check failed"));
+        if !check_selection(
+            &capsules,
+            &all,
+            &expected,
+            &intent,
+            &directory,
+            owner.as_ref(),
+        )? {
+            return Err(refuse("creator self-check failed"));
+        }
     }
     revalidate(Some(&source))?;
     let protected = match (&owner, key) {
-        (Some(owner), Some((key, _))) => Some(Zeroizing::new(seal_ml_kem_1024_seed_backup(
+        (Some(owner), Some(key)) => Some(Zeroizing::new(seal_ml_kem_1024_seed_backup(
             owner.seed(),
             key.secret,
         )?)),
         _ => None,
     };
     drop(owner);
-    let held = if key.is_some() {
+    let held = if sealed {
         drop(source);
         None
     } else {
         Some(source)
     };
     let verify = |source: &mut Capsule<'_>, admission| -> M2Result<()> {
-        if key.is_some() {
+        if sealed {
             read_qvcs_structure_source(source, cancelled)?;
         } else {
             verify_qvct_source(source, admission, cancelled)?;
@@ -356,7 +435,7 @@ pub(super) fn create(
         let name = OsString::from(format!(
             "{}.{}",
             uuid_v4()?,
-            if key.is_some() { "qvcs" } else { "qvct" }
+            if sealed { "qvcs" } else { "qvct" }
         ));
         let parent = parents[i.min(parents.len() - 1)];
         let published = publish_stream(parent, &name, |file| {
@@ -372,7 +451,12 @@ pub(super) fn create(
             verify(&mut staged, admission).map_err(io::Error::other)?;
             Ok(())
         });
-        outputs.0.push(published.report("capsule"));
+        let mut report = published.report("capsule");
+        if let Keys::Custodians(keys, _) = keys {
+            report["custodianKeyRef"] = json!(keys[i].1.digest_value);
+            report["custodianKeyFingerprint"] = json!(fingerprint(&keys[i].1));
+        }
+        outputs.0.push(report);
         if !published.complete() {
             return Err(refuse("capsule output incomplete"));
         }
@@ -398,7 +482,7 @@ pub(super) fn create(
     drop(prefixes);
     revalidate(held.as_ref())?;
     let delivered_key = match (key, protected) {
-        (Some((key, _)), Some(protected)) => {
+        (Some(key), Some(protected)) => {
             let path = key.publish(outputs, &protected)?;
             outputs.pins(pins, &recovery_intent)?;
             Some(key.reopen(&path, &protected)?)
@@ -417,16 +501,18 @@ pub(super) fn create(
             bytes: id.length,
         })
         .collect();
-    if !checks.run(|subset| {
-        check_selection(
-            &delivered,
-            subset,
-            &expected,
-            &intent,
-            &directory,
-            delivered_key.as_ref(),
-        )
-    })? {
+    if mode != Mode::Custodian
+        && !checks.run(|subset| {
+            check_selection(
+                &delivered,
+                subset,
+                &expected,
+                &intent,
+                &directory,
+                delivered_key.as_ref(),
+            )
+        })?
+    {
         return Err(refuse("delivery check failed"));
     }
     for (path, id) in &identities {
@@ -435,4 +521,21 @@ pub(super) fn create(
         }
     }
     revalidate(held.as_ref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VolumeBudgets;
+    #[test]
+    fn disk_budgets_charge_each_device_for_its_own_placements() {
+        let mut budgets = VolumeBudgets::default();
+        budgets.charge(1, 100, 80).unwrap();
+        budgets.charge(2, 20, 20).unwrap();
+        budgets.charge(1, 100, 20).unwrap();
+        assert!(budgets.charge(2, 20, 1).is_err());
+        assert!(budgets.charge(1, 99, 0).is_err());
+        let mut overflow = VolumeBudgets::default();
+        overflow.charge(7, u64::MAX, u64::MAX).unwrap();
+        assert!(overflow.charge(7, u64::MAX, 1).is_err());
+    }
 }
