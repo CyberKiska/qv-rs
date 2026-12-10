@@ -658,7 +658,7 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
     let large = args.resource_profile.is_some();
     if large && (multiple || mode == Mode::Custodian) {
         return Err(refuse(
-            "resource-limit: large creation supports single-entry owner-key or transparent 2-of-3 kits",
+            "resource-limit: large creation supports single-entry owner-key or transparent kits",
         ));
     }
     let (mut required, mut optional): (Vec<&str>, Vec<&str>) = match mode {
@@ -719,8 +719,10 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
     if geometry.0 >= geometry.1 || u64::from(geometry.1) > PERSONAL_MAXIMUM_CAPSULES {
         return Err(invalid_configuration());
     }
-    if large && geometry != (2, 3) {
-        return Err(refuse("resource-limit: large creation requires 2-of-3"));
+    if large && geometry.0 > 5 {
+        return Err(refuse(
+            "resource-limit: large creation requires a threshold from 2 through 5",
+        ));
     }
     // Entries: (logical name, media type, source path), multi-entry sources in name order.
     fn chosen_media(value: &Value) -> Result<Option<&str>> {
@@ -831,6 +833,7 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
                     &pin_parents,
                     Some((key_parent, key_name)),
                     floor,
+                    geometry,
                 )?)
             } else {
                 None
@@ -956,21 +959,28 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
         Mode::Transparent | Mode::Threshold => {
             let result = if large {
                 report.insert("resourceProfile".into(), json!("large"));
-                streamed::preflight(&layout[0].2, &capsule_parents, &pin_parents, None, floor)
-                    .and_then(|admitted| {
-                        streamed::create(
-                            admitted,
-                            profile,
-                            mode,
-                            &layout[0],
-                            &capsule_parents,
-                            &pin_parents,
-                            &mut checks,
-                            &mut outputs,
-                            &mut readback,
-                            None,
-                        )
-                    })
+                streamed::preflight(
+                    &layout[0].2,
+                    &capsule_parents,
+                    &pin_parents,
+                    None,
+                    floor,
+                    geometry,
+                )
+                .and_then(|admitted| {
+                    streamed::create(
+                        admitted,
+                        profile,
+                        mode,
+                        &layout[0],
+                        &capsule_parents,
+                        &pin_parents,
+                        &mut checks,
+                        &mut outputs,
+                        &mut readback,
+                        None,
+                    )
+                })
             } else {
                 (|| -> Result<()> {
                     let entries = source_entries(&layout, &sources);

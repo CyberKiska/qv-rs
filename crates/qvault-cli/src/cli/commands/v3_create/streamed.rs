@@ -3,7 +3,7 @@ use super::super::v3_fs::publish_stream;
 use super::super::v3_restore::unix::large::{anonymous_file, SpoolPool};
 use super::*;
 use qvault_core::v3::create::{
-    create_streamed_sealed_kit, create_streamed_transparent_kit, MAXIMUM_STREAMED_ENTRY,
+    create_streamed_sealed_cohort, create_streamed_transparent_cohort, MAXIMUM_STREAMED_ENTRY,
 };
 use qvault_core::v3::kit_check::check_streamed_kit;
 use qvault_core::v3::m2::{
@@ -100,6 +100,7 @@ pub(super) struct Admitted {
     source: File,
     identity: FileIdentity,
     directory: File,
+    geometry: (u8, u8),
 }
 
 pub(super) fn preflight(
@@ -108,6 +109,7 @@ pub(super) fn preflight(
     pins: &[(&OutputParent, OsString)],
     key_output: Option<(&OutputParent, &OsString)>,
     floor: u16,
+    geometry: (u8, u8),
 ) -> Result<Admitted> {
     let (source, identity) = open_regular(source_path, "source", u64::MAX)?;
     let length = identity.length;
@@ -127,22 +129,23 @@ pub(super) fn preflight(
     // Two MiB of overhead covers the canonical manifest/header and all per-MiB tags.
     // Each capsule additionally reserves two MiB for its bounded cohort controls.
     let payload_bound = length + 2 * 1_048_576;
-    let fragment_bound = 36 + 4096 * payload_bound.div_ceil(8192);
+    let n = u64::from(geometry.1);
+    let fragment_bound = 36 + 4096 * payload_bound.div_ceil(4096 * u64::from(geometry.0));
     let inner_bound = fragment_bound + 2 * 1_048_576;
     let carrier_bound = match key_output {
         Some(_) => large_sealed_carrier_bytes(inner_bound, floor)?,
         None => inner_bound,
     };
     let sealed_scratch = if key_output.is_some() {
-        3 * carrier_bound
+        n * carrier_bound
     } else {
         0
     };
-    let full = LargeRecoveryAdmission::from_lengths(&[carrier_bound; 3])?;
+    let full = LargeRecoveryAdmission::from_lengths(&vec![carrier_bound; usize::from(geometry.1)])?;
     let required = sealed_scratch
         + payload_bound
-        + 3 * fragment_bound
-        + 3 * carrier_bound
+        + n * fragment_bound
+        + n * carrier_bound
         + full.required_free_bytes(false);
     for parent in parents {
         if qvault_directory::available_bytes(&held_parent(parent)?)? < required {
@@ -175,6 +178,7 @@ pub(super) fn preflight(
         source,
         identity,
         directory,
+        geometry,
     })
 }
 
@@ -195,16 +199,16 @@ pub(super) fn create(
         mut source,
         identity: id,
         directory,
+        geometry: (threshold, count),
     } = admitted;
     let (name, media, source_path) = entry;
     let length = id.length;
     let mut payload = anonymous_file(&directory)?;
-    let stores = || -> Result<[File; 3]> {
-        Ok([
-            anonymous_file(&directory)?,
-            anonymous_file(&directory)?,
-            anonymous_file(&directory)?,
-        ])
+    let count = usize::from(count);
+    let stores = || -> Result<Vec<File>> {
+        (0..count)
+            .map(|_| Ok(anonymous_file(&directory)?))
+            .collect()
     };
     let mut fragments = stores()?;
     let owner = key.map(|(k, _)| k.unlock()).transpose()?;
@@ -214,7 +218,8 @@ pub(super) fn create(
     let (prefixes, files, recovery_intent, entry_digest) =
         if let (Some(owner), Some((_, floor))) = (&owner, key) {
             let mut carriers = stores()?;
-            let kit = create_streamed_sealed_kit(
+            let kit = create_streamed_sealed_cohort(
+                threshold,
                 name,
                 *media,
                 length,
@@ -222,23 +227,26 @@ pub(super) fn create(
                 &mut payload,
                 &mut fragments,
                 &mut carriers,
-                [owner.public_key(); 3],
+                &vec![owner.public_key(); count],
                 floor,
                 random,
                 cancelled,
             )?;
+            drop(fragments);
             (
-                vec![Zeroizing::new(Vec::new()); 3],
+                vec![Zeroizing::new(Vec::new()); count],
                 carriers,
                 kit.recovery_intent,
                 kit.entry_digest,
             )
         } else {
-            let mut writers = fragments
-                .each_ref()
-                .map(|f| BufWriter::with_capacity(1_048_576, f));
-            let kit = create_streamed_transparent_kit(
+            let mut writers: Vec<_> = fragments
+                .iter()
+                .map(|f| BufWriter::with_capacity(1_048_576, f))
+                .collect();
+            let kit = create_streamed_transparent_cohort(
                 profile,
+                threshold,
                 name,
                 *media,
                 length,
@@ -279,7 +287,7 @@ pub(super) fn create(
         }
         Ok(())
     };
-    let mut capsules = Vec::with_capacity(3);
+    let mut capsules = Vec::with_capacity(count);
     for (prefix, file) in prefixes.iter().zip(&files) {
         capsules.push(Capsule {
             prefix,
@@ -303,7 +311,7 @@ pub(super) fn create(
     }
     if !check_selection(
         &capsules,
-        &[0, 1, 2],
+        &(0..count).collect::<Vec<_>>(),
         &expected,
         &intent,
         &directory,
@@ -340,8 +348,8 @@ pub(super) fn create(
             .map(|s| s.total_byte_length())
             .collect::<Vec<_>>(),
     )?;
-    let mut delivered_files = Vec::with_capacity(3);
-    let mut identities = Vec::with_capacity(3);
+    let mut delivered_files = Vec::with_capacity(count);
+    let mut identities = Vec::with_capacity(count);
     for (i, mut capsule) in capsules.into_iter().enumerate() {
         revalidate(held.as_ref())?;
         let hash = sha3_512_source(&mut capsule, &mut cancelled)?;

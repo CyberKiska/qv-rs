@@ -932,3 +932,66 @@ fn large_owner_key_admits_all_paths_before_fd3_and_recovers_with_delivered_backu
     assert!(ok, "{report}");
     assert_eq!(fs::read(out).unwrap(), expected);
 }
+
+#[test]
+fn large_threshold_covers_nondefault_geometries_and_rejects_oversized_threshold_before_source() {
+    let scratch = Scratch::new("large-geometry");
+    let (source, expected) = source(&scratch, "source", 81_923);
+    let args = [
+        "--resource-profile",
+        "large",
+        "--profile",
+        "QV-PERSONAL-TRANSPARENT-THRESHOLD-v1",
+    ];
+    let refused = scratch.config(
+        "too-many.json",
+        &json!({
+        "threshold":6,"capsuleDirectories":["a","b","c","d","e","f","g"],
+        "source":"/nonexistent","pinOutputs":["/unused/a","/unused/b"],"acknowledgeIndependentRetention":true}),
+    );
+    let (report, ok) = create(&args, &refused, None);
+    assert!(
+        !ok && report["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("resource-limit")),
+        "{report}"
+    );
+    if !qualified() {
+        return;
+    }
+    for k in [2, 3] {
+        let dirs: Vec<_> = (0..4)
+            .map(|i| scratch.dir(&format!("share-{k}-{i}")))
+            .collect();
+        let targets = pins(&scratch, &format!("k-{k}"));
+        let config = scratch.config(
+            &format!("{k}.json"),
+            &json!({"threshold":k,"capsuleDirectories":dirs,
+            "source":source,"pinOutputs":targets,"acknowledgeIndependentRetention":true}),
+        );
+        let (report, ok) = create(&args, &config, None);
+        assert!(ok && report["kitComplete"] == true, "{report:#}");
+        assert_eq!(
+            report["deliveryCheck"]["planned"],
+            if k == 2 { 6 } else { 4 }
+        );
+        assert_eq!(report["deliveryCheck"]["fullSet"], true);
+        let files = capsules(&report);
+        let out = scratch.0.join(format!("restored-{k}"));
+        let mut command = vec![
+            "v3",
+            "restore",
+            "--resource-profile",
+            "large",
+            "--intent",
+            text(&targets[1]),
+            "--output",
+            text(&out),
+            "--capsule",
+        ];
+        command.extend(files.iter().skip(4 - k).map(String::as_str));
+        let (restored, ok) = qv(&command, None);
+        assert!(ok, "{restored}");
+        assert_eq!(fs::read(out).unwrap(), expected);
+    }
+}

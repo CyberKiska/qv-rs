@@ -55,8 +55,27 @@ pub fn create_streamed_transparent_kit(
     random: impl FnMut(&mut [u8]) -> M2Result<()>,
     cancel: impl FnMut() -> bool,
 ) -> M2Result<StreamedTransparentKit> {
+    create_streamed_transparent_cohort(
+        profile, 2, name, media, length, source, payload, fragments, random, cancel,
+    )
+}
+
+/// Create a transparent cohort using the same bounded whole-set recovery geometry.
+#[allow(clippy::too_many_arguments)]
+pub fn create_streamed_transparent_cohort(
+    profile: &str,
+    threshold: u8,
+    name: &str,
+    media: Option<&str>,
+    length: u64,
+    source: &mut (impl Read + Seek),
+    payload: &mut (impl Read + Write + Seek),
+    fragments: &mut [impl Write],
+    random: impl FnMut(&mut [u8]) -> M2Result<()>,
+    cancel: impl FnMut() -> bool,
+) -> M2Result<StreamedTransparentKit> {
     prepare_controls(
-        profile, false, name, media, length, source, payload, fragments, random, cancel,
+        profile, threshold, false, name, media, length, source, payload, fragments, random, cancel,
     )
 }
 
@@ -79,9 +98,44 @@ pub fn create_streamed_sealed_kit(
     carriers: &mut [impl Read + Write + Seek; 3],
     recipient_keys: [&[u8]; 3],
     floor: u16,
+    random: impl FnMut(&mut [u8]) -> M2Result<()>,
+    cancel: impl FnMut() -> bool,
+) -> M2Result<StreamedSealedKit> {
+    create_streamed_sealed_cohort(
+        2,
+        name,
+        media,
+        length,
+        source,
+        payload,
+        fragments,
+        carriers,
+        &recipient_keys,
+        floor,
+        random,
+        cancel,
+    )
+}
+
+/// Seal each member of an explicitly sized cohort to its supplied recipient.
+#[allow(clippy::too_many_arguments)]
+pub fn create_streamed_sealed_cohort(
+    threshold: u8,
+    name: &str,
+    media: Option<&str>,
+    length: u64,
+    source: &mut (impl Read + Seek),
+    payload: &mut (impl Read + Write + Seek),
+    fragments: &mut [impl Read + Write + Seek],
+    carriers: &mut [impl Read + Write + Seek],
+    recipient_keys: &[&[u8]],
+    floor: u16,
     mut random: impl FnMut(&mut [u8]) -> M2Result<()>,
     mut cancel: impl FnMut() -> bool,
 ) -> M2Result<StreamedSealedKit> {
+    if fragments.len() != carriers.len() || fragments.len() != recipient_keys.len() {
+        return Err(M2Error::new(M2ErrorCode::PolicyIneligible));
+    }
     if !(1..=PADDING_FLOOR_MAXIMUM_CLASS).contains(&floor)
         || recipient_keys
             .iter()
@@ -92,15 +146,17 @@ pub fn create_streamed_sealed_kit(
     // Validate all three recipient keys before drawing any secret material.
     use fips203::ml_kem_1024;
     use fips203::traits::SerDes;
-    for key in recipient_keys {
+    for &key in recipient_keys {
         ml_kem_1024::EncapsKey::try_from_bytes(key.try_into().map_err(|_| fixity())?)
             .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
     }
-    let mut writers = fragments
-        .each_mut()
-        .map(|s| std::io::BufWriter::with_capacity(1_048_576, s));
+    let mut writers: Vec<_> = fragments
+        .iter_mut()
+        .map(|s| std::io::BufWriter::with_capacity(1_048_576, s))
+        .collect();
     let kit = prepare_controls(
         DEFAULT_PROFILE_ID,
+        threshold,
         true,
         name,
         media,
@@ -156,16 +212,22 @@ pub fn create_streamed_sealed_kit(
 #[allow(clippy::too_many_arguments)]
 fn prepare_controls(
     profile: &str,
+    threshold: u8,
     sealed: bool,
     name: &str,
     media: Option<&str>,
     length: u64,
     source: &mut (impl Read + Seek),
     payload: &mut (impl Read + Write + Seek),
-    fragments: &mut [impl Write; 3],
+    fragments: &mut [impl Write],
     mut random: impl FnMut(&mut [u8]) -> M2Result<()>,
     mut cancel: impl FnMut() -> bool,
 ) -> M2Result<StreamedTransparentKit> {
+    let count =
+        u8::try_from(fragments.len()).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    if !(2..=5).contains(&threshold) || !(threshold + 1..=16).contains(&count) {
+        return Err(M2Error::new(M2ErrorCode::ResourceLimit));
+    }
     if ![
         DEFAULT_PROFILE_ID,
         PERSONAL_THRESHOLD_PROFILE_ID,
@@ -261,21 +323,22 @@ fn prepare_controls(
         &mut random,
     )?;
     drop(dek);
-    let shares = write_qvsh_set(&secret, 2, 3, &mut random)?;
+    let shares = write_qvsh_set(&secret, threshold, count, &mut random)?;
     drop(secret);
     payload.rewind().map_err(io_failure)?;
-    let commitments = write_large_audit_fragments(payload, payload_length, fragments, &mut cancel)?;
+    let commitments =
+        write_large_audit_fragments(payload, payload_length, threshold, fragments, &mut cancel)?;
     let controls = cohort_controls(
         &meta.borrow(profile),
-        2,
-        3,
+        threshold,
+        count,
         0,
         &distribution_nonce,
         &shares,
         &commitments,
     )?;
     let fragment_length = commitments[0].1;
-    let mut prefixes = Vec::with_capacity(3);
+    let mut prefixes = Vec::with_capacity(usize::from(count));
     for (descriptor, share) in controls.descriptors.iter().zip(shares) {
         let inner =
             32 + descriptor.len() as u64 + 41 + controls.qvcl.len() as u64 + fragment_length;
@@ -367,15 +430,18 @@ mod tests {
 
     #[test]
     fn streamed_creation_is_byte_identical_to_the_reviewed_ordinary_writer() {
-        for (len, profile) in [
-            (0, DEFAULT_PROFILE_ID),
-            (8193, PERSONAL_THRESHOLD_PROFILE_ID),
-            (1_050_001, INVENTORY_PROFILE_ID),
+        for (len, profile, k, n) in [
+            (0, DEFAULT_PROFILE_ID, 2, 3),
+            (8193, PERSONAL_THRESHOLD_PROFILE_ID, 3, 4),
+            (30001, PERSONAL_THRESHOLD_PROFILE_ID, 2, 4),
+            (68_001, INVENTORY_PROFILE_ID, 5, 16),
+            (1_050_001, INVENTORY_PROFILE_ID, 2, 3),
         ] {
             let bytes: Vec<u8> = (0..len).map(|x| (x % 251) as u8).collect();
-            let mut fragments: [Vec<u8>; 3] = std::array::from_fn(|_| Vec::new());
-            let kit = create_streamed_transparent_kit(
+            let mut fragments = vec![Vec::new(); usize::from(n)];
+            let kit = create_streamed_transparent_cohort(
                 profile,
+                k,
                 "file.dat",
                 None,
                 len as u64,
@@ -388,8 +454,8 @@ mod tests {
             .unwrap();
             let ordinary = create_personal_kit(
                 profile,
-                2,
-                3,
+                k,
+                n,
                 &[CreationEntry {
                     bytes: &bytes,
                     logical_name: "file.dat",

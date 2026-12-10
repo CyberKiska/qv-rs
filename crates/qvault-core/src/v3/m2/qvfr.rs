@@ -213,28 +213,34 @@ pub(crate) fn fragment_hasher(fragment_index: u8, total_length: u64) -> M2Result
     Ok(hasher)
 }
 
-/// Stream the three systematic fragment bodies from an authenticated encrypted QVPL.
-/// The two source symbols and the parity symbol are the canonical RFC 5510 generator rows.
+/// Stream each systematic or parity fragment of the encrypted QVPL using the canonical generator.
 pub(crate) fn write_large_audit_fragments<W: std::io::Write>(
     payload: &mut impl std::io::Read,
     length: u64,
-    outputs: &mut [W; 3],
+    recovery_count: u8,
+    outputs: &mut [W],
     mut cancel: impl FnMut() -> bool,
-) -> M2Result<[([u8; 64], u64); 3]> {
+) -> M2Result<Vec<([u8; 64], u64)>> {
     use sha3::Digest;
     if !(1..=1_100_000_000).contains(&length) {
         return fail(M2ErrorCode::ResourceLimit);
     }
-    let blocks = length.div_ceil(2 * u64::from(SYMBOL_BYTES));
+    let k = usize::from(recovery_count);
+    let n = outputs.len();
+    if !(2..=5).contains(&k) || !(k + 1..=16).contains(&n) {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let symbol = SYMBOL_BYTES as usize;
+    let blocks = length.div_ceil(u64::from(recovery_count) * u64::from(SYMBOL_BYTES));
     let fragment_bytes = HEADER_BYTES as u64 + blocks * u64::from(SYMBOL_BYTES);
     let io = |_| M2Error::new(M2ErrorCode::StagingFailed);
-    let mut hashers = Vec::with_capacity(3);
+    let mut hashers = Vec::with_capacity(n);
     for (i, out) in outputs.iter_mut().enumerate() {
         let mut header = [0; HEADER_BYTES];
         header[..4].copy_from_slice(b"QVFR");
         header[4..6].copy_from_slice(&1u16.to_be_bytes());
         header[8..10].copy_from_slice(&1u16.to_be_bytes());
-        header[10..14].copy_from_slice(&[i as u8, 2, 3, 8]);
+        header[10..14].copy_from_slice(&[i as u8, recovery_count, n as u8, 8]);
         header[16..20].copy_from_slice(&SYMBOL_BYTES.to_be_bytes());
         header[20..28].copy_from_slice(&length.to_be_bytes());
         header[28..36].copy_from_slice(&blocks.to_be_bytes());
@@ -243,9 +249,9 @@ pub(crate) fn write_large_audit_fragments<W: std::io::Write>(
         out.write_all(&header).map_err(io)?;
         hashers.push(hash);
     }
-    let matrix = generator_matrix(2, 3)?;
-    let mut stripe = [0_u8; 8192];
-    let mut parity = [0_u8; 4096];
+    let matrix = generator_matrix(k, n)?;
+    let mut stripe = vec![0_u8; k * symbol];
+    let mut parity = vec![0_u8; symbol];
     let mut left = length;
     while left != 0 {
         if cancel() {
@@ -254,22 +260,28 @@ pub(crate) fn write_large_audit_fragments<W: std::io::Write>(
         let n = left.min(stripe.len() as u64) as usize;
         payload.read_exact(&mut stripe[..n]).map_err(io)?;
         stripe[n..].fill(0);
-        let (a, b) = stripe.split_at(4096);
-        for ((dst, a), b) in parity.iter_mut().zip(a).zip(b) {
-            *dst = gf_mul(*a, matrix[0][2], 0x1d) ^ gf_mul(*b, matrix[1][2], 0x1d);
-        }
-        for (i, part) in [a, b, &parity[..]].into_iter().enumerate() {
-            outputs[i].write_all(part).map_err(io)?;
-            hashers[i].update(part);
+        for (index, (out, hash)) in outputs.iter_mut().zip(&mut hashers).enumerate() {
+            let part = if index < k {
+                &stripe[index * symbol..(index + 1) * symbol]
+            } else {
+                parity.fill(0);
+                for (input, row) in stripe.chunks_exact(symbol).zip(&matrix) {
+                    for (dst, byte) in parity.iter_mut().zip(input) {
+                        *dst ^= gf_mul(*byte, row[index], 0x1d);
+                    }
+                }
+                &parity
+            };
+            out.write_all(part).map_err(io)?;
+            hash.update(part);
         }
         left -= n as u64;
     }
     if payload.read(&mut [0; 1]).map_err(io)? != 0 {
         return fail(M2ErrorCode::FixityFailed);
     }
-    let mut result = [([0; 64], fragment_bytes); 3];
-    for (item, hash) in result.iter_mut().zip(hashers) {
-        item.0 = hash.finalize().into();
-    }
-    Ok(result)
+    Ok(hashers
+        .into_iter()
+        .map(|hash| (hash.finalize().into(), fragment_bytes))
+        .collect())
 }
