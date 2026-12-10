@@ -266,7 +266,7 @@ impl ExploratoryQvrpStagedPublication for Comparison<'_> {
         if let Some(expected) = self.expected {
             let expected = &expected[index];
             if context.logical_name != expected.logical_name
-                || context.media_type != Some(expected.media_type)
+                || context.media_type != expected.media_type
                 || context.expected_byte_length != expected.bytes.len() as u64
             {
                 return Err(SpoolOperationError);

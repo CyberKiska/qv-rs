@@ -33,8 +33,8 @@ use qvault_core::v3::kit_check::{
     recovers_entries, self_check_subsets, SeedKey, SubsetPlan, SELF_CHECK_SUBSET_CAP,
 };
 use qvault_core::v3::m2::{
-    read_qvcs_structure, read_qvct_structure, recipient_public_key_digest, M2Error, M2ErrorCode,
-    RecoveryIntent,
+    read_qvcs_structure, read_qvct_structure, recipient_public_key_digest,
+    validate_entry_media_type, M2Error, M2ErrorCode, RecoveryIntent,
 };
 use qvault_directory::process;
 use qvault_openssl_provider::{
@@ -689,7 +689,11 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
         return Err(invalid_configuration());
     }
     // Entries: (logical name, media type, source path), multi-entry sources in name order.
-    let mut layout: Vec<(String, String, PathBuf)> = Vec::new();
+    fn chosen_media(value: &Value) -> Result<Option<&str>> {
+        validate_entry_media_type(value).map_err(|_| invalid_configuration())?;
+        Ok(value.as_str())
+    }
+    let mut layout: Vec<(&str, Option<&str>, PathBuf)> = Vec::new();
     if multiple {
         let sources = config["sources"]
             .as_array()
@@ -699,28 +703,30 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
         }
         for entry in sources {
             let object = entry.as_object().ok_or_else(invalid_configuration)?;
-            let text = |key: &str| object.get(key).and_then(Value::as_str).map(str::to_owned);
-            match (text("logicalName"), text("mediaType")) {
-                (Some(name), Some(media)) if object.len() == 3 => {
-                    layout.push((name, media, path(&object["source"])?));
-                }
-                _ => return Err(invalid_configuration()),
+            if object.len() != 3 {
+                return Err(invalid_configuration());
             }
+            let name = object
+                .get("logicalName")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid_configuration)?;
+            let media = chosen_media(object.get("mediaType").ok_or_else(invalid_configuration)?)?;
+            layout.push((
+                name,
+                media,
+                path(object.get("source").ok_or_else(invalid_configuration)?)?,
+            ));
         }
         layout.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
     } else {
-        let text = |key: &str, default: &str| {
-            config
-                .get(key)
-                .map(|value| value.as_str().map(str::to_owned))
-                .unwrap_or(Some(default.to_owned()))
-                .ok_or_else(invalid_configuration)
+        let (name, media) = match config.get("logicalName") {
+            Some(name) => (
+                name.as_str().ok_or_else(invalid_configuration)?,
+                chosen_media(&config["mediaType"])?,
+            ),
+            None => (DEFAULT_ENTRY.0, Some(DEFAULT_ENTRY.1)),
         };
-        layout.push((
-            text("logicalName", DEFAULT_ENTRY.0)?,
-            text("mediaType", DEFAULT_ENTRY.1)?,
-            path(&config["source"])?,
-        ));
+        layout.push((name, media, path(&config["source"])?));
     }
     let capsule_directories = match mode {
         Mode::OwnerKey | Mode::Transparent => vec![path(&config["capsuleDirectory"])?],
@@ -764,7 +770,7 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
         .zip(&sources)
         .map(|((name, media, _), source)| CreationEntry {
             logical_name: name,
-            media_type: media,
+            media_type: *media,
             bytes: &source.bytes,
         })
         .collect();

@@ -217,7 +217,7 @@ fn transparent_kits_restore_from_every_threshold() {
     let config = scratch.config(
         "threshold.json",
         &json!({"acknowledgeIndependentRetention": true, "capsuleDirectories": directories,
-            "logicalName": "notes.txt", "mediaType": "text/plain",
+            "logicalName": "notes.txt", "mediaType": null,
             "pinOutputs": [pin_a, pin_b], "source": path, "threshold": 3}),
     );
     let (report, ok) = create(
@@ -252,7 +252,7 @@ fn transparent_kits_restore_from_every_threshold() {
         "multi.json",
         &json!({"acknowledgeIndependentRetention": true, "capsuleDirectory": scratch.dir("multi"),
             "pinOutputs": [pin_a, pin_b], "sources": [
-                {"logicalName": "docs/b.bin", "mediaType": "application/octet-stream", "source": second},
+                {"logicalName": "docs/b.bin", "mediaType": null, "source": second},
                 {"logicalName": "docs/a.bin", "mediaType": "application/octet-stream", "source": path}]}),
     );
     let (report, ok) = create(
@@ -286,6 +286,54 @@ fn transparent_kits_restore_from_every_threshold() {
     assert!(ok, "{restored:#}");
     assert_eq!(fs::read(tree.join("docs/a.bin")).unwrap(), bytes);
     assert_eq!(fs::read(tree.join("docs/b.bin")).unwrap(), second_bytes);
+}
+
+#[test]
+fn invalid_media_hints_are_refused_before_opening_any_source() {
+    let scratch = Scratch::new("media-hint");
+    let capsules = scratch.dir("capsules");
+    let [a, b] = pins(&scratch, "hint");
+    let absent = scratch.0.join("missing");
+    for hint in [
+        json!(false),
+        json!(3),
+        json!({}),
+        json!(["text/plain"]),
+        json!("bad type"),
+    ] {
+        let single = json!({"acknowledgeIndependentRetention": true, "capsuleDirectory": capsules,
+            "logicalName": "a", "mediaType": hint, "pinOutputs": [a,b], "source": absent});
+        let multi = json!({"acknowledgeIndependentRetention": true, "capsuleDirectory": capsules,
+        "pinOutputs": [a,b], "sources": [
+           {"logicalName":"a","mediaType":hint,"source":absent},
+           {"logicalName":"b","mediaType":null,"source":absent}
+        ]});
+        for (config, options) in [
+            (&single, vec!["--custody", "transparent"]),
+            (
+                &multi,
+                vec![
+                    "--profile",
+                    "QV-PERSONAL-MULTI-ENTRY-v1",
+                    "--custody",
+                    "transparent",
+                ],
+            ),
+        ] {
+            let file = scratch.config("media.json", config);
+            let (report, ok) = create(&options, &file, None);
+            assert!(!ok);
+            assert!(
+                report["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("invalid-configuration"),
+                "{report:#}"
+            );
+            assert_eq!(fs::read_dir(&capsules).unwrap().count(), 0);
+            assert!(!a.exists() && !b.exists());
+        }
+    }
 }
 
 #[test]

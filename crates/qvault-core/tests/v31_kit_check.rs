@@ -64,7 +64,7 @@ fn a_transparent_threshold_kit_recovers_from_every_planned_subset() {
     let bytes: Vec<u8> = (0..70_000_u32).map(|i| (i * 7 + 3) as u8).collect();
     let entries = [CreationEntry {
         logical_name: "notes.txt",
-        media_type: "text/plain",
+        media_type: Some("text/plain"),
         bytes: &bytes,
     }];
     let (kit, pin) = create(
@@ -88,7 +88,7 @@ fn a_transparent_threshold_kit_recovers_from_every_planned_subset() {
             ..entries[0]
         },
         CreationEntry {
-            media_type: "text/markdown",
+            media_type: Some("text/markdown"),
             ..entries[0]
         },
     ] {
@@ -111,12 +111,12 @@ fn sealed_kits_recover_under_their_own_key_only() {
     let entries = [
         CreationEntry {
             logical_name: "docs/a.txt",
-            media_type: "text/plain",
+            media_type: Some("text/plain"),
             bytes: &a,
         },
         CreationEntry {
             logical_name: "docs/b.bin",
-            media_type: "application/octet-stream",
+            media_type: Some("application/octet-stream"),
             bytes: &b,
         },
     ];
@@ -168,7 +168,7 @@ fn a_reseal_moves_one_carrier_to_another_key_in_the_same_class() {
     let bytes: Vec<u8> = (0..20_000_u32).map(|i| (i % 251) as u8).collect();
     let entries = [CreationEntry {
         logical_name: "recovered.bin",
-        media_type: "application/octet-stream",
+        media_type: Some("application/octet-stream"),
         bytes: &bytes,
     }];
     let owner = SeedKey::from_seed(&random_seed()).unwrap();

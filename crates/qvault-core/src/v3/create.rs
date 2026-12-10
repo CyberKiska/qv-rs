@@ -44,7 +44,7 @@ const MULTI_ENTRY_MAXIMUM_ENTRIES: usize = 16;
 #[derive(Clone, Copy)]
 pub struct CreationEntry<'a> {
     pub logical_name: &'a str,
-    pub media_type: &'a str,
+    pub media_type: Option<&'a str>,
     pub bytes: &'a [u8],
 }
 
