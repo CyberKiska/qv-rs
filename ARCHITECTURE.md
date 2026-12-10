@@ -32,6 +32,31 @@ commit does not roll back the published file.
 
 The local reader limits each capsule and the recovered entry to 17 MiB and accepts at most 16 input capsules. It reports cleanup separately after a successful commit. Crash durability and production qualification remain open. Build without `deterministic-test-vectors` for the ordinary CLI. The optional feature exists for the reviewed corpus tests.
 
+### Independent creation
+
+`qvault-core` writes every V3 object itself:
+- Shamir shares and the striped Reed-Solomon fragments;
+- the payload and its envelope;
+- the archive state, recovery route, cohort, closure and inner capsules;
+- QVCT, and QVSP/QVCS sealed in a chosen padding class.
+
+Randomness is injected. Seeded creation KATs reproduce the JavaScript product's QVCT kits and QVSP plaintexts byte for byte. Node's ML-KEM encapsulation takes no seed, so sealed QVCS bytes are instead proven by opening them across languages.
+
+The CLI transaction follows the JavaScript creator:
+1. It checks the platform tuple and digests its own executable.
+2. It holds every source open, creates the kit and recovers it in memory.
+3. It revalidates the sources.
+4. It publishes each output with no replacement and reads it back.
+5. It recovers every planned subset and the full set from the delivered files.
+6. It checks that its executable is unchanged.
+
+The subset plan is exhaustive up to 35 subsets and cyclic windows beyond that. Core files are disabled and termination signals are recorded, so a transaction stops before its next output.
+
+Limits:
+- Creation is qualified only on darwin/arm64/26B131.
+- There is no fault injection yet.
+- An owner-key creation keeps the sources in zeroizing memory until it ends.
+
 ### Interrupted Rust publication
 
 New restore stages use a versioned name under the selected private output

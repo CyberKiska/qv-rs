@@ -1,6 +1,6 @@
 # Quantum Vault V3 Rust reader
 
-`qvault-cli` is the experimental Unix companion to the Quantum Vault V3 command-line product. It inspects capsule framing, verifies an independently pinned quorum and restores authenticated entries. Default kits produce a single file. Named multi-entry kits require a new private directory. The JavaScript product creates kits. The Rust reader operates offline and implements its own parsing, authentication and recovery. Its reports carry `exploratory-disabled`, `conformingBytesEnabled: false` and `productionEligible: false`.
+`qvault-cli` is the experimental Unix companion to the Quantum Vault V3 command-line product. It inspects capsule framing, verifies an independently pinned quorum and restores authenticated entries. Default kits produce a single file. Named multi-entry kits require a new private directory. The Rust reader operates offline and implements its own parsing, authentication and recovery. It also creates and maintains kits independently, with no JavaScript at runtime. `provision-key`, `create`, `rotate`, `reshare` and `check-reshare` take the JavaScript product's canonical JSON configuration and run only on the qualified platform tuple darwin/arm64/26B131. Its reports carry `exploratory-disabled`, `conformingBytesEnabled: false` and `productionEligible: false`.
 
 ## Build and run
 

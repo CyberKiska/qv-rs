@@ -30,6 +30,22 @@ After a successful restore, `pathConfirmed` records whether the requested path
 still named the committed file when checked. If the directory moved after
 publication, the file stays in the originally selected directory.
 
+## Create and maintain a kit
+
+The creator commands take one absolute canonical JSON configuration, in the JavaScript product's grammar, through `--config FILE`. They run only on the qualified platform tuple darwin/arm64/26B131 and refuse elsewhere with `unsupported-environment`.
+
+Every output is a new file: nothing is replaced. The commands that write capsules need separate private directories, distinct on disk, for the capsules, each pin and the key or receipt. They read every output back before reporting it. The report lists each output's `visibility`, `pathConfirmed`, `durability` and `cleanup` in the JavaScript reader's vocabulary.
+
+| Command | Configuration and result |
+| --- | --- |
+| `v3 provision-key` | `keyBackupOutput`. Writes a protected key sealed under the fd-3 secret, its `.public-ref.json` and its `.public-key.der`. It reports `keyProvisioned` only when all three read back to the same key. |
+| `v3 create [--custody owner-key\|distinct-custodian\|transparent] [--profile ID]` | Owner key by default, with its secret on fd 3. Distinct custodians need only their public keys. Transparent kits need no key. The threshold and inventory profiles take one directory per capsule and a `threshold`. Sources total at most 2,000,000 bytes. The creator recovers the kit in memory, revalidates the sources, publishes, then recovers every planned subset and the full set again from the delivered files. |
+| `v3 rotate` | `capsule`, `intent`, `keyBackup`, `keyRef`, `newPublicKey`, `output`. Reseals one owner-key or custodian capsule to the new key in the same padding class, with the old key's secret on fd 3. The old carrier is only read. Pins that name an archive-state profile are refused. |
+| `v3 reshare` | `acknowledgeIndependentRetention`, `capsuleDirectories`, `capsules`, `intent`, `ownerPublicKey`, `pinOutputs`, `receiptOutput`, `threshold`. Turns a personal transparent threshold archive into another geometry at share epoch 1. The archive and its payload stay the same. The owner's ML-DSA-87 PKCS#8 DER key, matching `ownerPublicKey`, arrives on fd 3 and signs the continuity receipt. |
+| `v3 check-reshare` | `intent`, `ownerPublicKey`, `receipt`, `successorIntent`. Verifies the receipt against both pins and the owner's key, with no secret. |
+
+Commands that may hold a secret disable core files first. A termination signal stops a transaction before its next output. An interrupted creation can leave a `.qv-v3-create-v1-<32 lowercase hex digits>` stage, which `v3 clean-orphan` removes.
+
 ## Exit status
 
 | Status | Meaning (`qvCode` in a JSON refusal) |
