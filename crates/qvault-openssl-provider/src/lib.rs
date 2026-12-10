@@ -1,5 +1,6 @@
-//! Narrow, safe KMAC256 and AES-256-KW adapter over OpenSSL 3's provider API, and
-//! the opener of the V3 protected key backup (a closed-profile PKCS#8 container).
+//! Narrow, safe KMAC256 and AES-256-KW adapter over OpenSSL 3's provider API, the
+//! writer and opener of the V3 protected key backup (a closed-profile PKCS#8
+//! container), and ML-DSA-87 signing for reshare continuity receipts.
 //!
 //! All foreign calls and pointer ownership are contained here so callers can
 //! retain `#![forbid(unsafe_code)]`. The format semantics remain SP 800-185
@@ -20,6 +21,7 @@ use openssl::sign::Verifier;
 use openssl_sys::{EVP_MAC, EVP_MAC_CTX, OSSL_LIB_CTX, OSSL_PARAM, OSSL_PARAM_BLD, OSSL_PROVIDER};
 use zeroize::{Zeroize, Zeroizing};
 
+mod ml_dsa;
 mod pkcs8_backup;
 
 /// Pure SLH-DSA-SHA2-256s verification over the exact input bytes, with an empty context.
@@ -40,8 +42,13 @@ pub fn verify_slh_dsa_sha2_256s(
     let mut verifier = Verifier::new_without_digest(&key)?;
     verifier.verify_oneshot(signature, message)
 }
+pub use ml_dsa::{
+    MlDsa87SigningKey, MlDsaError, ML_DSA_87_PUBLIC_KEY_BYTES, ML_DSA_87_SIGNATURE_BYTES,
+    ML_DSA_87_SPKI_PREFIX,
+};
 pub use pkcs8_backup::{
-    open_ml_kem_1024_seed_backup, Pkcs8BackupError, PKCS8_BACKUP_BYTES, PKCS8_BACKUP_SECRET_BYTES,
+    open_ml_kem_1024_seed_backup, seal_ml_kem_1024_seed_backup, Pkcs8BackupError,
+    PKCS8_BACKUP_BYTES, PKCS8_BACKUP_SECRET_BYTES,
 };
 
 /// The reviewed upstream OpenSSL release, linked statically (third_party/openssl).

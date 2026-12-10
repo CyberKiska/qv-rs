@@ -1491,7 +1491,9 @@ mod unix {
                         refuse("key backup: not the closed 198-byte container profile")
                     }
                     Pkcs8BackupError::AmbientConfiguration
-                    | Pkcs8BackupError::UnsupportedRuntime => {
+                    | Pkcs8BackupError::UnsupportedRuntime
+                    | Pkcs8BackupError::InvalidSecret
+                    | Pkcs8BackupError::SealFailed => {
                         refuse(format!("v3 restore refused: {error}"))
                     }
                     Pkcs8BackupError::DecryptionFailed | Pkcs8BackupError::UnexpectedKey => coded(

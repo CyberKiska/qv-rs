@@ -8,3 +8,6 @@ version.workspace = true
 openssl.workspace = true
 openssl-sys.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+fips204.workspace = true

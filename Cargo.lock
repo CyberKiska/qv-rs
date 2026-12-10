@@ -496,6 +496,7 @@ dependencies = [
 name = "qvault-openssl-provider"
 version = "3.1.0-rc.1"
 dependencies = [
+ "fips204",
  "openssl",
  "openssl-sys",
  "zeroize",

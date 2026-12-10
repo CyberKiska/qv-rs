@@ -79,10 +79,12 @@ pub struct QvcsOpenCounters {
     pub seed_expand_calls: u64,
 }
 
+/// An admitted key: the seed is its only private input, and the decapsulation key is
+/// expanded from it for each trial and wiped right after.
 #[derive(Clone)]
 struct NormalizedCandidate {
     claimed_digest: [u8; 64],
-    private_key: Zeroizing<[u8; 3_168]>,
+    seed: Zeroizing<[u8; 64]>,
 }
 
 pub(crate) struct NormalizedQvcsCandidates(Vec<NormalizedCandidate>);
@@ -309,9 +311,16 @@ fn normalize_candidates_with_dummy(
         if !timing_safe_equal(secret.as_slice(), recovered.as_slice()) {
             failed = true;
         }
+        drop(private);
+        let mut kept = Zeroizing::new([0_u8; 64]);
+        if seed.len() == kept.len() {
+            kept.copy_from_slice(seed);
+        } else {
+            failed = true;
+        }
         normalized.push(NormalizedCandidate {
             claimed_digest: candidate.claimed_public_key_digest,
-            private_key: private,
+            seed: kept,
         });
         public.zeroize();
     }
@@ -1388,10 +1397,11 @@ pub(crate) fn prepare_authorized_qvcs_source_open(
             .carrier_decapsulation_calls
             .checked_add(1)
             .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
-        let (shared, mut operation_failed) = match decapsulate(
-            &structure.header[36..1_604],
-            candidate.private_key.as_slice(),
-        ) {
+        let decapsulated = expand_seed(candidate.seed.as_slice()).and_then(|(_, private)| {
+            decapsulate(&structure.header[36..1_604], private.as_slice())
+                .map_err(|_| M2Error::new(M2ErrorCode::LockedOrCorrupt))
+        });
+        let (shared, mut operation_failed) = match decapsulated {
             Ok(shared) => (Zeroizing::new(shared), false),
             Err(_) => (Zeroizing::new([0_u8; 32]), true),
         };
