@@ -164,7 +164,7 @@ fn a_copy_truncated_by_one_byte_is_invalid_framing() {
 }
 
 #[test]
-fn another_generation_is_unsupported_for_a_sealed_capsule_and_invalid_for_a_transparent_one() {
+fn another_generation_is_unsupported_for_a_sealed_and_a_transparent_capsule() {
     let scratch = Scratch::new("generation");
     let mut sealed = fs::read(sealed_corpus(0)).expect("corpus file");
     sealed[4..6].copy_from_slice(&[0, 2]);
@@ -178,7 +178,7 @@ fn another_generation_is_unsupported_for_a_sealed_capsule_and_invalid_for_a_tran
     let transparent_path = scratch.write("gen2.qvct", &transparent);
     assert_eq!(
         one(&inspect(&[&transparent_path])),
-        invalid("qvct", "format-invalid")
+        invalid("qvct", "unsupported-generation")
     );
 }
 

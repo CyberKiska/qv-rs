@@ -18,10 +18,10 @@ use qvault_core::v3::m2::{
 use serde_json::Value;
 
 /// SHA3-512 of the operations file; the JavaScript test pins the same constant.
-const OPERATIONS_SHA3_512: &str = "a8123819f1c5fca7591f904004ec0b13ca0fc42d2c4adf56690b57a25382e0253bf6b073185e1a9768273c25e7a779c051c20403fbb9a826caac60b50966ebbe";
+const OPERATIONS_SHA3_512: &str = "9a6b18b68155eba749cb7b108c11b48a170c64197421c81a663387c7a8bdaf4e1007ce0dec7d72df07d4e1866c4151167d2f6f925830a3230e51da51ffd2b4e9";
 
 /// SHA3-512 of the outcomes file; the JavaScript test pins the same constant.
-const OUTCOMES_SHA3_512: &str = "a3336835781d0ffa9739622252ff44b2c2d38f98ee4f5e6b1f7045493d9a647aa7ad9fb53636d0daa13cd2ebf207ae237c5707a371ac8ad59e9ccef86b456df5";
+const OUTCOMES_SHA3_512: &str = "a723a411e2f3326148b1661d1b69248bf688c4cb4b193e198e02673ca00bb5589873466880c8a26660e123975fbf15ed4d14aa337c176a493d48a5bfb28e01f2";
 
 /// Operations per source file, as the JavaScript test counts them.
 const OPERATION_COUNTS: [(&str, usize); 8] = [

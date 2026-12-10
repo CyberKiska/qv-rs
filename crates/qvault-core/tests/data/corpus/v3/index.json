@@ -119,7 +119,7 @@
   "m2StructuralReaderCorpus": {
     "format": "quantum-vault-v3-m2-structural-readers/v1",
     "path": "docs/schema/corpus/v3/m2/structural-readers/index.json",
-    "sha3_512": "2a1e1af21ccb831ebb4e13baba0ddc309f331dae56eb0971ff362fb9226be03f2692282af4b5d4fcc6b504612f1a8a39380d43eb90fc28b68af995cda2af11cf",
+    "sha3_512": "7c011ec8608877a7478073402088bf289c833c5ea2c1651968dbc40809b392eed0b70f0bf83786ffd3bab24519d00204627d31eb9876a21f4ddbda8f7bc08f69",
     "status": "exploratory-disabled"
   },
   "m2QvclGraphCorpus": {

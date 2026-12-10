@@ -186,6 +186,18 @@ fn begin_hashed_inner_source<'a, S: ExploratoryImmutableByteSource + ?Sized>(
     })
 }
 
+// Magic and flags first, as for QVCS: only a QVCT with zero flags names its generation, and an
+// unknown generation is unsupported rather than damaged.
+fn check_header(magic: &[u8], generation: u16, flags: u16) -> M2Result<()> {
+    if magic != b"QVCT" || flags != 0 {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    if generation != 3 {
+        return fail(M2ErrorCode::UnsupportedGeneration);
+    }
+    Ok(())
+}
+
 fn parse_source_header(header: &[u8; HEADER_BYTES], total_bytes: u64) -> M2Result<u64> {
     let inner_length = u64::from_be_bytes(header[8..16].try_into().expect("exact header"));
     let total = (HEADER_BYTES as u64)
@@ -194,12 +206,12 @@ fn parse_source_header(header: &[u8; HEADER_BYTES], total_bytes: u64) -> M2Resul
     if inner_length > 8_659_898_429 || total > WIRE_MAXIMUM_BYTES {
         return fail(M2ErrorCode::ResourceLimit);
     }
-    if &header[..4] != b"QVCT"
-        || u16::from_be_bytes(header[4..6].try_into().expect("exact header")) != 3
-        || u16::from_be_bytes(header[6..8].try_into().expect("exact header")) != 0
-        || inner_length == 0
-        || total != total_bytes
-    {
+    check_header(
+        &header[..4],
+        u16::from_be_bytes(header[4..6].try_into().expect("exact header")),
+        u16::from_be_bytes(header[6..8].try_into().expect("exact header")),
+    )?;
+    if inner_length == 0 || total != total_bytes {
         return fail(M2ErrorCode::FormatInvalid);
     }
     Ok(inner_length)
@@ -464,12 +476,8 @@ pub fn read_qvct(bytes: &[u8]) -> M2Result<QvctResult<'_>> {
     if inner_length > 8_659_898_429 || total > WIRE_MAXIMUM_BYTES {
         return fail(M2ErrorCode::ResourceLimit);
     }
-    if magic != b"QVCT"
-        || generation != 3
-        || flags != 0
-        || inner_length == 0
-        || total != bytes.len() as u64
-    {
+    check_header(magic, generation, flags)?;
+    if inner_length == 0 || total != bytes.len() as u64 {
         return fail(M2ErrorCode::FormatInvalid);
     }
     let inner_bytes = reader.bytes(usize_length(inner_length, 8_659_898_429)?)?;

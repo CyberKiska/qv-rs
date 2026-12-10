@@ -173,6 +173,17 @@
       "allocationCeilingBytes": 17825792,
       "expectedSecretProviderCallCount": 0,
       "expectedWorkCount": 0,
+      "file": "qvct-generation.qvct",
+      "firstFailingStage": 1,
+      "outcome": "negative",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": "unsupported-generation",
+      "sha3_512": "148c536dc79278fd0fbb4ed91ef6fded89afbe62331bb3686e75ed08dc75af123eab5c35f753cb6593658d9f876b8d119a5903e11a655093a47378340211aea4"
+    },
+    {
+      "allocationCeilingBytes": 17825792,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
       "file": "qvcs-positive.qvcs",
       "firstFailingStage": null,
       "outcome": "positive",
