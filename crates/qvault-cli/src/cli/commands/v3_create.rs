@@ -46,6 +46,7 @@ use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
 mod maintain;
+mod streamed;
 pub(super) use maintain::{run_check_reshare, run_reshare, run_rotate};
 
 use super::super::errors::reported_exit;
@@ -648,6 +649,12 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
     harden()?;
     let (mode, profile) = resolve(&args)?;
     let multiple = profile == MULTI_ENTRY_PROFILE_ID;
+    let large = args.resource_profile.is_some();
+    if large && (multiple || !matches!(mode, Mode::Transparent | Mode::Threshold)) {
+        return Err(refuse(
+            "resource-limit: large creation supports single-entry transparent 2-of-3 kits",
+        ));
+    }
     let (mut required, mut optional): (Vec<&str>, Vec<&str>) = match mode {
         Mode::OwnerKey => (
             vec!["capsuleDirectory", "keyBackup", "keyBackupOutput", "keyRef"],
@@ -705,6 +712,9 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
     };
     if geometry.0 >= geometry.1 || u64::from(geometry.1) > PERSONAL_MAXIMUM_CAPSULES {
         return Err(invalid_configuration());
+    }
+    if large && geometry != (2, 3) {
+        return Err(refuse("resource-limit: large creation requires 2-of-3"));
     }
     // Entries: (logical name, media type, source path), multi-entry sources in name order.
     fn chosen_media(value: &Value) -> Result<Option<&str>> {
@@ -782,7 +792,11 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
     ];
 
     let source_paths: Vec<&Path> = layout.iter().map(|(_, _, path)| path.as_path()).collect();
-    let sources = capture_sources(&source_paths)?;
+    let sources = if large {
+        Vec::new()
+    } else {
+        capture_sources(&source_paths)?
+    };
     let plan = self_check_subsets(usize::from(geometry.1), usize::from(geometry.0))?;
     let mut checks = Checks::new(&plan, usize::from(geometry.1));
     let mut outputs = Outputs::default();
@@ -901,47 +915,69 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
             result.is_ok()
         }
         Mode::Transparent | Mode::Threshold => {
-            let entries = source_entries(&layout, &sources);
-            let result = (|| -> Result<()> {
-                let (kit, intent) =
-                    create_kit(profile, geometry, &entries, &Disclosure::Transparent)?;
-                if mode == Mode::Threshold {
-                    for subset in &plan.subsets {
-                        if !recover_copies(&kit.capsules, subset, &intent, None, &entries)? {
-                            return Err(anyhow!("creator subset check failed"));
+            let result = if large {
+                report.insert("resourceProfile".into(), json!("large"));
+                streamed::create(
+                    profile,
+                    mode,
+                    &layout[0],
+                    &capsule_parents,
+                    &pin_parents,
+                    &mut checks,
+                    &mut outputs,
+                    &mut readback,
+                )
+            } else {
+                (|| -> Result<()> {
+                    let entries = source_entries(&layout, &sources);
+                    let (kit, intent) =
+                        create_kit(profile, geometry, &entries, &Disclosure::Transparent)?;
+                    if mode == Mode::Threshold {
+                        for subset in &plan.subsets {
+                            if !recover_copies(&kit.capsules, subset, &intent, None, &entries)? {
+                                return Err(anyhow!("creator subset check failed"));
+                            }
                         }
                     }
-                }
-                let all: Vec<usize> = (0..kit.capsules.len()).collect();
-                if !recover_copies(&kit.capsules, &all, &intent, None, &entries)? {
-                    return Err(anyhow!("creator self-check failed"));
-                }
-                if !sources_unchanged(&sources) {
-                    return Err(anyhow!("source changed"));
-                }
-                publish_capsules(
-                    &mut outputs,
-                    &kit,
-                    &capsule_parents,
-                    false,
-                    |_| None,
-                    &mut readback,
-                )?;
-                outputs.pins(&pin_parents, &kit.recovery_intent)?;
-                let delivered = outputs.capsule_paths();
-                if !checks.run(|positions| {
-                    recover_files(
-                        &delivered,
-                        positions,
-                        &intent,
-                        None,
-                        ExpectedEntries::Bytes(&entries),
-                    )
-                })? {
-                    return Err(anyhow!("delivery readback mismatch"));
-                }
-                Ok(())
-            })();
+                    let all: Vec<usize> = (0..kit.capsules.len()).collect();
+                    if !recover_copies(&kit.capsules, &all, &intent, None, &entries)? {
+                        return Err(anyhow!("creator self-check failed"));
+                    }
+                    if !sources_unchanged(&sources) {
+                        return Err(anyhow!("source changed"));
+                    }
+                    publish_capsules(
+                        &mut outputs,
+                        &kit,
+                        &capsule_parents,
+                        false,
+                        |_| None,
+                        &mut readback,
+                    )?;
+                    outputs.pins(&pin_parents, &kit.recovery_intent)?;
+                    let delivered = outputs.capsule_paths();
+                    if !checks.run(|positions| {
+                        recover_files(
+                            &delivered,
+                            positions,
+                            &intent,
+                            None,
+                            ExpectedEntries::Bytes(&entries),
+                        )
+                    })? {
+                        return Err(anyhow!("delivery readback mismatch"));
+                    }
+                    Ok(())
+                })()
+            };
+            if let Some(reason) = result
+                .as_ref()
+                .err()
+                .map(ToString::to_string)
+                .filter(|reason| large && reason.starts_with("resource-limit:"))
+            {
+                report.insert("resourceError".into(), json!(reason));
+            }
             report.insert("deliveryCheck".into(), checks.report());
             report.insert("custodyMode".into(), json!("transparent"));
             report.insert("disclosure".into(), json!("complete-inner-capsule-public"));

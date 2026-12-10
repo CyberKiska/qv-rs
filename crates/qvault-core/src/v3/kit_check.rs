@@ -229,15 +229,21 @@ pub struct EntryFingerprint {
 }
 
 impl EntryFingerprint {
+    pub fn from_digest(name: &str, media: Option<&str>, length: u64, digest: [u8; 64]) -> Self {
+        Self {
+            name: Zeroizing::new(name.to_owned()),
+            media: media.map(|m| Zeroizing::new(m.to_owned())),
+            length,
+            digest: Zeroizing::new(digest),
+        }
+    }
     pub fn capture(entry: &CreationEntry<'_>) -> M2Result<Self> {
-        Ok(Self {
-            name: Zeroizing::new(entry.logical_name.to_owned()),
-            media: entry
-                .media_type
-                .map(|media| Zeroizing::new(media.to_owned())),
-            length: entry.bytes.len() as u64,
-            digest: Zeroizing::new(representation_entry_digest(entry.bytes)?),
-        })
+        Ok(Self::from_digest(
+            entry.logical_name,
+            entry.media_type,
+            entry.bytes.len() as u64,
+            representation_entry_digest(entry.bytes)?,
+        ))
     }
 }
 
@@ -391,6 +397,42 @@ impl ExploratoryQvrpStagedPublication for Comparison<'_> {
         entry.written = end;
         Ok(true)
     }
+}
+
+/// Reopen large transparent carriers through the same release transaction and compare the
+/// authenticated entry metadata with an independent digest of the held creator source.
+pub fn check_streamed_transparent_kit<S: ExploratoryTransactionalStore>(
+    sources: &mut [&mut dyn ExploratoryImmutableByteSource],
+    intent: &RecoveryIntent,
+    expected: &EntryFingerprint,
+    admission: crate::v3::m2::LargeRecoveryAdmission,
+    mut create_store: impl FnMut() -> SpoolOperationResult<S>,
+    cancel: impl FnMut() -> bool,
+) -> M2Result<bool> {
+    let mut publication = Comparison {
+        expected: Some(ExpectedEntries::Fingerprints(std::slice::from_ref(
+            expected,
+        ))),
+        entry_count: 0,
+        committed: false,
+    };
+    let result = recover_qvct_sources_to_transactional_publication(
+        sources,
+        admission,
+        intent,
+        Stage11Limits {
+            maximum_rs_work_units: admission.maximum_work_units(),
+        },
+        || true,
+        |_| true,
+        |_, _| create_store(),
+        |_, _, out| getrandom::fill(out).map_err(|_| SpoolOperationError),
+        &mut publication,
+        |auth| auth.entry_count == 1,
+        &mut RecoveryPublicationCounters::default(),
+        cancel,
+    )?;
+    Ok(result.publication.committed && publication.committed)
 }
 
 /// Recover the kit from `capsules` (all transparent, or all sealed to `key`) under the pin, in

@@ -47,8 +47,8 @@ pub(super) fn run_v3_verify(args: V3VerifyArgs, ctx: CliContext) -> Result<()> {
 }
 
 #[cfg(unix)]
-mod unix {
-    mod large;
+pub(crate) mod unix {
+    pub(crate) mod large;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(super) mod orphan;
     mod tree;

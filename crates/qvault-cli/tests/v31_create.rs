@@ -793,3 +793,73 @@ fn reshare_changes_the_geometry_under_a_signed_continuity_receipt() {
     assert_eq!(report["error"], "reshare-incomplete");
     assert_eq!(report["outputs"], json!([]));
 }
+
+#[test]
+fn large_creator_accepts_only_admitted_transparent_kits_and_restores_above_the_ordinary_cap() {
+    let scratch = Scratch::new("streamed");
+    let (source, expected) = source(&scratch, "source.bin", 2_000_001);
+    let targets = pins(&scratch, "large");
+    let caps = scratch.dir("caps");
+    let request = json!({"acknowledgeIndependentRetention":true,"capsuleDirectory":caps,
+        "pinOutputs":targets,"source":source});
+    let config = scratch.config("config.json", &request);
+    let large = ["--custody", "transparent", "--resource-profile", "large"];
+    let (owner, ok) = create(&["--resource-profile", "large"], &config, None);
+    assert!(
+        !ok && owner["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("large creation")
+    );
+    assert_eq!(fs::read_dir(&caps).unwrap().count(), 0);
+    let (report, ok) = create(&large, &config, None);
+    if !qualified() {
+        assert!(
+            !ok && report["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("unsupported-environment")
+        );
+        return;
+    }
+    assert!(ok, "{report}");
+    assert_eq!(report["resourceProfile"], "large");
+    assert_eq!(report["kitComplete"], true);
+    assert_committed(&report, 5);
+    let files = capsules(&report);
+    let output = scratch.0.join("restored");
+    let (restored, ok) = qv(
+        &[
+            "v3",
+            "restore",
+            "--resource-profile",
+            "large",
+            "--intent",
+            text(&targets[1]),
+            "--output",
+            text(&output),
+            "--capsule",
+            &files[0],
+            &files[2],
+        ],
+        None,
+    );
+    assert!(ok, "{restored}");
+    assert_eq!(fs::read(output).unwrap(), expected);
+    let too_large = scratch.0.join("cap-plus-one");
+    fs::File::create(&too_large)
+        .unwrap()
+        .set_len(1_000_000_001)
+        .unwrap();
+    let rejected = scratch.dir("caps-refused");
+    let pin_refused = pins(&scratch, "refused");
+    let refusals = scratch.config(
+        "refused.json",
+        &json!({"acknowledgeIndependentRetention":true,"capsuleDirectory":rejected,
+        "pinOutputs":pin_refused,"source":too_large}),
+    );
+    let (report, ok) = create(&large, &refusals, None);
+    assert!(!ok, "{report}");
+    assert_eq!(fs::read_dir(rejected).unwrap().count(), 0);
+    assert!(pin_refused.iter().all(|pin| !pin.exists()));
+}

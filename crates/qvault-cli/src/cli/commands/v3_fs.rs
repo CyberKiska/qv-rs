@@ -372,10 +372,18 @@ fn make_stage(parent: &OutputParent) -> io::Result<(String, File)> {
 /// stage is then removed and the directory synced. Each step's outcome is reported, never
 /// rolled back: once linked, the file is committed.
 pub(super) fn publish_new_file(parent: &OutputParent, name: &OsStr, bytes: &[u8]) -> Published {
+    publish_stream(parent, name, |file| file.write_all_at(bytes, 0))
+}
+
+pub(super) fn publish_stream(
+    parent: &OutputParent,
+    name: &OsStr,
+    stage: impl FnOnce(&File) -> io::Result<()>,
+) -> Published {
     publish_file(
         parent,
         name,
-        bytes,
+        stage,
         #[cfg(test)]
         None,
     )
@@ -393,7 +401,7 @@ enum PublicationFault {
 fn publish_file(
     parent: &OutputParent,
     name: &OsStr,
-    bytes: &[u8],
+    stage_content: impl FnOnce(&File) -> io::Result<()>,
     #[cfg(test)] fault: Option<PublicationFault>,
 ) -> Published {
     #[cfg(test)]
@@ -424,7 +432,7 @@ fn publish_file(
         qvault_directory::no_extended_acl(&file)?;
         #[cfg(test)]
         check(PublicationFault::Write)?;
-        file.write_all_at(bytes, 0)?;
+        stage_content(&file)?;
         #[cfg(test)]
         check(PublicationFault::StageSync)?;
         file.sync_all()?;
@@ -499,7 +507,12 @@ mod publication_tests {
             None,
         ] {
             let name = format!("case-{fault:?}");
-            let result = publish_file(&parent, name.as_ref(), b"verified output", fault);
+            let result = publish_file(
+                &parent,
+                name.as_ref(),
+                |file| file.write_all_at(b"verified output", 0),
+                fault,
+            );
             let linked = !matches!(
                 fault,
                 Some(PublicationFault::Write | PublicationFault::StageSync)

@@ -1,7 +1,7 @@
 //! Descriptor-relative ciphertext stores for the explicit large recovery profile.
 use super::*;
 
-pub(super) struct SpoolPool {
+pub(crate) struct SpoolPool {
     directory: File,
     admission: LargeRecoveryAdmission,
     stores: Cell<usize>,
@@ -9,7 +9,7 @@ pub(super) struct SpoolPool {
 }
 
 impl SpoolPool {
-    pub(super) fn preflight(
+    pub(crate) fn preflight(
         directory: File,
         admission: LargeRecoveryAdmission,
         restore: bool,
@@ -50,56 +50,15 @@ impl SpoolPool {
         }))
     }
 
-    pub(super) fn empty(&self) -> bool {
+    pub(crate) fn empty(&self) -> bool {
         self.bytes.get() == 0 && self.stores.get() == 0
     }
 
-    pub(super) fn create(self: &Rc<Self>) -> SpoolOperationResult<DiskStore> {
+    pub(crate) fn create(self: &Rc<Self>) -> SpoolOperationResult<DiskStore> {
         if self.stores.get() >= self.admission.maximum_store_count() {
             return Err(SpoolOperationError);
         }
-        let mut nonce = [0; 16];
-        getrandom::fill(&mut nonce).map_err(|_| SpoolOperationError)?;
-        let name = format!("{STAGING_PREFIX}{}", to_hex(&nonce));
-        let stage = qvault_directory::make_directory(&self.directory, name.as_ref())
-            .map_err(|_| SpoolOperationError)?;
-        let filename = "output.stage".as_ref();
-        let setup = || -> std::io::Result<File> {
-            qvault_directory::no_extended_acl(&stage)?;
-            let file = qvault_directory::make_file(&stage, filename)?;
-            let stat = file.metadata()?;
-            let named = qvault_directory::regular(&stage, filename)?.metadata()?;
-            if !stat.is_file()
-                || stat.nlink() != 1
-                || stat.len() != 0
-                || (named.dev(), named.ino()) != (stat.dev(), stat.ino())
-                || stat.uid() != qvault_directory::effective_user_id()
-                || stat.mode() & 0o777 != 0o600
-            {
-                return Err(std::io::ErrorKind::InvalidData.into());
-            }
-            qvault_directory::no_extended_acl(&file)?;
-            qvault_directory::remove(&stage, filename, false)?;
-            if file.metadata()?.nlink() != 0 {
-                return Err(std::io::ErrorKind::InvalidData.into());
-            }
-            Ok(file)
-        };
-        let file = setup();
-        // No data has been written. The existing clean-orphan protocol can recognize
-        // an interrupted setup by its exact single-file restore namespace and ancestry.
-        let clean = || -> std::io::Result<()> {
-            let named = qvault_directory::directory(&self.directory, name.as_ref())?.metadata()?;
-            let held = stage.metadata()?;
-            if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
-                return Err(std::io::ErrorKind::InvalidData.into());
-            }
-            stage.sync_all()?;
-            qvault_directory::remove(&self.directory, name.as_ref(), true)?;
-            self.directory.sync_all()
-        };
-        clean().map_err(|_| SpoolOperationError)?;
-        let file = file.map_err(|_| SpoolOperationError)?;
+        let file = anonymous_file(&self.directory)?;
         self.stores.set(self.stores.get() + 1);
         Ok(DiskStore {
             pool: Rc::clone(self),
@@ -110,7 +69,7 @@ impl SpoolPool {
     }
 }
 
-pub(super) struct DiskStore {
+pub(crate) struct DiskStore {
     pool: Rc<SpoolPool>,
     file: Option<File>,
     length: u64,
@@ -188,4 +147,50 @@ impl ExploratoryTransactionalStore for DiskStore {
     fn quarantine(&mut self) -> SpoolOperationResult<bool> {
         self.remove()
     }
+}
+
+/// Return an unlinked, empty private file. The caller holds the shared parent lock.
+pub(crate) fn anonymous_file(directory: &File) -> SpoolOperationResult<File> {
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).map_err(|_| SpoolOperationError)?;
+    let name = format!("{STAGING_PREFIX}{}", to_hex(&nonce));
+    let stage = qvault_directory::make_directory(directory, name.as_ref())
+        .map_err(|_| SpoolOperationError)?;
+    let filename = "output.stage".as_ref();
+    let setup = || -> std::io::Result<File> {
+        qvault_directory::no_extended_acl(&stage)?;
+        let file = qvault_directory::make_file(&stage, filename)?;
+        let stat = file.metadata()?;
+        let named = qvault_directory::regular(&stage, filename)?.metadata()?;
+        if !stat.is_file()
+            || stat.nlink() != 1
+            || stat.len() != 0
+            || (named.dev(), named.ino()) != (stat.dev(), stat.ino())
+            || stat.uid() != qvault_directory::effective_user_id()
+            || stat.mode() & 0o777 != 0o600
+        {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        qvault_directory::no_extended_acl(&file)?;
+        qvault_directory::remove(&stage, filename, false)?;
+        if file.metadata()?.nlink() != 0 {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(file)
+    };
+    let file = setup();
+    // No data has been written. The existing clean-orphan protocol can recognize
+    // an interrupted setup by its exact single-file restore namespace and ancestry.
+    let clean = || -> std::io::Result<()> {
+        let named = qvault_directory::directory(directory, name.as_ref())?.metadata()?;
+        let held = stage.metadata()?;
+        if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        stage.sync_all()?;
+        qvault_directory::remove(directory, name.as_ref(), true)?;
+        directory.sync_all()
+    };
+    clean().map_err(|_| SpoolOperationError)?;
+    file.map_err(|_| SpoolOperationError)
 }

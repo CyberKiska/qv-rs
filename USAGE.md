@@ -130,6 +130,10 @@ and the per-family observations in the JSON audit. An unsatisfied signature
 rule exits 1; integrity-only reports a null signature verdict. The command
 has no restore or output-file option.
 
+### Large creator
+
+For single-entry transparent 2-of-3 creation on the qualified creator platform, pass `--resource-profile large` to `v3 create` with `--custody transparent` or the existing threshold or inventory profile and retention configuration. The source cap is 1,000,000,000 bytes. The ordinary creator accepts up to 2,000,000 bytes. Large creation verifies staged carrier commitments and checks the delivered kit using the held source fingerprint. The JSON report includes the visible outputs and their durability and cleanup results. Use `v3 clean-orphan --stage PATH` for each managed stage left by an interrupted run.
+
 ### Opening paths and paired CLI errors
 
 The ordinary envelope requires exactly one slot that matches the selected threshold route. Existing ordinary envelopes can contain additional registered slots to the same DEK. Current product creators emit only a threshold slot. The named personal threshold, inventory and multi-entry profiles enforce a sole threshold slot. A claim that every ordinary archive requires a quorum would exceed the reader grammar.
