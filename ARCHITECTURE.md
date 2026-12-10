@@ -159,3 +159,8 @@ The public QVSH polynomial-oracle vectors pin the concatenation of all 16 wire f
 ### Creator publication failures
 
 A write or stage-sync failure before the exclusive link leaves the destination absent. After the link succeeds the result retains committed visibility. Failure to remove the private stage produces incomplete cleanup and identifies the stage for inspection. Failure to sync the parent produces incomplete durability. Every incomplete result stops the creator before its next output. Unit tests inject these errors inside the filesystem transaction. Production callers have no fault controls.
+
+
+### Threshold slot provider errors
+
+The fixed-size RFC 3394 opener accepts an integrity mismatch as a closed slot only when the pinned OpenSSL default provider reports its exact wrap-integrity failure during update. Any other update failure, any finalization failure or an unexpected successful output length terminates the slot search and discards every candidate DEK. The caller never proceeds to payload decryption after an operational error. The provider and algorithm do not change between candidates.

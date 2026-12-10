@@ -375,6 +375,23 @@ fn slot_set_tag(
     kmac32(tag_key.as_slice(), &tag_input, "QV-v3 slot-set tag")
 }
 
+#[cfg(test)]
+thread_local! {
+    static UNWRAP_FAULT: std::cell::Cell<Option<(usize, AesKwError)>> = const { std::cell::Cell::new(None) };
+}
+
+fn unwrap_slot(kek: &[u8; 32], wrapped: &[u8; 40]) -> Result<Zeroizing<[u8; 32]>, AesKwError> {
+    #[cfg(test)]
+    if let Some((remaining, error)) = UNWRAP_FAULT.get() {
+        if remaining == 1 {
+            UNWRAP_FAULT.set(None);
+            return Err(error);
+        }
+        UNWRAP_FAULT.set(Some((remaining - 1, error)));
+    }
+    aes256_kw_unwrap_32(kek, wrapped)
+}
+
 pub fn recover_authenticated_dek(
     envelope_bytes: &[u8],
     expected: ExpectedQencIdentities,
@@ -454,7 +471,7 @@ pub(crate) fn recover_authenticated_dek_observed(
         let kek = kmac32(secret.as_slice(), &context, "QV-v3 slot KEK")?;
         let wrapped = hex_bytes::<40>(string(slot, "wrappedDEK")?)?;
         provider_work();
-        let dek = match aes256_kw_unwrap_32(&kek, &wrapped) {
+        let dek = match unwrap_slot(&kek, &wrapped) {
             Ok(dek) => dek,
             Err(AesKwError::IntegrityCheckFailed) => continue,
             Err(_) => return fail(RecoveryErrorCode::OperationFailed),
@@ -916,6 +933,48 @@ mod tests {
                     .unwrap()
             })
             .collect()
+    }
+
+    #[test]
+    fn operational_unwrap_errors_are_terminal_even_after_an_authenticated_candidate() {
+        let kat = corpus();
+        let envelope = hex::decode(kat["expected"]["envelopeFrameHex"].as_str().unwrap()).unwrap();
+        let expected = ExpectedQencIdentities {
+            envelope: fixed("expected", "envelopeId"),
+            payload: fixed("expected", "payloadId"),
+        };
+        let secret = fixed::<32>("inputs", "recoverySecret");
+        let candidate = SlotCandidate {
+            slot_id: kat["inputs"]["slotId"].as_str().unwrap(),
+            slot_secret: &secret,
+        };
+        for (fault, success, calls) in [
+            (Some((1, AesKwError::ProviderOperationFailed)), false, 2),
+            (Some((2, AesKwError::ProviderOperationFailed)), false, 6),
+            (Some((1, AesKwError::IntegrityCheckFailed)), true, 6),
+            (None, true, 8),
+        ] {
+            UNWRAP_FAULT.set(fault);
+            let mut observed = 0;
+            let result = recover_authenticated_dek_observed(
+                &envelope,
+                expected,
+                &[candidate, candidate],
+                || true,
+                || observed += 1,
+                || false,
+            );
+            assert_eq!(observed, calls);
+            assert_eq!(UNWRAP_FAULT.get(), None);
+            if success {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(
+                    result.unwrap_err().code(),
+                    RecoveryErrorCode::OperationFailed
+                );
+            }
+        }
     }
 
     #[test]

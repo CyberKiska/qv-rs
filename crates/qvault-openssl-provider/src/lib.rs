@@ -136,9 +136,9 @@ pub enum AesKwError {
     ProviderUnavailable,
     /// The fetched cipher did not have AES-256-KW's exact non-padded geometry.
     ProviderIdentityMismatch,
-    /// RFC 3394's integrity check failed or OpenSSL rejected the operation.
+    /// RFC 3394's integrity check failed for a fixed-size unwrap.
     IntegrityCheckFailed,
-    /// OpenSSL rejected a wrap operation.
+    /// OpenSSL rejected the operation or returned unexpected output geometry.
     ProviderOperationFailed,
 }
 
@@ -151,7 +151,7 @@ impl fmt::Display for AesKwError {
                 "OpenSSL provider identity is not non-padded AES-256-KW"
             }
             Self::IntegrityCheckFailed => "AES-256-KW integrity check failed",
-            Self::ProviderOperationFailed => "OpenSSL AES-256-KW wrap failed",
+            Self::ProviderOperationFailed => "OpenSSL AES-256-KW operation failed",
         })
     }
 }
@@ -267,6 +267,19 @@ pub fn aes256_kw_wrap_32(kek: &[u8; 32], dek: &[u8; 32]) -> Result<[u8; 40], Aes
     Ok(wrapped)
 }
 
+// In the pinned default provider, AES-256-WRAP with admitted fixed input lengths can return
+// this pair only from the RFC 3394 inverse transform's integrity check. EVP appends its
+// update error. Empty, mixed or unfamiliar queues are terminal, including on a runtime change.
+fn classify_unwrap_update(errors: impl Iterator<Item = (i32, i32)>) -> AesKwError {
+    const PROVIDER_CIPHER_OPERATION_FAILED: (i32, i32) = (57, 102);
+    const EVP_UPDATE_ERROR: (i32, i32) = (6, 189);
+    if errors.eq([PROVIDER_CIPHER_OPERATION_FAILED, EVP_UPDATE_ERROR]) {
+        AesKwError::IntegrityCheckFailed
+    } else {
+        AesKwError::ProviderOperationFailed
+    }
+}
+
 /// Unwrap exactly one 32-byte DEK under one 32-byte KEK using RFC 3394.
 ///
 /// Any provider error, length mismatch, or integrity failure is fail closed;
@@ -282,16 +295,23 @@ pub fn aes256_kw_unwrap_32(
     let written = operation
         .context
         .cipher_update(wrapped, Some(provider_output.as_mut_slice()))
-        .map_err(|_| AesKwError::IntegrityCheckFailed)?;
+        .map_err(|stack| {
+            classify_unwrap_update(
+                stack
+                    .errors()
+                    .iter()
+                    .map(|error| (error.library_code(), error.reason_code())),
+            )
+        })?;
     if written != 32 {
-        return Err(AesKwError::IntegrityCheckFailed);
+        return Err(AesKwError::ProviderOperationFailed);
     }
     let final_written = operation
         .context
         .cipher_final(&mut provider_output[written..])
-        .map_err(|_| AesKwError::IntegrityCheckFailed)?;
+        .map_err(|_| AesKwError::ProviderOperationFailed)?;
     if final_written != 0 {
-        return Err(AesKwError::IntegrityCheckFailed);
+        return Err(AesKwError::ProviderOperationFailed);
     }
 
     let mut output = Zeroizing::new([0_u8; 32]);
@@ -764,6 +784,23 @@ mod tests {
             aes256_kw_wrap_32(&kek, &expected.try_into().unwrap()).unwrap(),
             wrapped
         );
+    }
+
+    #[test]
+    fn unfamiliar_wrap_update_errors_are_terminal() {
+        for errors in [
+            vec![],
+            vec![(6, 189)],
+            vec![(57, 102)],
+            vec![(57, 106), (6, 189)],
+            vec![(6, 189), (57, 102)],
+            vec![(57, 102), (6, 189), (6, 189)],
+        ] {
+            assert_eq!(
+                classify_unwrap_update(errors.into_iter()),
+                AesKwError::ProviderOperationFailed
+            );
+        }
     }
 
     #[test]
