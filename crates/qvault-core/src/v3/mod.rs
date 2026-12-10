@@ -1,5 +1,6 @@
 pub mod archive_objects;
 pub mod auth;
+pub mod create;
 pub mod digest;
 pub mod format;
 pub mod m2;

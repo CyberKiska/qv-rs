@@ -1,0 +1,425 @@
+//! Disabled V3 creation of a transparent personal kit, in Rust alone. For one random stream and
+//! one source it writes the bytes the JavaScript creator writes: the random draws are taken in
+//! the same order, and every object has the same members and RFC 8785 canonical form. Every
+//! frame and object is read back through the readers before it is used. Sealed (QVCS) kits are
+//! not written here.
+
+use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
+use zeroize::Zeroizing;
+
+use crate::manifest::jcs::canonicalize_json_to_bytes;
+use crate::v3::archive_objects::archive_state::{
+    read_archive_state, CANONICALIZATION_PROFILE_ID, CRYPTO_SUITE_ID, DISCLOSURE_POLICY_ID,
+    INVENTORY_DESCRIPTOR_PROFILE_ID, INVENTORY_PROFILE_ID, MULTI_ENTRY_PROFILE_ID,
+    PERSONAL_MAXIMUM_CAPSULES, PERSONAL_THRESHOLD_PROFILE_ID, PROFILE_ID as DEFAULT_PROFILE_ID,
+    REPRESENTATION_PROFILE_ID, TRANSPARENT_DISCLOSURE_PROFILE_ID,
+};
+use crate::v3::archive_objects::custody_cohort::read_custody_cohort;
+use crate::v3::archive_objects::recovery_route::read_recovery_route;
+use crate::v3::archive_objects::{ArchiveObjectError, ArchiveObjectErrorCode, TypedReference};
+use crate::v3::m2::{
+    read_qvcl, read_qvfr, read_qvrp, read_qvsh, representation_entry_digest,
+    validate_portable_entry_name, write_qvcl, write_qvct, write_qvfr_set, write_qvic, write_qvrp,
+    write_qvsh_set, M2Error, M2ErrorCode, M2Result, QvicCarrier, RecoveryIntent,
+};
+use crate::v3::merkle::build_tree;
+use crate::v3::qenc::{
+    build_threshold_envelope, encrypt_payload, RecoveryError, RecoveryErrorCode,
+};
+
+/// The creation cap on the concatenated entries, equal to the JavaScript creator's.
+pub const MAXIMUM_SOURCE_BYTES: usize = 2_000_000;
+const SHARE_PROFILE_ID: &str = "QV-SHAMIR-GF256-AES-POLY-11B-SHARE-32-v1";
+const FRAGMENT_PROFILE_ID: &str = "QV-RS-GF256-RFC5510-E4096-FRAGMENT-v1";
+const THRESHOLD_SLOT_SUITE_ID: &str = "QV-SLOT-THRESHOLD-32-KMAC256-AES-256-KW-v1";
+const RECOVERY_SECRET_PROFILE_ID: &str = "QV-RECOVERY-SECRET-32-v1";
+/// A multi-entry kit holds 2 to 16 entries, as the JavaScript creator admits.
+const MULTI_ENTRY_MAXIMUM_ENTRIES: usize = 16;
+
+/// One private entry: its name and media type live only inside the encrypted payload.
+pub struct CreationEntry<'a> {
+    pub logical_name: &'a str,
+    pub media_type: &'a str,
+    pub bytes: &'a [u8],
+}
+
+pub struct TransparentKit {
+    /// QVCT capsule i holds share coordinate i + 1 and fragment i. Each holds a share in clear.
+    pub capsules: Vec<Zeroizing<Vec<u8>>>,
+    /// The canonical RecoveryIntent, kept apart from the capsules.
+    pub recovery_intent: Vec<u8>,
+}
+
+fn object_error(error: ArchiveObjectError) -> M2Error {
+    M2Error::new(match error.code() {
+        ArchiveObjectErrorCode::ResourceLimit => M2ErrorCode::ResourceLimit,
+        _ => M2ErrorCode::FormatInvalid,
+    })
+}
+
+fn qenc_error(error: RecoveryError) -> M2Error {
+    M2Error::new(match error.code() {
+        RecoveryErrorCode::ResourceLimit => M2ErrorCode::ResourceLimit,
+        RecoveryErrorCode::Cancelled => M2ErrorCode::Cancelled,
+        RecoveryErrorCode::OperationFailed => M2ErrorCode::ProviderFailure,
+        _ => M2ErrorCode::FormatInvalid,
+    })
+}
+
+fn canonical(value: &Value) -> M2Result<Vec<u8>> {
+    canonicalize_json_to_bytes(value).map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))
+}
+
+fn reference(value: &TypedReference) -> Value {
+    json!({
+        "digestAlgorithm": value.digest_algorithm,
+        "digestValue": value.digest_value,
+        "objectType": value.object_type,
+    })
+}
+
+fn typed(object_type: &str, digest: &[u8; 64]) -> Value {
+    reference(&TypedReference::from_digest(object_type, digest))
+}
+
+fn draw(random_bytes: &mut impl FnMut(&mut [u8]) -> M2Result<()>) -> M2Result<Zeroizing<[u8; 32]>> {
+    let mut output = Zeroizing::new([0_u8; 32]);
+    random_bytes(output.as_mut_slice())?;
+    Ok(output)
+}
+
+/// The creator's rules for a multi-entry tree, beyond what the representation reader checks:
+/// 2 to 16 entries in strictly ascending name order, and one spelling for each directory once
+/// letter case is ignored, so the tree restores unambiguously on a case-insensitive volume.
+fn check_multi_entry_names(entries: &[CreationEntry<'_>]) -> M2Result<()> {
+    if !(2..=MULTI_ENTRY_MAXIMUM_ENTRIES).contains(&entries.len()) {
+        return Err(M2Error::new(M2ErrorCode::ResourceLimit));
+    }
+    let mut directories = BTreeMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let name = entry.logical_name;
+        validate_portable_entry_name(name)?;
+        if index > 0 && name <= entries[index - 1].logical_name {
+            return Err(M2Error::new(M2ErrorCode::FormatInvalid));
+        }
+        for (end, _) in name.match_indices('/') {
+            let prefix = &name[..=end];
+            if *directories
+                .entry(prefix.to_ascii_lowercase())
+                .or_insert(prefix)
+                != prefix
+            {
+                return Err(M2Error::new(M2ErrorCode::FormatInvalid));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check(cancel: &mut impl FnMut() -> bool) -> M2Result<()> {
+    if cancel() {
+        return Err(M2Error::new(M2ErrorCode::Cancelled));
+    }
+    Ok(())
+}
+
+/// Create a transparent personal kit of `capsules` QVCT carriers, any `threshold` of which
+/// recover the entries. The profiles are the ordinary archive state, the personal threshold,
+/// its inventory variant and the multi-entry profile; only the multi-entry profile takes more
+/// than one entry. Geometry, size and entry names are checked before the first random draw;
+/// media types and the remaining representation rules are checked when the QVRP is read back.
+pub fn create_transparent_kit(
+    archive_state_profile_id: &str,
+    threshold: u8,
+    capsules: u8,
+    entries: &[CreationEntry<'_>],
+    mut random_bytes: impl FnMut(&mut [u8]) -> M2Result<()>,
+    mut cancel: impl FnMut() -> bool,
+) -> M2Result<TransparentKit> {
+    let profile = [
+        DEFAULT_PROFILE_ID,
+        PERSONAL_THRESHOLD_PROFILE_ID,
+        INVENTORY_PROFILE_ID,
+        MULTI_ENTRY_PROFILE_ID,
+    ]
+    .into_iter()
+    .find(|profile| *profile == archive_state_profile_id)
+    .ok_or_else(|| M2Error::new(M2ErrorCode::UnsupportedSuite))?;
+    if threshold < 2
+        || threshold >= capsules
+        || u64::from(capsules) > PERSONAL_MAXIMUM_CAPSULES
+        || (profile != MULTI_ENTRY_PROFILE_ID && entries.len() != 1)
+    {
+        return Err(M2Error::new(M2ErrorCode::FormatInvalid));
+    }
+    if profile == MULTI_ENTRY_PROFILE_ID {
+        check_multi_entry_names(entries)?;
+    } else {
+        validate_portable_entry_name(entries[0].logical_name)?;
+    }
+    entries
+        .iter()
+        .try_fold(0_usize, |sum, entry| sum.checked_add(entry.bytes.len()))
+        .filter(|total| *total <= MAXIMUM_SOURCE_BYTES)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    check(&mut cancel)?;
+
+    let archive_id = draw(&mut random_bytes)?;
+    let distribution_nonce = hex::encode(draw(&mut random_bytes)?);
+    let recovery_secret = draw(&mut random_bytes)?;
+    let dek = draw(&mut random_bytes)?;
+    let payload_domain = draw(&mut random_bytes)?;
+    let archive_hex = hex::encode(archive_id.as_slice());
+
+    let mut manifest_entries = Vec::with_capacity(entries.len());
+    for entry in entries {
+        manifest_entries.push(json!({
+            "digest": typed("representation-entry", &representation_entry_digest(entry.bytes)?),
+            "length": entry.bytes.len(),
+            "logicalName": entry.logical_name,
+            "mediaType": entry.media_type,
+        }));
+    }
+    let manifest = json!({
+        "entries": manifest_entries,
+        "profile": REPRESENTATION_PROFILE_ID,
+        "salt": hex::encode(draw(&mut random_bytes)?),
+        "schema": "quantum-vault-private-representation-manifest/v3",
+        "version": 3,
+    });
+    let contents: Vec<&[u8]> = entries.iter().map(|entry| entry.bytes).collect();
+    let qvrp = write_qvrp(&manifest, &contents)?;
+    let representation_root = read_qvrp(&qvrp)?.manifest_digest;
+    check(&mut cancel)?;
+    let payload = encrypt_payload(
+        &dek,
+        &archive_id,
+        &payload_domain,
+        &representation_root,
+        &qvrp,
+        &mut cancel,
+    )
+    .map_err(qenc_error)?;
+    drop(qvrp);
+
+    let route_bytes = canonical(&json!({
+        "archiveId": archive_hex,
+        "recoverySecretProfileId": RECOVERY_SECRET_PROFILE_ID,
+        "routeNonce": hex::encode(draw(&mut random_bytes)?),
+        "schema": "quantum-vault-recovery-route/v3",
+        "thresholdSlotSuiteId": THRESHOLD_SLOT_SUITE_ID,
+        "version": 3,
+    }))?;
+    let route = read_recovery_route(&route_bytes)
+        .map_err(object_error)?
+        .object
+        .reference;
+    let route_digest: [u8; 64] = hex::decode(&route.digest_value)
+        .ok()
+        .and_then(|digest| digest.try_into().ok())
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let slot_id = draw(&mut random_bytes)?;
+    let envelope = build_threshold_envelope(
+        &dek,
+        &archive_id,
+        &payload.identity.digest,
+        &slot_id,
+        &route_digest,
+        &recovery_secret,
+    )
+    .map_err(qenc_error)?;
+    drop(dek);
+    let payload_ref = typed(payload.identity.object_type, &payload.identity.digest);
+    let envelope_ref = typed(envelope.identity.object_type, &envelope.identity.digest);
+
+    let state_bytes = canonical(&json!({
+        "archiveApprovalPolicyRef": null,
+        "archiveId": archive_hex,
+        "archiveStateProfileId": profile,
+        "canonicalizationProfileId": CANONICALIZATION_PROFILE_ID,
+        "cryptoSuiteId": CRYPTO_SUITE_ID,
+        "disclosurePolicyId": DISCLOSURE_POLICY_ID,
+        "envelopeRef": envelope_ref,
+        "formatGeneration": 3,
+        "governanceRootRef": null,
+        "minimumDisclosureProfileId": TRANSPARENT_DISCLOSURE_PROFILE_ID,
+        "operatingProfileId": "QV-OPERATING-PERSONAL-BACKUP-v1",
+        "payloadRef": payload_ref,
+        "publicDescriptionRef": null,
+        "representationManifestRef": typed("representation-manifest", &representation_root),
+        "representationProfileId": REPRESENTATION_PROFILE_ID,
+        "schema": "quantum-vault-archive-state/v3",
+        "version": 3,
+    }))?;
+    let state = read_archive_state(&state_bytes)
+        .map_err(object_error)?
+        .reference;
+    check(&mut cancel)?;
+
+    let shares = write_qvsh_set(&recovery_secret, threshold, capsules, &mut random_bytes)?;
+    drop(recovery_secret);
+    let fragments = write_qvfr_set(&payload.bytes, threshold, capsules, &mut cancel)?;
+    let mut leaves = Vec::with_capacity(usize::from(capsules));
+    for (index, (share, fragment)) in shares.iter().zip(&fragments).enumerate() {
+        leaves.push(json!({
+            "capsuleIndex": index,
+            "distributionNonce": distribution_nonce,
+            "fragmentDigest": typed("payload-fragment", &read_qvfr(fragment)?.fragment_digest),
+            "fragmentIndex": index,
+            "fragmentLength": fragment.len(),
+            "holderKind": "personal",
+            "leafProfileId": "QV-STATIC-BINARY-MERKLE-SHA3-512-v1",
+            "participantAuthenticationKeyRef": null,
+            "participantId": null,
+            "participantSetRef": null,
+            "shareCoordinate": index + 1,
+            "shareDigest": typed("recovery-share", &read_qvsh(share.as_slice())?.share_digest),
+            "shareLength": share.len(),
+            "stateRef": reference(&state),
+        }));
+    }
+    let leaf_bytes = leaves.iter().map(canonical).collect::<M2Result<Vec<_>>>()?;
+    let merkle = build_tree(&leaf_bytes).map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let cohort_bytes = canonical(&json!({
+        "archiveId": archive_hex,
+        "ceremonyResultRef": null,
+        "custodySchemeId": "dealer-shamir",
+        "distributionNonce": distribution_nonce,
+        "fragmentCount": capsules,
+        "fragmentProfileId": FRAGMENT_PROFILE_ID,
+        "fragmentRecoveryCount": threshold,
+        "indexProfileId": "QV-CONTIGUOUS-CAPSULE-INDEX-v1",
+        "outputCardinality": capsules,
+        "participantSetRef": null,
+        "recoveryRouteRef": reference(&route),
+        "recoverySecretProfileId": RECOVERY_SECRET_PROFILE_ID,
+        "rootDescriptor": {
+            "hashAlgorithmId": merkle.descriptor.hash_algorithm_id,
+            "leafCount": merkle.descriptor.leaf_count,
+            "root": hex::encode(merkle.descriptor.root),
+            "treeProfileId": merkle.descriptor.tree_profile_id,
+        },
+        "schema": "quantum-vault-custody-cohort/v3",
+        "shareCount": capsules,
+        "shareEpoch": 0,
+        "shareProfileId": SHARE_PROFILE_ID,
+        "shareThreshold": threshold,
+        "stateRef": reference(&state),
+        "version": 3,
+    }))?;
+    let cohort = read_custody_cohort(&cohort_bytes)
+        .map_err(object_error)?
+        .object
+        .reference;
+
+    // Records are ordered bytewise by object type, digest algorithm and digest value.
+    let envelope_reference =
+        TypedReference::from_digest(envelope.identity.object_type, &envelope.identity.digest);
+    let mut records = [
+        (&state, state_bytes.as_slice()),
+        (&cohort, cohort_bytes.as_slice()),
+        (&envelope_reference, envelope.bytes.as_slice()),
+        (&route, route_bytes.as_slice()),
+    ];
+    records.sort_by(|(left, _), (right, _)| {
+        (
+            &left.object_type,
+            &left.digest_algorithm,
+            &left.digest_value,
+        )
+            .cmp(&(
+                &right.object_type,
+                &right.digest_algorithm,
+                &right.digest_value,
+            ))
+    });
+    let inventory: Vec<Value> = records.iter().map(|(value, _)| reference(value)).collect();
+    let roots = json!([
+        { "reference": reference(&cohort), "role": "cohort" },
+        { "reference": reference(&envelope_reference), "role": "envelope" },
+        { "reference": reference(&route), "role": "recovery-route" },
+        { "reference": reference(&state), "role": "state" },
+    ]);
+    let closure_bytes = canonical(&json!({
+        "archiveId": archive_hex,
+        "closureProfileId": "QV-PERSONAL-OFFLINE-RECOVERY-CLOSURE-v2",
+        "dependencies": inventory,
+        "requiredRoots": roots,
+        "schema": "quantum-vault-recovery-closure/v3",
+        "version": 3,
+    }))?;
+    let snapshot_bytes = canonical(&json!({
+        "criticalRoots": roots,
+        "inventory": inventory,
+        "predecessorSnapshotRef": null,
+        "schema": "quantum-vault-archive-package-snapshot-manifest/v3",
+        "snapshotProfileId": "QV-PACKAGE-SNAPSHOT-PRE-ACCEPTANCE-v1",
+        "snapshotStage": "pre-acceptance",
+        "version": 3,
+    }))?;
+    let record_bytes: Vec<&[u8]> = records.iter().map(|(_, bytes)| *bytes).collect();
+    let qvcl = write_qvcl(&closure_bytes, &snapshot_bytes, &record_bytes)?;
+    let (closure_ref, snapshot_ref) = {
+        let parsed = read_qvcl(&qvcl)?;
+        (
+            reference(&parsed.closure.object.reference),
+            reference(&parsed.snapshot.object.reference),
+        )
+    };
+
+    let listed = (profile == INVENTORY_PROFILE_ID).then(|| {
+        merkle
+            .leaf_hashes
+            .iter()
+            .map(hex::encode)
+            .collect::<Vec<_>>()
+    });
+    let descriptor_profile = if listed.is_some() {
+        INVENTORY_DESCRIPTOR_PROFILE_ID
+    } else {
+        "QV-INNER-CAPSULE-v1"
+    };
+    let mut written = Vec::with_capacity(usize::from(capsules));
+    for (index, ((share, fragment), leaf)) in shares.iter().zip(&fragments).zip(leaves).enumerate()
+    {
+        check(&mut cancel)?;
+        let mut descriptor = json!({
+            "capsuleIndex": index,
+            "closureRef": closure_ref,
+            "cohortRef": reference(&cohort),
+            "fragmentProfileId": FRAGMENT_PROFILE_ID,
+            "merkleLeaf": leaf,
+            "merkleProofHex": hex::encode(&merkle.proofs[index]),
+            "packageSnapshotRef": snapshot_ref,
+            "profileId": descriptor_profile,
+            "recoveryRouteRef": reference(&route),
+            "schema": "quantum-vault-inner-capsule-descriptor/v3",
+            "shareProfileId": SHARE_PROFILE_ID,
+            "version": 3,
+        });
+        if let Some(hashes) = &listed {
+            descriptor["cohortLeafHashesHex"] = json!(hashes);
+        }
+        let inner = write_qvic(
+            &canonical(&descriptor)?,
+            share,
+            &qvcl,
+            fragment,
+            QvicCarrier::Transparent,
+        )?;
+        written.push(write_qvct(&inner)?);
+    }
+
+    let mut pin = json!({ "expectedCohortRef": reference(&cohort) });
+    if profile != DEFAULT_PROFILE_ID {
+        pin["expectedArchiveStateProfileId"] = json!(profile);
+    }
+    let recovery_intent = canonical(&pin)?;
+    RecoveryIntent::from_canonical_json(&recovery_intent, || false)?;
+    Ok(TransparentKit {
+        capsules: written,
+        recovery_intent,
+    })
+}

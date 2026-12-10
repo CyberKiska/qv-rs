@@ -80,6 +80,12 @@
     "sha3_512": "900e38ee30d035e411f42b90ef88eeac69ca4a9e729727651cc071620b768378371dc153a45ccfe9d7c10d12fc811b57f22e811f6896012d904747f854baa66f",
     "status": "proposed-disabled-public-test-data"
   },
+  "m2CreationKat": {
+    "format": "quantum-vault-v31-creation-kat/v1",
+    "path": "docs/schema/corpus/v3/m2/creation/transparent.kat.json",
+    "sha3_512": "2df9db18b8e1762cb5d9d51e9b6d6e1066229f8c02c83a984b5f86f7a061197dfb7e9c93c4b0d27771427d57a7af97c4eb06963d30e0fa2035cd6b8deb0882d9",
+    "status": "exploratory-disabled"
+  },
   "m2MathematicsKat": {
     "format": "quantum-vault-v3-m2-mathematics-kat/v1",
     "path": "docs/schema/corpus/v3/m2/mathematics.kat.json",

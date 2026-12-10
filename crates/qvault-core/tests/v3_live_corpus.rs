@@ -8,7 +8,7 @@ use serde_json::Value;
 
 const CORPUS_ROOT: &str = "tests/data/corpus/v3";
 const INDEX_BYTES: &[u8] = include_bytes!("data/corpus/v3/index.json");
-const INDEX_SHA3_512: &str = "0523bed263343d626d946265a6437ed27b76c9fdac2038c1d3dd9cca2c64ebeb2788c7a119dae55646caeec59627c87f53c40f24e1ff1939d33feb0f885f65fc";
+const INDEX_SHA3_512: &str = "db4495435c197fb668850bd6f0c74c9b7617a21102b2f00be1072a7318f284796f4beb9f0cdf945d67d0c433733a3deaec28a03acb130d893abada9d55e2f7ed";
 const RUST_HANDLER_TEST_TARGETS: &[(&str, &str)] = &[
     ("crypto-suite-composition", "v3_crypto_corpus.rs"),
     ("format-decoder", "v3_format_corpus.rs"),
