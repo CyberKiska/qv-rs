@@ -108,6 +108,8 @@ pub(super) struct Admitted {
     identity: FileIdentity,
     directory: File,
     geometry: (u8, u8),
+    #[cfg(test)]
+    before_delivery_check: Option<fn() -> Result<()>>,
 }
 
 #[derive(Default)]
@@ -210,6 +212,8 @@ pub(super) fn preflight(
         identity,
         directory,
         geometry,
+        #[cfg(test)]
+        before_delivery_check: None,
     })
 }
 
@@ -231,6 +235,8 @@ pub(super) fn create(
         identity: id,
         directory,
         geometry: (threshold, count),
+        #[cfg(test)]
+        before_delivery_check,
     } = admitted;
     let (name, media, source_path) = entry;
     let length = id.length;
@@ -328,14 +334,9 @@ pub(super) fn create(
     drop(payload);
     let expected = EntryFingerprint::from_digest(name, *media, length, entry_digest);
     let intent = RecoveryIntent::from_canonical_json(&recovery_intent, cancelled)?;
-    let revalidate = |held: Option<&File>| -> Result<()> {
+    let revalidate = |held: &File| -> Result<()> {
         let (_, named) = open_regular(source_path, "source", MAXIMUM_STREAMED_ENTRY)?;
-        if named != id
-            || held
-                .map(File::metadata)
-                .transpose()?
-                .is_some_and(|m| FileIdentity::of(&m) != id)
-        {
+        if named != id || FileIdentity::of(&held.metadata()?) != id {
             return Err(refuse("source changed"));
         }
         Ok(())
@@ -348,7 +349,6 @@ pub(super) fn create(
             bytes: file.metadata()?.len(),
         });
     }
-    let all: Vec<_> = (0..count).collect();
     if let Some(shadow_files) = shadow {
         let shadows: Vec<_> = shadow_files
             .iter()
@@ -372,33 +372,18 @@ pub(super) fn create(
         })? {
             return Err(refuse("creator subset check failed"));
         }
-    } else {
-        if mode == Mode::Threshold {
-            for subset in &checks.plan.subsets {
-                if !check_selection(
-                    &capsules,
-                    subset,
-                    &expected,
-                    &intent,
-                    &directory,
-                    owner.as_ref(),
-                )? {
-                    return Err(refuse("creator subset check failed"));
-                }
-            }
-        }
-        if !check_selection(
+    } else if !Checks::new(checks.plan, count).run(|subset| {
+        check_selection(
             &capsules,
-            &all,
+            subset,
             &expected,
             &intent,
             &directory,
             owner.as_ref(),
-        )? {
-            return Err(refuse("creator self-check failed"));
-        }
+        )
+    })? {
+        return Err(refuse("creator subset check failed"));
     }
-    revalidate(Some(&source))?;
     let protected = match (&owner, key) {
         (Some(owner), Some(key)) => Some(Zeroizing::new(seal_ml_kem_1024_seed_backup(
             owner.seed(),
@@ -407,12 +392,9 @@ pub(super) fn create(
         _ => None,
     };
     drop(owner);
-    let held = if sealed {
-        drop(source);
-        None
-    } else {
-        Some(source)
-    };
+    // Release sealed sources after one final name + descriptor check. Later checks
+    // compare recovery to the fingerprint computed from the original held stream.
+    let mut held = Some(source);
     let verify = |source: &mut Capsule<'_>, admission| -> M2Result<()> {
         if sealed {
             read_qvcs_structure_source(source, cancelled)?;
@@ -430,7 +412,6 @@ pub(super) fn create(
     let mut delivered_files = Vec::with_capacity(count);
     let mut identities = Vec::with_capacity(count);
     for (i, mut capsule) in capsules.into_iter().enumerate() {
-        revalidate(held.as_ref())?;
         let hash = sha3_512_source(&mut capsule, &mut cancelled)?;
         let name = OsString::from(format!(
             "{}.{}",
@@ -449,6 +430,12 @@ pub(super) fn create(
                 return Err(io::ErrorKind::InvalidData.into());
             }
             verify(&mut staged, admission).map_err(io::Error::other)?;
+            if let Some(input) = &held {
+                revalidate(input).map_err(io::Error::other)?;
+            }
+            if sealed {
+                drop(held.take());
+            }
             Ok(())
         });
         let mut report = published.report("capsule");
@@ -480,17 +467,12 @@ pub(super) fn create(
     }
     drop(files);
     drop(prefixes);
-    revalidate(held.as_ref())?;
     let delivered_key = match (key, protected) {
         (Some(key), Some(protected)) => {
             let path = key.publish(outputs, &protected)?;
-            outputs.pins(pins, &recovery_intent)?;
             Some(key.reopen(&path, &protected)?)
         }
-        _ => {
-            outputs.pins(pins, &recovery_intent)?;
-            None
-        }
+        _ => None,
     };
     let delivered: Vec<_> = delivered_files
         .iter()
@@ -501,6 +483,10 @@ pub(super) fn create(
             bytes: id.length,
         })
         .collect();
+    #[cfg(test)]
+    if let Some(inject) = before_delivery_check {
+        inject()?;
+    }
     if mode != Mode::Custodian
         && !checks.run(|subset| {
             check_selection(
@@ -520,12 +506,78 @@ pub(super) fn create(
             return Err(refuse("delivered capsule changed"));
         }
     }
-    revalidate(held.as_ref())
+    if let Some(file) = &held {
+        revalidate(file)?;
+    }
+    outputs.pins(pins, &recovery_intent)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::VolumeBudgets;
+    use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn failed_delivery_verification_leaves_both_pin_targets_absent() {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(uuid_v4().unwrap());
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let capsule_dir = root.join("capsules");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&capsule_dir)
+            .unwrap();
+        let pin_dir = |name| {
+            let path = root.join(name);
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            OutputParent::open(&path).unwrap()
+        };
+        let parent = OutputParent::open(&capsule_dir).unwrap();
+        let (a, b) = (pin_dir("pin-a"), pin_dir("pin-b"));
+        let pins = [
+            (&a, OsString::from("pin.json")),
+            (&b, OsString::from("pin.json")),
+        ];
+        let entry = ("entry.txt", None, root.join("source.txt"));
+        fs::write(&entry.2, b"synthetic fixture").unwrap();
+        let mut admitted = preflight(
+            &entry.2,
+            Mode::Transparent,
+            &[&parent],
+            &pins,
+            None,
+            1,
+            (2, 3),
+        )
+        .unwrap();
+        admitted.before_delivery_check = Some(|| Err(anyhow!("synthetic interrupted delivery")));
+        let plan = self_check_subsets(3, 2).unwrap();
+        let mut checks = Checks::new(&plan, 3);
+        let mut outputs = Outputs::default();
+        let error = create(
+            admitted,
+            DEFAULT_PROFILE_ID,
+            Mode::Transparent,
+            &entry,
+            &[&parent],
+            &pins,
+            &mut checks,
+            &mut outputs,
+            &mut [0; 2],
+            Keys::Transparent,
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "synthetic interrupted delivery");
+        assert_eq!(outputs.capsule_paths().len(), 3);
+        assert!(checks.subsets.is_empty());
+        assert!(!a.requested.join("pin.json").exists());
+        assert!(!b.requested.join("pin.json").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn disk_budgets_charge_each_device_for_its_own_placements() {
         let mut budgets = VolumeBudgets::default();

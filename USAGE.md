@@ -152,3 +152,6 @@ Keep the existing Rust refusal classes and exit values in integrations. The JS a
 | Composite receipt | Explicitly set `receiptSuiteId` to `QV-QSIG-ML-DSA-87-SLH-DSA-SHA2-256s-PURE-v1` and provide the independently retained SLH SPKI file as `ownerSlhPublicKey`. Verification also requires the ML owner key and both cohort pins. |
 
 The kit creator emits a one-key receipt. Explicitly selecting a composite receipt policy requires both signatures over the same continuity record.
+
+
+For large creation on qualified local APFS, the creator publishes complete capsule files exclusively. A stop before publication drops the anonymous working file. A stop after publication can leave valid individual capsules without a completed kit. Both cohort pins are written only after the required delivery checks. Owner and transparent modes recover every planned minimum subset and the full set from staging and delivered files. Distinct-custodian mode verifies the disposable-key copies and the exact recipient carrier bytes; custodians still need to confirm their individual keys.

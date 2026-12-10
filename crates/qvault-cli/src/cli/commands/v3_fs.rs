@@ -330,6 +330,17 @@ pub(super) struct Published {
 }
 
 impl Published {
+    fn new(parent: &OutputParent, name: &OsStr) -> Self {
+        Self {
+            output_path: parent.requested.join(name),
+            visibility: "not-committed",
+            path_confirmed: false,
+            durability: "not-requested",
+            cleanup: "not-needed",
+            stage_path: None,
+        }
+    }
+
     pub(super) fn complete(&self) -> bool {
         self.visibility == "committed"
             && self.path_confirmed
@@ -372,7 +383,13 @@ fn make_stage(parent: &OutputParent) -> io::Result<(String, File)> {
 /// stage is then removed and the directory synced. Each step's outcome is reported, never
 /// rolled back: once linked, the file is committed.
 pub(super) fn publish_new_file(parent: &OutputParent, name: &OsStr, bytes: &[u8]) -> Published {
-    publish_stream(parent, name, |file| file.write_all_at(bytes, 0))
+    publish_file(
+        parent,
+        name,
+        |file| file.write_all_at(bytes, 0),
+        #[cfg(test)]
+        None,
+    )
 }
 
 pub(super) fn publish_stream(
@@ -380,13 +397,47 @@ pub(super) fn publish_stream(
     name: &OsStr,
     stage: impl FnOnce(&File) -> io::Result<()>,
 ) -> Published {
-    publish_file(
-        parent,
-        name,
-        stage,
-        #[cfg(test)]
-        None,
-    )
+    let mut outcome = Published::new(parent, name);
+    if !parent.name_is_current() {
+        return outcome;
+    }
+    let Ok(file) = super::v3_restore::unix::large::anonymous_file(&parent.directory) else {
+        return outcome;
+    };
+    // Setup unlinks the empty file and removes its working directory before returning.
+    outcome.cleanup = "complete";
+    let commit = || -> io::Result<()> {
+        stage(&file)?;
+        file.sync_all()?;
+        if qvault_directory::process::termination_requested() || !parent.name_is_current() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        qvault_directory::clone_unlinked_at(&file, &parent.directory, name)?;
+        outcome.visibility = "committed";
+        outcome.durability = "sync-incomplete";
+        let delivered = qvault_directory::regular(&parent.directory, name)?;
+        let meta = delivered.metadata()?;
+        if meta.nlink() != 1
+            || meta.mode() & 0o7777 != 0o600
+            || meta.uid() != parent.owner
+            || meta.len() != file.metadata()?.len()
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        qvault_directory::no_extended_acl(&delivered)?;
+        delivered.sync_all()?;
+        parent.directory.sync_all()?;
+        outcome.path_confirmed = parent.name_is_current()
+            && qvault_directory::regular(&parent.directory, name)
+                .and_then(|current| current.metadata())
+                .is_ok_and(|current| FileIdentity::of(&current) == FileIdentity::of(&meta));
+        if outcome.path_confirmed {
+            outcome.durability = "full-sync-confirmed";
+        }
+        Ok(())
+    };
+    let _ = commit();
+    outcome
 }
 
 #[cfg(test)]
@@ -412,14 +463,7 @@ fn publish_file(
             Ok(())
         }
     };
-    let mut outcome = Published {
-        output_path: parent.requested.join(name),
-        visibility: "not-committed",
-        path_confirmed: false,
-        durability: "not-requested",
-        cleanup: "not-needed",
-        stage_path: None,
-    };
+    let mut outcome = Published::new(parent, name);
     if !parent.name_is_current() {
         return outcome;
     }
@@ -488,6 +532,51 @@ fn publish_file(
 mod publication_tests {
     use super::*;
     use std::os::unix::fs::DirBuilderExt;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn interrupted_anonymous_carrier_has_no_recoverable_staging_name() {
+        const CHILD_DIR: &str = "QV_TEST_ANONYMOUS_CARRIER_DIRECTORY";
+        if let Some(path) = std::env::var_os(CHILD_DIR) {
+            let parent = OutputParent::open(Path::new(&path)).unwrap();
+            publish_stream(&parent, "carrier.qvct".as_ref(), |file| {
+                file.write_all_at(b"synthetic transparent share", 0)?;
+                assert_eq!(file.metadata()?.nlink(), 0);
+                assert_eq!(fs::read_dir(&parent.requested)?.count(), 0);
+                // End the helper process without running Rust destructors.
+                std::process::exit(79);
+            });
+            panic!("child returned from publication");
+        }
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).unwrap();
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("qv-carrier-{}", to_hex(&nonce)));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("interrupted_anonymous_carrier_has_no_recoverable_staging_name")
+            .env(CHILD_DIR, &root)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(79));
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        let parent = OutputParent::open(&root).unwrap();
+        let name = OsStr::new("carrier.qvct");
+        let failed = publish_stream(&parent, name, |file| {
+            file.write_all_at(b"synthetic partial input", 0)?;
+            Err(io::ErrorKind::Interrupted.into())
+        });
+        assert_eq!(failed.visibility, "not-committed");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        let first = publish_stream(&parent, name, |f| f.write_all_at(b"complete", 0));
+        assert!(first.complete());
+        let second = publish_stream(&parent, name, |f| f.write_all_at(b"another value", 0));
+        assert_eq!(second.visibility, "not-committed");
+        assert_eq!(fs::read(root.join(name)).unwrap(), b"complete");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn creator_reports_filesystem_failures_on_both_sides_of_the_link() {

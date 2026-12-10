@@ -46,16 +46,16 @@ The CLI transaction follows the JavaScript creator:
 1. It checks the platform tuple and digests its own executable.
 2. It holds every source open, creates the kit and recovers it in memory.
 3. It revalidates the sources.
-4. It publishes each output with no replacement and reads it back.
-5. It recovers every planned subset and the full set from the delivered files.
+4. It publishes each capsule with no replacement and reads it back. The owner also receives a verified protected backup.
+5. It recovers every planned subset and the full set from the delivered files in owner and transparent modes. Both pins follow the required delivery checks. Distinct-custodian creation verifies disposable-key copies and checks the exact recipient bytes.
 6. It checks that its executable is unchanged.
 
 The subset plan is exhaustive up to 35 subsets and cyclic windows beyond that. Core files are disabled and termination signals are recorded, so a transaction stops before its next output.
 
 Limits:
 - Creation is qualified only on darwin/arm64/26B131.
-- There is no fault injection yet.
-- An owner-key creation keeps the sources in zeroizing memory until it ends.
+- The physical tests cover interrupted staging, failed delivery checks and no-replace publication. Sudden power loss remains unqualified.
+- Owner-key creation releases the source after its final descriptor identity check. Verification of the delivered files uses the retained source fingerprint.
 
 ### Interrupted Rust publication
 
@@ -191,9 +191,9 @@ ordinary profile retains its existing resource policy.
 
 The large creator accepts one held regular source of at most 1,000,000,000 bytes, including an empty file. Its first supported geometry is a transparent 2-of-3 kit. The selector and geometry are checked before source processing, local scratch and secret generation. The ordinary creator retains its original limits. The source identity, framed entry digest and canonical representation manifest bind the source read for encryption. Each QVPL record contains at most one MiB of plaintext. Systematic 4096-byte Reed–Solomon symbols feed three bounded fragment stores. Encrypted scratch and per-capsule stages live on the private destination filesystem. Only the canonical controls, one record and a bounded stripe batch are retained in memory.
 
-Each transparent capsule is validated against its fragment commitment before publication. The independent pin is committed only after every named capsule has been read back. A complete kit additionally requires the threshold checks on the delivered files and matching recovery of the independently hashed source. Completed names use exclusive publication; interruption reports the subset already committed.
+Each transparent capsule is validated against its fragment commitment before publication. Every planned subset and the full set must recover at staging and delivery before either pin is published. Carrier bytes are staged on an already unlinked mode-0600 file in the target volume. After byte readback and full sync, APFS fclonefileat installs the complete file exclusively. The creator verifies and syncs the delivered inode and its held parent, then confirms the named identity. A stopped process can leave complete published capsules; partial transparent shares have no staging name. The independent pin is committed only after every named capsule has been read back. A complete kit additionally requires the threshold checks on the delivered files and matching recovery of the independently hashed source. Completed names use exclusive publication; interruption reports the subset already committed.
 
-Owner-key 2-of-3 creation uses the same explicit large selector. The creator admits the held source, reserve for the rounded cohort padding class, all control destinations, and their private directory identities before reading fd 3. It authenticates the complete staged set, drops the source descriptor and opening key, and compares the exact re-encrypted backup bytes on each delivered-key read before private-key import. Its successful report includes `keyBackupSha3_512` for independent retention. The three delivered threshold pairs and the full set must recover the expected source fingerprint before `kitComplete` becomes true.
+Owner-key 2-of-3 creation uses the same explicit large selector. The creator admits the held source, reserve for the rounded cohort padding class, all control destinations, and their private directory identities before reading fd 3. It authenticates every planned staged subset and the complete set. It compares the source pathname and held descriptor against the recorded identity before the first publication, then closes the source and releases the opening key. All later recovery checks compare against the retained source fingerprint; they never reopen the original source. The delivered-key check compares the exact re-encrypted backup bytes before private-key import. Its successful report includes `keyBackupSha3_512` for independent retention. The three delivered threshold pairs and the full set must recover the expected source fingerprint before `kitComplete` becomes true.
 
 The large sealed carrier writer uses the same QVSP prefix, ML-KEM-1024 encapsulation, outer KMAC key check, per-record keys, nonces and AEAD contexts as the ordinary writer. It chooses one padding class that fits the entire cohort before sealing the first sibling. Each QVSP has its fixed 184-byte prefix, the exact QVIC byte stream and zero padding to that class. Only QVCS ciphertext goes to the private carrier store. Readback checks framing, recipient binding, all record tags, padding, fragment commitment and sealed QVIC controls before any carrier publication. The original in-memory writer cap stays in force for its callers.
 

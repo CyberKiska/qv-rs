@@ -339,3 +339,36 @@ pub fn effective_user_id() -> u32 {
     // geteuid takes no arguments and cannot fail.
     unsafe { libc::geteuid() }
 }
+
+/// Install a complete private anonymous file under a fresh directory entry on APFS.
+/// No copy-then-rename fallback creates a visible intermediate carrier.
+#[cfg(target_os = "macos")]
+pub fn clone_unlinked_at(source: &File, directory: &File, name: &OsStr) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = source.metadata()?;
+    if !meta.is_file()
+        || meta.nlink() != 0
+        || meta.uid() != effective_user_id()
+        || meta.mode() & 0o7777 != 0o600
+        || meta.dev() != directory.metadata()?.dev()
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    no_extended_acl(source)?;
+    let name = component(name)?;
+    // Darwin <sys/clonefile.h>. fclonefileat fails with EEXIST if the destination exists.
+    const CLONE_NOOWNERCOPY: u32 = 0x0002;
+    status(unsafe {
+        libc::fclonefileat(
+            source.as_raw_fd(),
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            CLONE_NOOWNERCOPY,
+        )
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn clone_unlinked_at(_: &File, _: &File, _: &OsStr) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}

@@ -362,7 +362,19 @@ impl Outputs {
         if cancelled() {
             return Err(anyhow!("cancelled"));
         }
-        let published = publish_new_file(parent, name, bytes);
+        let published = if kind == "capsule" {
+            super::v3_fs::publish_stream(parent, name, |file| {
+                file.write_all_at(bytes, 0)?;
+                let mut copy = Zeroizing::new(vec![0; bytes.len()]);
+                file.read_exact_at(&mut copy, 0)?;
+                if *copy != bytes {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                Ok(())
+            })
+        } else {
+            publish_new_file(parent, name, bytes)
+        };
         let mut report = published.report(kind);
         if let Some(Value::Object(details)) = details {
             report.as_object_mut().expect("an object").extend(details);
@@ -1012,16 +1024,10 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
                     let entries = source_entries(&layout, &sources);
                     let (kit, intent) =
                         create_kit(profile, geometry, &entries, &Disclosure::Transparent)?;
-                    if mode == Mode::Threshold {
-                        for subset in &plan.subsets {
-                            if !recover_copies(&kit.capsules, subset, &intent, None, &entries)? {
-                                return Err(anyhow!("creator subset check failed"));
-                            }
-                        }
-                    }
-                    let all: Vec<usize> = (0..kit.capsules.len()).collect();
-                    if !recover_copies(&kit.capsules, &all, &intent, None, &entries)? {
-                        return Err(anyhow!("creator self-check failed"));
+                    if !Checks::new(&plan, kit.capsules.len()).run(|subset| {
+                        recover_copies(&kit.capsules, subset, &intent, None, &entries)
+                    })? {
+                        return Err(anyhow!("creator subset check failed"));
                     }
                     if !sources_unchanged(&sources) {
                         return Err(anyhow!("source changed"));
@@ -1034,7 +1040,6 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
                         |_| None,
                         &mut readback,
                     )?;
-                    outputs.pins(&pin_parents, &kit.recovery_intent)?;
                     let delivered = outputs.capsule_paths();
                     if !checks.run(|positions| {
                         recover_files(
@@ -1047,7 +1052,10 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
                     })? {
                         return Err(anyhow!("delivery readback mismatch"));
                     }
-                    Ok(())
+                    if !sources_unchanged(&sources) {
+                        return Err(anyhow!("source changed"));
+                    }
+                    outputs.pins(&pin_parents, &kit.recovery_intent)
                 })()
             };
             if let Some(reason) = result
@@ -1183,10 +1191,8 @@ impl OwnerKey<'_> {
     }
 }
 
-/// Owner-key mode: every capsule sealed to the owner's key. The creator recovers the whole kit
-/// with that key before writing; it delivers the capsules, the key re-sealed under the same
-/// secret with its public reference, and the pins; then it reopens the delivered key and
-/// recovers every planned subset and the full set from the delivered files.
+/// Verify the planned subsets and full set with the original owner key before writing and
+/// again with the delivered key backup before publishing either cohort pin.
 #[allow(clippy::too_many_arguments)]
 fn owner_key(
     key: OwnerKey<'_>,
@@ -1213,8 +1219,9 @@ fn owner_key(
             padding_floor_class_id: floor,
         },
     )?;
-    let all: Vec<usize> = (0..kit.capsules.len()).collect();
-    if !recover_copies(&kit.capsules, &all, &intent, Some(&owner), &entries)? {
+    if !Checks::new(checks.plan, kit.capsules.len())
+        .run(|subset| recover_copies(&kit.capsules, subset, &intent, Some(&owner), &entries))?
+    {
         return Err(anyhow!("creator self-check failed"));
     }
     let protected = Zeroizing::new(seal_ml_kem_1024_seed_backup(owner.seed(), key.secret)?);
@@ -1229,7 +1236,7 @@ fn owner_key(
     drop(sources);
     publish_capsules(outputs, &kit, capsule_parents, true, |_| None, &mut [0; 2])?;
     let backup_path = key.publish(outputs, &protected)?;
-    outputs.pins(pins, &kit.recovery_intent)?;
+    let pin_bytes = kit.recovery_intent.clone();
     let delivered = outputs.capsule_paths();
     if delivered.len() != kit.capsules.len() {
         return Err(anyhow!("delivered capsule count differs"));
@@ -1248,5 +1255,5 @@ fn owner_key(
     })? {
         return Err(anyhow!("delivery readback mismatch"));
     }
-    Ok(())
+    outputs.pins(pins, &pin_bytes)
 }
