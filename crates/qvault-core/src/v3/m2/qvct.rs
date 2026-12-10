@@ -87,6 +87,19 @@ impl Zeroize for VerifiedQvctSource {
 }
 
 impl VerifiedQvctSource {
+    /// The authenticated membership and optional pin comparison, with no fragment reconstruction.
+    pub fn audited_membership(
+        &self,
+        intent: Option<&super::RecoveryIntent>,
+        cancel: impl FnMut() -> bool,
+    ) -> M2Result<super::AuditedCapsule> {
+        self.control.with_reverified(
+            super::QvicCarrier::Transparent,
+            |verified| super::recovery::audited_membership(verified, intent),
+            cancel,
+        )
+    }
+
     pub fn info(&self) -> VerifiedQvctSourceInfo {
         VerifiedQvctSourceInfo {
             disclosure: "complete-inner-capsule-public",

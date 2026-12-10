@@ -767,11 +767,14 @@ fn keyless_audit_groups_authentic_capsules_by_cohort_ordinal_without_naming_them
         "inventory/unlisted-0.qvct",
     ]
     .map(|name| corpus.join(name));
-    let audit = |pin: Option<&Path>| {
+    let audit = |pin: Option<&Path>, large: bool| {
         let mut command = Command::new(cli());
         command
             .args(["--json", "v3", "audit", "--capsule"])
             .args(&files);
+        if large {
+            command.args(["--resource-profile", "large"]);
+        }
         if let Some(pin) = pin {
             command.arg("--intent").arg(pin);
         }
@@ -779,7 +782,9 @@ fn keyless_audit_groups_authentic_capsules_by_cohort_ordinal_without_naming_them
         assert!(output.status.success(), "{output:?}");
         report(&output)
     };
-    let pinned = audit(Some(&corpus.join("inventory/positive-pin.json")));
+    let pin = corpus.join("inventory/positive-pin.json");
+    let pinned = audit(Some(&pin), false);
+    assert_eq!(audit(Some(&pin), true), pinned);
     assert_eq!(
         pinned["inputs"],
         json!([
@@ -800,7 +805,8 @@ fn keyless_audit_groups_authentic_capsules_by_cohort_ordinal_without_naming_them
         ])
     );
     assert_eq!(pinned["pinMatched"], true);
-    let unpinned = audit(None);
+    let unpinned = audit(None, false);
+    assert_eq!(audit(None, true), unpinned);
     assert_eq!(unpinned["pinMatched"], Value::Null);
     assert_eq!(unpinned["cohorts"][0]["pinned"], Value::Null);
     let text = serde_json::to_string(&pinned).unwrap();
@@ -1005,6 +1011,59 @@ fn explicit_large_profile_restores_and_verifies_sealed_and_transparent_kits() {
         assert_eq!(fs::read(&output).unwrap(), entry());
     }
     assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
+}
+
+#[test]
+fn large_keyless_audit_reports_short_inputs_and_rejects_an_oversized_batch() {
+    let scratch = Scratch::new("audit-bounds");
+    let empty = scratch.0.join("empty");
+    let short = scratch.0.join("short");
+    let sealed = scratch.0.join("sealed");
+    let oversized = scratch.0.join("oversized");
+    fs::write(&empty, []).unwrap();
+    fs::write(&short, b"QV").unwrap();
+    fs::write(&sealed, b"QVCS").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&sealed)
+        .unwrap()
+        .set_len(17 * 1024 * 1024 + 1)
+        .unwrap();
+    fs::File::create(&oversized)
+        .unwrap()
+        .set_len(1_073_768_069)
+        .unwrap();
+    let audit = |inputs: &[&Path]| {
+        Command::new(cli())
+            .args([
+                "--json",
+                "v3",
+                "audit",
+                "--resource-profile",
+                "large",
+                "--capsule",
+            ])
+            .args(inputs)
+            .output()
+            .unwrap()
+    };
+    let classified = audit(&[&empty, &short, &sealed, &scratch.0]);
+    assert!(classified.status.success(), "{classified:?}");
+    assert_eq!(
+        report(&classified)["inputs"],
+        serde_json::json!([
+            {"status":"invalid"},{"status":"invalid"},{"status":"sealed"},{"status":"unreadable"}
+        ])
+    );
+    let refused = audit(&[&short, &oversized]);
+    assert!(!refused.status.success());
+    assert!(format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    )
+    .contains("resource-limit"));
+    assert!(report(&refused).get("inputs").is_none());
 }
 
 #[test]

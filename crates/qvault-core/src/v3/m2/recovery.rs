@@ -480,9 +480,16 @@ pub fn audit_transparent_capsule(
     let inner = usize::try_from(super::read_qvct_structure(bytes)?)
         .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
     let verified = super::verify_qvic(&bytes[bytes.len() - inner..], cancel)?;
-    let cohort_ref = root(&verified, "cohort")?;
-    let cohort = verified_record(&verified, cohort_ref)?;
-    let state = verified_record(&verified, &cohort["stateRef"])?;
+    audited_membership(&verified, intent)
+}
+
+pub(super) fn audited_membership(
+    verified: &VerifiedQvicResult<'_>,
+    intent: Option<&RecoveryIntent>,
+) -> M2Result<AuditedCapsule> {
+    let cohort_ref = root(verified, "cohort")?;
+    let cohort = verified_record(verified, cohort_ref)?;
+    let state = verified_record(verified, &cohort["stateRef"])?;
     // An absent pinned profile names the ordinary state, as in recovery.
     let profile = pinned_profile(&state["archiveStateProfileId"]);
     let cohort_digest = fixed_hex::<64>(&cohort_ref["digestValue"])?;

@@ -148,6 +148,8 @@ struct V3InspectArgs {
 
 #[derive(Parser)]
 struct V3AuditArgs {
+    #[arg(long, value_parser = ["large"], help = "Authenticate larger transparent capsules using bounded reads")]
+    resource_profile: Option<String>,
     #[arg(
         long = "capsule",
         num_args = 1..,

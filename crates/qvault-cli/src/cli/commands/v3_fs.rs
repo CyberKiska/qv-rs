@@ -14,6 +14,9 @@ use qvault_core::bytes::to_hex;
 use qvault_core::error::{coded, QvCode};
 use qvault_core::v3::archive_objects::TypedReference;
 use qvault_core::v3::format::{decode_canonical_json, JsonDecoderLimits};
+use qvault_core::v3::m2::{
+    ByteSourceError, ExploratoryImmutableByteSource, BYTE_SOURCE_READ_MAXIMUM_BYTES,
+};
 use qvault_openssl_provider::PKCS8_BACKUP_SECRET_BYTES;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
@@ -103,6 +106,57 @@ pub(super) fn open_regular(path: &Path, role: &str, maximum: u64) -> Result<(Fil
         )));
     }
     Ok((file, FileIdentity::of(&opened)))
+}
+
+pub(super) struct FileSource {
+    file: File,
+    length: u64,
+    read_failed: bool,
+}
+
+impl FileSource {
+    pub(super) fn new(file: File, length: u64) -> Self {
+        Self {
+            file,
+            length,
+            read_failed: false,
+        }
+    }
+
+    pub(super) fn read_failed(&self) -> bool {
+        self.read_failed
+    }
+
+    pub(super) fn identity(&self) -> io::Result<FileIdentity> {
+        self.file.metadata().map(|value| FileIdentity::of(&value))
+    }
+}
+
+impl ExploratoryImmutableByteSource for FileSource {
+    fn total_byte_length(&self) -> u64 {
+        self.length
+    }
+
+    fn read_at(&mut self, offset: u64, output: &mut [u8]) -> Result<usize, ByteSourceError> {
+        if output.len() > BYTE_SOURCE_READ_MAXIMUM_BYTES
+            || offset.checked_add(output.len() as u64).is_none()
+        {
+            return Err(ByteSourceError);
+        }
+        let wanted = output
+            .len()
+            .min(self.length.saturating_sub(offset) as usize);
+        if wanted == 0 {
+            return Ok(0);
+        }
+        self.file
+            .read_exact_at(&mut output[..wanted], offset)
+            .map_err(|_| {
+                self.read_failed = true;
+                ByteSourceError
+            })?;
+        Ok(wanted)
+    }
 }
 
 pub(super) fn read_bounded_control(

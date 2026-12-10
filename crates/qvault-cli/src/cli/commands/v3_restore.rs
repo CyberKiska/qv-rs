@@ -94,6 +94,7 @@ pub(crate) mod unix {
     };
     #[cfg(test)]
     use super::super::v3_fs::is_anonymous_secret_pipe;
+    use super::super::v3_fs::FileSource;
     use super::super::v3_fs::{
         explicit_path, inputs_unchanged, open_regular, public_key_reference, read_backup_secrets,
         read_bounded_control, refuse, FileIdentity, OutputParent,
@@ -191,33 +192,6 @@ pub(crate) mod unix {
 
     fn read_control(path: &Path, role: &str) -> Result<Zeroizing<Vec<u8>>> {
         read_bounded_control(path, role, MAXIMUM_CONTROL_BYTES)
-    }
-
-    struct FileSource {
-        file: File,
-        length: u64,
-    }
-
-    impl ExploratoryImmutableByteSource for FileSource {
-        fn total_byte_length(&self) -> u64 {
-            self.length
-        }
-
-        fn read_at(&mut self, offset: u64, output: &mut [u8]) -> Result<usize, ByteSourceError> {
-            if output.len() > CHUNK || offset.checked_add(output.len() as u64).is_none() {
-                return Err(ByteSourceError);
-            }
-            let wanted = output
-                .len()
-                .min(self.length.saturating_sub(offset) as usize);
-            if wanted == 0 {
-                return Ok(0);
-            }
-            self.file
-                .read_exact_at(&mut output[..wanted], offset)
-                .map_err(|_| ByteSourceError)?;
-            Ok(wanted)
-        }
     }
 
     struct FileStore {
@@ -1431,10 +1405,7 @@ pub(crate) mod unix {
                 continue;
             }
             let held = file.try_clone().context("input cannot be held")?;
-            let mut source = FileSource {
-                length: identity.length,
-                file,
-            };
+            let mut source = FileSource::new(file, identity.length);
             match classify(&mut source) {
                 Err(_) => statuses[position] = InputStatus::Unreadable,
                 Ok(None) => statuses[position] = InputStatus::Unsupported,
