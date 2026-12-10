@@ -129,3 +129,9 @@ An integrity-only checkpoint takes no responses. Read `signatureRuleSatisfied`
 and the per-family observations in the JSON audit. An unsatisfied signature
 rule exits 1; integrity-only reports a null signature verdict. The command
 has no restore or output-file option.
+
+### Opening paths and paired CLI errors
+
+The ordinary envelope requires exactly one slot that matches the selected threshold route. Existing ordinary envelopes can contain additional registered slots to the same DEK. Current product creators emit only a threshold slot. The named personal threshold, inventory and multi-entry profiles enforce a sole threshold slot. A claim that every ordinary archive requires a quorum would exceed the reader grammar.
+
+Keep the existing Rust refusal classes and exit values in integrations. The JS and Rust wrappers validate different request shapes; the JS wrapper gives a general nonzero exit for some pre-recovery or destination errors that the Rust CLI maps to a specific class. Both preserve a pre-existing destination. Check the reported visibility, cleanup and durability when an output transaction fails after commit.
