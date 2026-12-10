@@ -222,5 +222,143 @@
         19383
       ]
     }
+  ],
+  "sealedCases": [
+    {
+      "caseId": "sealed-default-2-of-3-self-check",
+      "archiveStateProfileId": "QV-ARCHIVE-STATE-v1",
+      "threshold": 2,
+      "capsules": 3,
+      "seedHex": "9545de2688f69ebc047112aa5156cd0b92e49bfc615210f0a73dffd52486e300",
+      "sourceSalt": 5,
+      "entries": [
+        {
+          "logicalName": "recovered.bin",
+          "mediaType": "application/octet-stream",
+          "length": 5000
+        }
+      ],
+      "sourceSha3_512": "3b52c740249e62dec3427a15ee8d787ada7e58d9d84a3ce9345724a66241d84c53ced622050c7b0bd9e7365edc953771e7429c4505626565a5a4b92dcdbce611",
+      "drawBytes": [
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32
+      ],
+      "recipientSeedsHex": [
+        "d1571e71e09dbb09fc475f5b743baa02fbc6740c262121e77646bd91a966520a8aad30367a347b609d1d8e6be6e125f4b5eec03fed6641ae5484d8560e8e4c2f",
+        "eec7c6e33c161e289b976ab080f16553dde7e62afe5b1f73fb33f0e47ecd81c57e73e7c0476354c21ed11f1d727e20c518bc6bb89daf3f9efd728fa1831a3184",
+        "df1cb3c69201490dc179782daff46f64acbe1b4c14814c439b431937d95802a2b13028d3b90cda1205b4a0cd79223bebca5b5350ee863c74be5e975069a4319e"
+      ],
+      "recipientOfCapsule": [
+        0,
+        1,
+        2
+      ],
+      "recipientPublicKeyDigests": [
+        "d9d220b1d5d5dd43737805184a36007c6945c6d2c714802e6e4fbcd6be643a073814fac4071b514a46e318e431067eaaca073afede0c5735615f3d3e46122658",
+        "79bc59f243ea80ce89673a4f8ea1d2917319204b396263ed187bbcfd0c27e350ca40e4e867392e4a75e544d9c79163508983eb336a258992b0ee79e00cc1a1eb",
+        "d7d10188414e08808eece9fe481bf4854467b1ce47cc1dd21dfeec69a3d4663cc7f0a4060c732eace1dc9c588fb68101b55331f6bfa4a0f38b57c7aa5f579755"
+      ],
+      "selfCheckSeedHex": "e6b3d4ad45a48d967b40c482c850b6d5f9abf89126e85e42d2b0a6a38fe68519edf620f77c3cf3aa90755b7b70401244f7e19100a2138310f1af63197ee1aa34",
+      "selfCheckPublicKeyDigest": "e121ceb3cac34086c57b215d2682e513d393837beaabbf4bed3c788a6395b902e56308fe0cdb0cbab7a1da4e11e1990ed1aea1377f3c936fa19c0e79d651a55e",
+      "paddingFloorClassId": 1,
+      "paddedSizeClassId": 1,
+      "pin": "{\"expectedCohortRef\":{\"digestAlgorithm\":\"QV-DIGEST-SHA3-512-v1\",\"digestValue\":\"3c585ade211c97fa856ca29b8b1e3873d48103f8221f187ec5ec8434a3bf5ac5bf29a895e95c3e463d716222481a86c177914d7e69c107c8dcef9ba0ad082282\",\"objectType\":\"custody-cohort\"}}",
+      "capsuleQvspSha3_512": [
+        "12d55aec4ae975d6ea27cca57b8eb1f2c028c641a79667a0dd45d9272ac209a8856dbb30fc46234bfc0b95655f6c97a6731c9b28d54b979d9afdad50a603a53d",
+        "bb68ebe025ae7eb79acec7edd6a141b702dbb7e24f958fe104e24eaf8678e41e57dc1d08e6fffac0ce74c0c3c6ffdbd16dec9dfb5e9e5d0fdffc1e059bd78483",
+        "f4cc52ec1fdac8a18d3b9c8bb532d2b66be0ce596fb281338330c2cb7198a184a3bba534aa6ae212dd9031e1e535ccf2b1fbe5e2298c4fef96acc0c4fa42dc5c"
+      ],
+      "selfCheckQvspSha3_512": [
+        "7eda8f39b60a7c17db812a9cc5f24a41954be385963f817d9845894c50ffabb91f19941087d23141f1b7e080b44d1e269b7fc3b709913e56ce7f8c3f7fe6d16a",
+        "00d51de799b15b4c92ef0276861985098c88aea342090267041343ddf20e3cc94024c4254e33760d3280365a7a4674ad3037df4390678b5118396313021cbe33",
+        "5628d28c91f2a94cae8a61938c17f17e7023d49bd5cb39f955ff52b2141d0b8415bfd88274784e1a7ff45767a3289dfe6305c7c83b4524f18c33840d8d6c85c2"
+      ],
+      "carrierBytes": [
+        67228,
+        67228,
+        67228
+      ]
+    },
+    {
+      "caseId": "sealed-multi-entry-3-of-5-owner-floor-3",
+      "archiveStateProfileId": "QV-PERSONAL-MULTI-ENTRY-v1",
+      "threshold": 3,
+      "capsules": 5,
+      "seedHex": "56a336505e9bad3b0acf1910be1802f90320bd1c7b6b3e4731e557b80f0a4699",
+      "sourceSalt": 6,
+      "entries": [
+        {
+          "logicalName": "docs/a.txt",
+          "mediaType": "text/plain",
+          "length": 100
+        },
+        {
+          "logicalName": "docs/b.bin",
+          "mediaType": "application/octet-stream",
+          "length": 7000
+        }
+      ],
+      "sourceSha3_512": "2b9503e3d391e2833ab2e25763971ddfb8d0fec16320a1746236773ba4ef9466869c36e99d52181718b074998388542838362afa8dc85088eabfedcda220bb36",
+      "drawBytes": [
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        64,
+        32,
+        32,
+        32,
+        32,
+        32
+      ],
+      "recipientSeedsHex": [
+        "ae3ce44cb111fab0155f032bff51dd558e0f8620a816406cfae2d44c659822aba85a9ac04ba501592e20b7992730a31b1cf77249eaa2fd42b32e9f40fa39d818"
+      ],
+      "recipientOfCapsule": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "recipientPublicKeyDigests": [
+        "ad818de7f8e905872abf9418565400a5973743378103f70f2f6b5382d6ce7e603e57d29c9f12796fb5fb29ba7a57f24c929e587e2b2c5133d172eb42ca2b3ea3"
+      ],
+      "paddingFloorClassId": 3,
+      "paddedSizeClassId": 3,
+      "pin": "{\"expectedArchiveStateProfileId\":\"QV-PERSONAL-MULTI-ENTRY-v1\",\"expectedCohortRef\":{\"digestAlgorithm\":\"QV-DIGEST-SHA3-512-v1\",\"digestValue\":\"d5b0b12bb57c0d296814c5ebbe85a7c8b6b9c78879781662735960f75179420d2e3d505c007d737961f3a1f702a002e53649e7bc3e2bb119972fe3ef294ee417\",\"objectType\":\"custody-cohort\"}}",
+      "capsuleQvspSha3_512": [
+        "11e483407d1c9bc89f1d6b15b932de2ca22c3f67acea34413a88bf594245e4b5ebdb522813af66a3ae1d04947793e23a34c95be3a8157e425b9c0cb1b8575a35",
+        "34ee90f329aae8b24f26ae03f2ce4b2555a432c015363ddc72c3b73b9d1d09a9a0350de3bb51e9a1ed5691f61798b1e6160705fbbe4c88f573e66a7adef2ebe3",
+        "de6f3952f6e4279c5c57c85f04d4472e820106082ca272ec25dbc1c0682f731568bce427137640b60857858dc7bbad53ccf62a5852483679cee4536ba0fa563a",
+        "b82977313691b692454ea3d3ea5dcd4846c2ec9d9766733f8160ba5913c1d2721344d3825124c7db95b40c6b7c511d0cd813e36673a13bd684e26e997326f699",
+        "876ce2003b77085e486786cc36ab5b3e0a90d6b9c035f765c0896d1fdf3c10a708db17c3cc744d8ad067d0fef065f93611a36897dc7417b63ae6909693670c76"
+      ],
+      "selfCheckQvspSha3_512": [],
+      "carrierBytes": [
+        1050268,
+        1050268,
+        1050268,
+        1050268,
+        1050268
+      ]
+    }
   ]
 }

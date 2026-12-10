@@ -1,10 +1,11 @@
-//! Disabled V3 creation of a transparent personal kit, in Rust alone. For one random stream and
-//! one source it writes the bytes the JavaScript creator writes: the random draws are taken in
-//! the same order, and every object has the same members and RFC 8785 canonical form. Every
-//! frame and object is read back through the readers before it is used. Sealed (QVCS) kits are
-//! not written here.
+//! Disabled V3 creation of a personal kit, in Rust alone: transparent QVCT capsules, or QVCS
+//! carriers sealed to ML-KEM-1024 recipients. For one random stream and one source it writes the
+//! inner capsules the JavaScript creator writes: the random draws are taken in the same order,
+//! and every object has the same members and RFC 8785 canonical form. A sealed carrier differs
+//! between runs only by its encapsulation, which draws its own randomness. Every frame and object
+//! is read back through the readers before it is used.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
@@ -14,15 +15,16 @@ use crate::v3::archive_objects::archive_state::{
     read_archive_state, CANONICALIZATION_PROFILE_ID, CRYPTO_SUITE_ID, DISCLOSURE_POLICY_ID,
     INVENTORY_DESCRIPTOR_PROFILE_ID, INVENTORY_PROFILE_ID, MULTI_ENTRY_PROFILE_ID,
     PERSONAL_MAXIMUM_CAPSULES, PERSONAL_THRESHOLD_PROFILE_ID, PROFILE_ID as DEFAULT_PROFILE_ID,
-    REPRESENTATION_PROFILE_ID, TRANSPARENT_DISCLOSURE_PROFILE_ID,
+    REPRESENTATION_PROFILE_ID, SEALED_DISCLOSURE_PROFILE_ID, TRANSPARENT_DISCLOSURE_PROFILE_ID,
 };
 use crate::v3::archive_objects::custody_cohort::read_custody_cohort;
 use crate::v3::archive_objects::recovery_route::read_recovery_route;
 use crate::v3::archive_objects::{ArchiveObjectError, ArchiveObjectErrorCode, TypedReference};
 use crate::v3::m2::{
-    read_qvcl, read_qvfr, read_qvrp, read_qvsh, representation_entry_digest,
-    validate_portable_entry_name, write_qvcl, write_qvct, write_qvfr_set, write_qvic, write_qvrp,
-    write_qvsh_set, M2Error, M2ErrorCode, M2Result, QvicCarrier, RecoveryIntent,
+    qvsp_padded_size_class_for, read_qvcl, read_qvfr, read_qvrp, read_qvsh,
+    representation_entry_digest, seal_qvcs, validate_portable_entry_name, write_qvcl, write_qvct,
+    write_qvfr_set, write_qvic, write_qvrp, write_qvsh_set, M2Error, M2ErrorCode, M2Result,
+    QvicCarrier, QvspParticipantBinding, RecoveryIntent,
 };
 use crate::v3::merkle::build_tree;
 use crate::v3::qenc::{
@@ -45,12 +47,39 @@ pub struct CreationEntry<'a> {
     pub bytes: &'a [u8],
 }
 
-pub struct TransparentKit {
-    /// QVCT capsule i holds share coordinate i + 1 and fragment i. Each holds a share in clear.
+/// How the capsules are carried.
+pub enum Disclosure<'a> {
+    /// Public QVCT carriers: each shows its inner capsule, share included.
+    Transparent,
+    /// QVCS carriers: capsule i is sealed to `recipients[i]`, a raw ML-KEM-1024 encapsulation
+    /// key (the same key n times is the owner-key mode). `self_check`, when given, also seals
+    /// every inner capsule to that key, for a recovery check that needs no custodian key; those
+    /// carriers are never delivered. Every carrier takes one padding class: the smallest that
+    /// fits every sibling, raised to `padding_floor_class_id` (1 to 5).
+    Sealed {
+        recipients: &'a [&'a [u8]],
+        self_check: Option<&'a [u8]>,
+        padding_floor_class_id: u16,
+    },
+}
+
+pub struct PersonalKit {
+    /// Capsule i holds share coordinate i + 1 and fragment i.
     pub capsules: Vec<Zeroizing<Vec<u8>>>,
+    /// The self-check carriers of a sealed kit, in capsule order; empty otherwise.
+    pub self_check_capsules: Vec<Zeroizing<Vec<u8>>>,
     /// The canonical RecoveryIntent, kept apart from the capsules.
     pub recovery_intent: Vec<u8>,
 }
+
+const QVIC_HEADER_BYTES: usize = 32;
+const PERSONAL_BINDING: QvspParticipantBinding = QvspParticipantBinding {
+    participant_binding_kind: 0,
+    participant_set_reference_digest: [0; 64],
+    participant_id: [0; 32],
+};
+const RECIPIENT_PUBLIC_KEY_BYTES: usize = 1_568;
+const PADDING_FLOOR_MAXIMUM_CLASS: u16 = 5;
 
 fn object_error(error: ArchiveObjectError) -> M2Error {
     M2Error::new(match error.code() {
@@ -125,28 +154,57 @@ fn check(cancel: &mut impl FnMut() -> bool) -> M2Result<()> {
     Ok(())
 }
 
-/// Create a transparent personal kit of `capsules` QVCT carriers, any `threshold` of which
-/// recover the entries. The profiles are the ordinary archive state, the personal threshold,
-/// its inventory variant and the multi-entry profile; only the multi-entry profile takes more
-/// than one entry. Geometry, size and entry names are checked before the first random draw;
-/// media types and the remaining representation rules are checked when the QVRP is read back.
-pub fn create_transparent_kit(
+/// Create a personal kit of `capsules` carriers, any `threshold` of which recover the entries.
+/// Transparent kits take the ordinary archive state, the personal threshold, its inventory
+/// variant or the multi-entry profile; sealed kits take the ordinary archive state or the
+/// multi-entry profile. Only the multi-entry profile takes more than one entry. Geometry, size,
+/// entry names, recipient key lengths and the padding floor are checked before the first random
+/// draw; media types and the remaining representation rules are checked when the QVRP is read
+/// back, and each recipient key when its carrier is sealed.
+pub fn create_personal_kit(
     archive_state_profile_id: &str,
     threshold: u8,
     capsules: u8,
     entries: &[CreationEntry<'_>],
+    disclosure: &Disclosure<'_>,
     mut random_bytes: impl FnMut(&mut [u8]) -> M2Result<()>,
     mut cancel: impl FnMut() -> bool,
-) -> M2Result<TransparentKit> {
-    let profile = [
-        DEFAULT_PROFILE_ID,
-        PERSONAL_THRESHOLD_PROFILE_ID,
-        INVENTORY_PROFILE_ID,
-        MULTI_ENTRY_PROFILE_ID,
-    ]
-    .into_iter()
-    .find(|profile| *profile == archive_state_profile_id)
-    .ok_or_else(|| M2Error::new(M2ErrorCode::UnsupportedSuite))?;
+) -> M2Result<PersonalKit> {
+    let sealed = matches!(disclosure, Disclosure::Sealed { .. });
+    let admitted: &[&str] = if sealed {
+        &[DEFAULT_PROFILE_ID, MULTI_ENTRY_PROFILE_ID]
+    } else {
+        &[
+            DEFAULT_PROFILE_ID,
+            PERSONAL_THRESHOLD_PROFILE_ID,
+            INVENTORY_PROFILE_ID,
+            MULTI_ENTRY_PROFILE_ID,
+        ]
+    };
+    let profile = admitted
+        .iter()
+        .copied()
+        .find(|profile| *profile == archive_state_profile_id)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::UnsupportedSuite))?;
+    if let Disclosure::Sealed {
+        recipients,
+        self_check,
+        padding_floor_class_id,
+    } = disclosure
+    {
+        if recipients.len() != usize::from(capsules)
+            || recipients
+                .iter()
+                .chain(self_check)
+                .any(|key| key.len() != RECIPIENT_PUBLIC_KEY_BYTES)
+            || *padding_floor_class_id == 0
+        {
+            return Err(M2Error::new(M2ErrorCode::FormatInvalid));
+        }
+        if *padding_floor_class_id > PADDING_FLOOR_MAXIMUM_CLASS {
+            return Err(M2Error::new(M2ErrorCode::ResourceLimit));
+        }
+    }
     if threshold < 2
         || threshold >= capsules
         || u64::from(capsules) > PERSONAL_MAXIMUM_CAPSULES
@@ -244,7 +302,11 @@ pub fn create_transparent_kit(
         "envelopeRef": envelope_ref,
         "formatGeneration": 3,
         "governanceRootRef": null,
-        "minimumDisclosureProfileId": TRANSPARENT_DISCLOSURE_PROFILE_ID,
+        "minimumDisclosureProfileId": if sealed {
+            SEALED_DISCLOSURE_PROFILE_ID
+        } else {
+            TRANSPARENT_DISCLOSURE_PROFILE_ID
+        },
         "operatingProfileId": "QV-OPERATING-PERSONAL-BACKUP-v1",
         "payloadRef": payload_ref,
         "publicDescriptionRef": null,
@@ -381,10 +443,8 @@ pub fn create_transparent_kit(
     } else {
         "QV-INNER-CAPSULE-v1"
     };
-    let mut written = Vec::with_capacity(usize::from(capsules));
-    for (index, ((share, fragment), leaf)) in shares.iter().zip(&fragments).zip(leaves).enumerate()
-    {
-        check(&mut cancel)?;
+    let mut descriptors = Vec::with_capacity(usize::from(capsules));
+    for (index, leaf) in leaves.into_iter().enumerate() {
         let mut descriptor = json!({
             "capsuleIndex": index,
             "closureRef": closure_ref,
@@ -402,14 +462,66 @@ pub fn create_transparent_kit(
         if let Some(hashes) = &listed {
             descriptor["cohortLeafHashesHex"] = json!(hashes);
         }
-        let inner = write_qvic(
-            &canonical(&descriptor)?,
-            share,
-            &qvcl,
-            fragment,
-            QvicCarrier::Transparent,
-        )?;
-        written.push(write_qvct(&inner)?);
+        descriptors.push(canonical(&descriptor)?);
+    }
+    // Descriptors and Merkle proofs differ in length between siblings; one class for all keeps
+    // their sealed carriers the same size.
+    let mut padded_size_class_id = None;
+    if let Disclosure::Sealed {
+        padding_floor_class_id,
+        ..
+    } = disclosure
+    {
+        let mut class = *padding_floor_class_id;
+        for (descriptor, fragment) in descriptors.iter().zip(&fragments) {
+            let inner_length =
+                QVIC_HEADER_BYTES + descriptor.len() + 41 + qvcl.len() + fragment.len();
+            class = class.max(qvsp_padded_size_class_for(inner_length)?);
+        }
+        padded_size_class_id = Some(class);
+    }
+    let mut salts = BTreeSet::new();
+    let mut seal = |inner: &[u8], recipient: &[u8], cancel: &mut dyn FnMut() -> bool| {
+        seal_qvcs(
+            inner,
+            recipient,
+            padded_size_class_id,
+            |salt: &mut [u8]| {
+                random_bytes(salt)?;
+                // A carrier salt is never reused within one creation.
+                if salts.insert(salt.to_vec()) {
+                    Ok(())
+                } else {
+                    Err(M2Error::new(M2ErrorCode::ProviderFailure))
+                }
+            },
+            cancel,
+        )
+    };
+    let mut written = Vec::with_capacity(usize::from(capsules));
+    let mut self_check_written = Vec::new();
+    for (index, ((share, fragment), descriptor)) in
+        shares.iter().zip(&fragments).zip(&descriptors).enumerate()
+    {
+        check(&mut cancel)?;
+        let carrier = match disclosure {
+            Disclosure::Transparent => QvicCarrier::Transparent,
+            Disclosure::Sealed { .. } => QvicCarrier::Sealed(PERSONAL_BINDING),
+        };
+        let inner = write_qvic(descriptor, share, &qvcl, fragment, carrier)?;
+        match disclosure {
+            Disclosure::Transparent => written.push(write_qvct(&inner)?),
+            Disclosure::Sealed {
+                recipients,
+                self_check,
+                ..
+            } => {
+                written.push(seal(&inner, recipients[index], &mut cancel)?);
+                if let Some(recipient) = self_check {
+                    self_check_written.push(seal(&inner, recipient, &mut cancel)?);
+                }
+            }
+        }
     }
 
     let mut pin = json!({ "expectedCohortRef": reference(&cohort) });
@@ -418,8 +530,9 @@ pub fn create_transparent_kit(
     }
     let recovery_intent = canonical(&pin)?;
     RecoveryIntent::from_canonical_json(&recovery_intent, || false)?;
-    Ok(TransparentKit {
+    Ok(PersonalKit {
         capsules: written,
+        self_check_capsules: self_check_written,
         recovery_intent,
     })
 }

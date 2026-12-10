@@ -82,8 +82,8 @@
   },
   "m2CreationKat": {
     "format": "quantum-vault-v31-creation-kat/v1",
-    "path": "docs/schema/corpus/v3/m2/creation/transparent.kat.json",
-    "sha3_512": "2df9db18b8e1762cb5d9d51e9b6d6e1066229f8c02c83a984b5f86f7a061197dfb7e9c93c4b0d27771427d57a7af97c4eb06963d30e0fa2035cd6b8deb0882d9",
+    "path": "docs/schema/corpus/v3/m2/creation/kits.kat.json",
+    "sha3_512": "74be01ca077e6240cabc93fea65aabdd4de6c2cc3cfe363704958f03cf072f8a99736d52a9b7a627a7ac72729bf95e7717cece85a9df49301565f49a87619936",
     "status": "exploratory-disabled"
   },
   "m2MathematicsKat": {
