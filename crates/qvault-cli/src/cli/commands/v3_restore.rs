@@ -1690,9 +1690,16 @@ mod unix {
             ));
         }
         let path_confirmed = publication.path_confirmed(&output);
-        let report = json!({
+        // Visible output with incomplete cleanup is not a success: a surviving stage may hold
+        // a second link to the restored plaintext, and it is named so it can be removed.
+        let surviving_stage = staging.get().and_then(|stage| {
+            let path = publication.parent.requested.join(stage.path.file_name()?);
+            fs::symlink_metadata(&path).is_ok().then_some(path)
+        });
+        let mut report = json!({
             "command": "v3 restore",
-            "ok": true,
+            "ok": cleanup_complete,
+            "committed": true,
             "cliSchemaVersion": 1,
             "status": "exploratory-disabled",
             "conformingBytesEnabled": false,
@@ -1707,6 +1714,9 @@ mod unix {
             "stateOrigin": result.state_origin(),
             "distributionOrigin": result.distribution_origin(),
         });
+        if let Some(path) = &surviving_stage {
+            report["stagePath"] = json!(path.to_string_lossy());
+        }
         if ctx.json {
             println!("{}", serde_json::to_string_pretty(&report)?);
         } else if !ctx.quiet {
@@ -1723,6 +1733,17 @@ mod unix {
             if !cleanup_complete {
                 eprintln!("Output committed; restore stage cleanup or directory sync incomplete.");
             }
+            if let Some(path) = &surviving_stage {
+                eprintln!(
+                    "The stage {} may hold a second link to the restored plaintext; remove it \
+                     with: qvault-cli v3 clean-orphan --stage {}",
+                    path.display(),
+                    path.display()
+                );
+            }
+        }
+        if !cleanup_complete {
+            return Err(reported_exit(1));
         }
         Ok(())
     }
