@@ -4,6 +4,7 @@ use serde_json::Value;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::bytes::timing_safe_equal;
+use crate::manifest::jcs::canonicalize_json_to_bytes;
 use crate::v3::digest::{
     begin_representation_entry_digest, digest_hash_frame, HashField, HashFieldValue,
     RepresentationEntryDigest, REPRESENTATION_ENTRY_ID, REPRESENTATION_MANIFEST_ID,
@@ -792,6 +793,67 @@ where
     })
 }
 
+/// The digest a representation manifest commits for one entry's exact bytes.
+pub fn representation_entry_digest(bytes: &[u8]) -> M2Result<[u8; 64]> {
+    digest_hash_frame(
+        REPRESENTATION_ENTRY_ID,
+        &[
+            HashField {
+                id: 1,
+                value: HashFieldValue::AsciiId("QV-REPRESENTATION-ENTRY-BYTES-v1"),
+            },
+            HashField {
+                id: 2,
+                value: HashFieldValue::Uint64(bytes.len() as u64),
+            },
+            HashField {
+                id: 3,
+                value: HashFieldValue::Octets(bytes),
+            },
+        ],
+    )
+    .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))
+}
+
+/// Write one in-memory QVRP: the canonical manifest, then each entry after its length. The
+/// frame is read back, so every manifest rule, length and entry digest is checked before it is
+/// returned. It holds plaintext and is zeroized on drop.
+pub fn write_qvrp(manifest: &Value, entries: &[&[u8]]) -> M2Result<Zeroizing<Vec<u8>>> {
+    let manifest_bytes = Zeroizing::new(
+        canonicalize_json_to_bytes(manifest)
+            .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?,
+    );
+    let aggregate = entries
+        .iter()
+        .try_fold(0_usize, |sum, entry| sum.checked_add(entry.len()))
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    let total = entries
+        .len()
+        .checked_mul(8)
+        .and_then(|lengths| lengths.checked_add(HEADER_BYTES + manifest_bytes.len()))
+        .and_then(|prefix| prefix.checked_add(aggregate))
+        .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+    if total > LOCAL_MAXIMUM_BYTES {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let narrow =
+        |value: usize| u32::try_from(value).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit));
+    let mut output = Zeroizing::new(Vec::with_capacity(total));
+    output.extend_from_slice(b"QVRP");
+    output.extend_from_slice(&1_u16.to_be_bytes());
+    output.extend_from_slice(&0_u16.to_be_bytes());
+    output.extend_from_slice(&narrow(manifest_bytes.len())?.to_be_bytes());
+    output.extend_from_slice(&narrow(entries.len())?.to_be_bytes());
+    output.extend_from_slice(&(aggregate as u64).to_be_bytes());
+    output.extend_from_slice(&manifest_bytes);
+    for entry in entries {
+        output.extend_from_slice(&(entry.len() as u64).to_be_bytes());
+        output.extend_from_slice(entry);
+    }
+    read_qvrp(&output)?;
+    Ok(output)
+}
+
 pub fn read_qvrp(bytes: &[u8]) -> M2Result<QvrpResult<'_>> {
     let mut reader = Cursor::new(bytes, LOCAL_MAXIMUM_BYTES)?;
     let magic = reader.bytes(4)?;
@@ -887,24 +949,7 @@ pub fn read_qvrp(bytes: &[u8]) -> M2Result<QvrpResult<'_>> {
         let entry_bytes = reader.bytes(
             usize::try_from(length).map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?,
         )?;
-        let digest = digest_hash_frame(
-            REPRESENTATION_ENTRY_ID,
-            &[
-                HashField {
-                    id: 1,
-                    value: HashFieldValue::AsciiId("QV-REPRESENTATION-ENTRY-BYTES-v1"),
-                },
-                HashField {
-                    id: 2,
-                    value: HashFieldValue::Uint64(length),
-                },
-                HashField {
-                    id: 3,
-                    value: HashFieldValue::Octets(entry_bytes),
-                },
-            ],
-        )
-        .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+        let digest = representation_entry_digest(entry_bytes)?;
         if member(entry, "digest")?["digestValue"].as_str() != Some(hex::encode(digest).as_str()) {
             return fail(M2ErrorCode::FixityFailed);
         }

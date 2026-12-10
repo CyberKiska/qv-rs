@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use qvault_core::hash::sha3_512;
 use qvault_core::v3::m2::{
     read_qvcl, read_qvcs_structure, read_qvct, read_qvfr, read_qvic, read_qvrp, read_qvsh,
-    verify_qvcl, verify_qvic, write_qvfr_set, write_qvsh_set, M2Error, M2ErrorCode,
+    representation_entry_digest, verify_qvcl, verify_qvic, write_qvfr_set, write_qvrp,
+    write_qvsh_set, M2Error, M2ErrorCode,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -188,6 +189,55 @@ fn rust_writes_every_shared_qvsh_and_qvfr_math_frame_byte_for_byte() {
         let written: Vec<String> = frames.iter().map(hex::encode).collect();
         assert_eq!(written, expected, "{}", case["caseId"]);
     }
+}
+
+#[test]
+fn rust_rewrites_the_shared_qvrp_frames_from_their_manifest_and_entries() {
+    for file in ["qvrp-positive.qvrp", "qvrp-stream-multi-positive.qvrp"] {
+        let bytes = fs::read(corpus_root().join(file)).unwrap();
+        let parsed = read_qvrp(&bytes).unwrap();
+        let written = write_qvrp(&parsed.manifest, &parsed.entries).unwrap();
+        assert_eq!(written.as_slice(), bytes.as_slice(), "{file}");
+        for (entry, listed) in parsed
+            .entries
+            .iter()
+            .zip(parsed.manifest["entries"].as_array().unwrap())
+        {
+            assert_eq!(
+                hex::encode(representation_entry_digest(entry).unwrap()),
+                listed["digest"]["digestValue"]
+            );
+        }
+        // An entry that differs from its manifest digest is refused by the readback.
+        let target = parsed
+            .entries
+            .iter()
+            .position(|entry| !entry.is_empty())
+            .unwrap();
+        let mut altered = parsed.entries[target].to_vec();
+        altered[0] ^= 1;
+        let mut entries = parsed.entries.clone();
+        entries[target] = &altered;
+        assert_eq!(
+            write_qvrp(&parsed.manifest, &entries).unwrap_err().code(),
+            M2ErrorCode::FixityFailed
+        );
+        assert_eq!(
+            write_qvrp(&parsed.manifest, &entries[1..])
+                .unwrap_err()
+                .code(),
+            M2ErrorCode::FormatInvalid
+        );
+    }
+    let parsed_bytes = fs::read(corpus_root().join("qvrp-positive.qvrp")).unwrap();
+    let parsed = read_qvrp(&parsed_bytes).unwrap();
+    let oversized = vec![0_u8; 8 * 1024 * 1024];
+    assert_eq!(
+        write_qvrp(&parsed.manifest, &[&oversized])
+            .unwrap_err()
+            .code(),
+        M2ErrorCode::ResourceLimit
+    );
 }
 
 #[test]

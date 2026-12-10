@@ -3,9 +3,9 @@ mod framing;
 
 pub(crate) use crypto::{begin_payload_record_authentication, recover_authenticated_dek_observed};
 pub use crypto::{
-    recover_authenticated_dek, with_authenticated_payload, AuthenticatedDek,
-    AuthenticatedPayloadInfo, ExpectedQencIdentities, RecoveryError, RecoveryErrorCode,
-    SlotCandidate,
+    build_threshold_envelope, encrypt_payload, recover_authenticated_dek,
+    with_authenticated_payload, AuthenticatedDek, AuthenticatedPayloadInfo, ExpectedQencIdentities,
+    RecoveryError, RecoveryErrorCode, SlotCandidate,
 };
 pub(crate) use framing::validate_payload_header;
 pub use framing::{

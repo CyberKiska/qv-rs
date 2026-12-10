@@ -251,6 +251,56 @@ fn rust_executes_the_shared_composition_crypto_and_identity_kat() {
         hex::encode(aes_kw_wrap(&kek, &dek)),
         string(expected, "wrappedDekHex")
     );
+    // The writers reproduce the payload and envelope frames and identities byte for byte.
+    let fixed = |name: &str| -> [u8; 32] { bytes(inputs, name).try_into().unwrap() };
+    let representation: [u8; 64] = hex::decode(
+        field(
+            field(
+                field(field(&kat, "source"), "header"),
+                "representationRootRef",
+            ),
+            "digestValue",
+        )
+        .as_str()
+        .unwrap(),
+    )
+    .unwrap()
+    .try_into()
+    .unwrap();
+    let payload = qvault_core::v3::qenc::encrypt_payload(
+        &fixed("dek"),
+        &fixed("archiveId"),
+        &fixed("payloadDomain"),
+        &representation,
+        &plaintext,
+        || false,
+    )
+    .expect("payload writer");
+    assert_eq!(
+        hex::encode(&payload.bytes),
+        string(expected, "payloadFrameHex")
+    );
+    assert_eq!(
+        hex::encode(payload.identity.digest),
+        string(expected, "payloadId")
+    );
+    let envelope = qvault_core::v3::qenc::build_threshold_envelope(
+        &fixed("dek"),
+        &fixed("archiveId"),
+        &payload.identity.digest,
+        &fixed("slotId"),
+        &bytes(inputs, "recoveryRouteDigest").try_into().unwrap(),
+        &fixed("recoverySecret"),
+    )
+    .expect("envelope writer");
+    assert_eq!(
+        hex::encode(&envelope.bytes),
+        string(expected, "envelopeFrameHex")
+    );
+    assert_eq!(
+        hex::encode(envelope.identity.digest),
+        string(expected, "envelopeId")
+    );
     // The product wrap (OpenSSL) agrees with the KAT and the independent oracle above.
     assert_eq!(
         hex::encode(
@@ -280,6 +330,79 @@ fn rust_executes_the_shared_composition_crypto_and_identity_kat() {
     assert_eq!(
         framed_identity("envelope-id/v1", "QV-ENVELOPE-FRAME-v1", &envelope_frame),
         string(expected, "envelopeId")
+    );
+}
+
+#[test]
+fn written_multi_record_payload_opens_through_the_written_envelope() {
+    use qvault_core::v3::qenc::{
+        build_threshold_envelope, encrypt_payload, recover_authenticated_dek,
+        with_authenticated_payload, ExpectedQencIdentities, RecoveryErrorCode, SlotCandidate,
+    };
+    let (dek, archive, domain, slot, secret) = ([1; 32], [2; 32], [3; 32], [4; 32], [5; 32]);
+    let plaintext: Vec<u8> = (0..2_621_440_u32).map(|value| value as u8).collect();
+    let payload = encrypt_payload(&dek, &archive, &domain, &[6; 64], &plaintext, || false).unwrap();
+    assert_eq!(payload.records.len(), 3);
+    let envelope = build_threshold_envelope(
+        &dek,
+        &archive,
+        &payload.identity.digest,
+        &slot,
+        &[7; 64],
+        &secret,
+    )
+    .unwrap();
+    let expected = ExpectedQencIdentities {
+        envelope: envelope.identity.digest,
+        payload: payload.identity.digest,
+    };
+    let slot_id = hex::encode(slot);
+    let open = |secret: &[u8; 32]| {
+        recover_authenticated_dek(
+            &envelope.bytes,
+            expected,
+            &[SlotCandidate {
+                slot_id: &slot_id,
+                slot_secret: secret,
+            }],
+            || true,
+            || false,
+        )
+    };
+    let authenticated = open(&secret).unwrap();
+    let recovered = with_authenticated_payload(
+        &authenticated,
+        &payload.bytes,
+        |_, _| true,
+        |_| true,
+        |bytes, _| bytes.to_vec(),
+        || false,
+    )
+    .unwrap();
+    assert_eq!(recovered, plaintext);
+    assert!(matches!(
+        open(&[8; 32]).map(drop).unwrap_err().code(),
+        RecoveryErrorCode::SlotNotOpened | RecoveryErrorCode::SlotAuthenticationFailed
+    ));
+    // A plaintext beyond the in-memory frame cap is refused before any key is derived.
+    assert_eq!(
+        encrypt_payload(
+            &dek,
+            &archive,
+            &domain,
+            &[6; 64],
+            &vec![0; 8 * 1024 * 1024],
+            || false
+        )
+        .unwrap_err()
+        .code(),
+        RecoveryErrorCode::ResourceLimit
+    );
+    assert_eq!(
+        encrypt_payload(&dek, &archive, &domain, &[6; 64], &plaintext, || true)
+            .unwrap_err()
+            .code(),
+        RecoveryErrorCode::Cancelled
     );
 }
 

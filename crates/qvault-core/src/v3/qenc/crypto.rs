@@ -3,8 +3,8 @@ use std::fmt::{Debug, Display, Formatter};
 use aes_gcm::aead::{Aead, AeadCore, AeadInOut, Payload};
 use aes_gcm::KeyInit;
 use aes_gcm::{Aes256Gcm, Nonce};
-use qvault_openssl_provider::{aes256_kw_unwrap_32, AesKwError};
-use serde_json::Value;
+use qvault_openssl_provider::{aes256_kw_unwrap_32, aes256_kw_wrap_32, AesKwError};
+use serde_json::{json, Value};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::bytes::timing_safe_equal;
@@ -12,7 +12,8 @@ use crate::kdf::kmac256;
 use crate::manifest::jcs::canonicalize_json_to_bytes;
 
 use super::framing::{
-    read_envelope_frame, read_payload_frame, PayloadHeader, QencError, QencErrorCode,
+    read_envelope_frame, read_payload_frame, validate_payload_header, EnvelopeFrame, PayloadFrame,
+    PayloadHeader, QencError, QencErrorCode, PAYLOAD_IN_MEMORY_DEVELOPMENT_MAXIMUM_BYTES,
 };
 
 const CRYPTO_SUITE_ID: &str = "QV-ARCHIVE-CRYPTO-SUITE-v3-candidate-1";
@@ -490,6 +491,146 @@ pub(crate) fn recover_authenticated_dek_observed(
         envelope_identity: envelope.identity.digest,
         payload_identity,
     })
+}
+
+const RECORD_PLAINTEXT_BYTES: usize = 1_048_576;
+const DIGEST_ALGORITHM_ID: &str = "QV-DIGEST-SHA3-512-v1";
+
+fn typed_reference(digest: &[u8; 64], object_type: &str) -> Value {
+    json!({
+        "digestAlgorithm": DIGEST_ALGORITHM_ID,
+        "digestValue": hex::encode(digest),
+        "objectType": object_type,
+    })
+}
+
+/// Encrypt one in-memory plaintext into a QVPL frame under `dek`, as the JavaScript writer
+/// does: the header built here, keys and nonce prefix from the shared key schedule, then one
+/// AES-256-GCM record per started MiB with nonce prefix || index. The frame is read back.
+pub fn encrypt_payload(
+    dek: &[u8; 32],
+    archive_id: &[u8; 32],
+    payload_domain: &[u8; 32],
+    representation_root: &[u8; 64],
+    plaintext: &[u8],
+    mut cancelled: impl FnMut() -> bool,
+) -> RecoveryResult<PayloadFrame> {
+    check_cancelled(&mut cancelled)?;
+    let chunk_count = plaintext.len().div_ceil(RECORD_PLAINTEXT_BYTES).max(1);
+    if chunk_count > 16_384 {
+        return fail(RecoveryErrorCode::ResourceLimit);
+    }
+    let header_bytes = canonicalize_json_to_bytes(&json!({
+        "archiveId": hex::encode(archive_id),
+        "chunkCount": chunk_count,
+        "chunkPlaintextMaximumBytes": RECORD_PLAINTEXT_BYTES,
+        "cryptoSuiteId": CRYPTO_SUITE_ID,
+        "payloadDomain": hex::encode(payload_domain),
+        "payloadHeaderProfileId": "QV-PAYLOAD-HEADER-v1",
+        "payloadSuiteId": PAYLOAD_SUITE_ID,
+        "plaintextLength": plaintext.len(),
+        "representationRootRef": typed_reference(representation_root, "representation-manifest"),
+        "schema": "quantum-vault-immutable-payload-header/v3",
+        "version": 3,
+    }))
+    .map_err(|_| RecoveryError::new(RecoveryErrorCode::FormatInvalid))?;
+    let header = validate_payload_header(&header_bytes).map_err(map_qenc)?;
+    let total = 24 + header_bytes.len() + plaintext.len() + 24 * chunk_count;
+    if total > PAYLOAD_IN_MEMORY_DEVELOPMENT_MAXIMUM_BYTES {
+        return fail(RecoveryErrorCode::ResourceLimit);
+    }
+    let keys = payload_keys(dek, &header)?;
+    let cipher = Aes256Gcm::new_from_slice(keys.encryption.as_slice())
+        .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?;
+    // Records are encrypted in place, so the frame holds plaintext until each record is sealed.
+    let mut frame = Zeroizing::new(Vec::with_capacity(total));
+    frame.extend_from_slice(b"QVPL");
+    frame.extend_from_slice(&1_u16.to_be_bytes());
+    frame.extend_from_slice(&0_u16.to_be_bytes());
+    frame.extend_from_slice(&(header_bytes.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&(chunk_count as u32).to_be_bytes());
+    frame.extend_from_slice(&(plaintext.len() as u64).to_be_bytes());
+    frame.extend_from_slice(&header_bytes);
+    for (index, record) in (0_u32..).zip(plaintext.chunks(RECORD_PLAINTEXT_BYTES).chain(
+        // An empty plaintext still has one empty record.
+        plaintext.is_empty().then_some(&[][..]),
+    )) {
+        check_cancelled(&mut cancelled)?;
+        frame.extend_from_slice(&index.to_be_bytes());
+        frame.extend_from_slice(&(record.len() as u32).to_be_bytes());
+        let start = frame.len();
+        frame.extend_from_slice(record);
+        let mut nonce = [0_u8; 12];
+        nonce[..8].copy_from_slice(keys.nonce_prefix.as_slice());
+        nonce[8..].copy_from_slice(&index.to_be_bytes());
+        let aad = record_aad(&header, index, record.len())?;
+        let tag = cipher
+            .encrypt_inout_detached(
+                &Nonce::try_from(nonce.as_slice())
+                    .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?,
+                &aad,
+                (&mut frame[start..]).into(),
+            )
+            .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?;
+        frame.extend_from_slice(&tag);
+    }
+    read_payload_frame(&frame, cancelled).map_err(map_qenc)
+}
+
+/// Build the one-slot envelope a personal kit carries: a threshold-recovery slot whose KEK is
+/// KMAC256 of the recovery secret over the slot context and which wraps `dek` with RFC 3394,
+/// then the slot-set tag under `dek`. The frame is read back.
+pub fn build_threshold_envelope(
+    dek: &[u8; 32],
+    archive_id: &[u8; 32],
+    payload_id: &[u8; 64],
+    slot_id: &[u8; 32],
+    recovery_route: &[u8; 64],
+    recovery_secret: &[u8; 32],
+) -> RecoveryResult<EnvelopeFrame> {
+    let mut slot = json!({
+        "recoveryRouteRef": typed_reference(recovery_route, "recovery-route"),
+        "schema": "quantum-vault-envelope-slot/v3",
+        "slotId": hex::encode(slot_id),
+        "slotKind": "threshold-recovery",
+        "slotSuiteId": "QV-SLOT-THRESHOLD-32-KMAC256-AES-256-KW-v1",
+        "version": 3,
+    });
+    let kek = kmac32(
+        recovery_secret,
+        &slot_context(archive_id, payload_id, &slot)?,
+        "QV-v3 slot KEK",
+    )?;
+    let wrapped = aes256_kw_wrap_32(&kek, dek)
+        .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?;
+    slot["wrappedDEK"] = Value::String(hex::encode(wrapped));
+    let manifest = json!({
+        "archiveId": hex::encode(archive_id),
+        "cryptoSuiteId": CRYPTO_SUITE_ID,
+        "payloadRef": typed_reference(payload_id, "immutable-payload"),
+        "schema": "quantum-vault-envelope-manifest/v3",
+        "slotSetProfileId": SLOT_SET_PROFILE_ID,
+        "slots": [slot],
+        "version": 3,
+    });
+    let tag = slot_set_tag(dek, archive_id, payload_id, &manifest)?;
+    let document = canonicalize_json_to_bytes(&json!({
+        "envelopeProfileId": "QV-CRYPTO-AGILE-ENVELOPE-v1",
+        "manifest": manifest,
+        "slotSetTag": hex::encode(tag.as_slice()),
+    }))
+    .map_err(|_| RecoveryError::new(RecoveryErrorCode::FormatInvalid))?;
+    let mut frame = Vec::with_capacity(12 + document.len());
+    frame.extend_from_slice(b"QVEN");
+    frame.extend_from_slice(&1_u16.to_be_bytes());
+    frame.extend_from_slice(&0_u16.to_be_bytes());
+    frame.extend_from_slice(
+        &u32::try_from(document.len())
+            .map_err(|_| RecoveryError::new(RecoveryErrorCode::ResourceLimit))?
+            .to_be_bytes(),
+    );
+    frame.extend_from_slice(&document);
+    read_envelope_frame(&frame, || false).map_err(map_qenc)
 }
 
 struct PayloadKeys {
