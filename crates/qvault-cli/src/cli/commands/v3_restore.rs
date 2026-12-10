@@ -1451,6 +1451,14 @@ pub(crate) mod unix {
                         ) {
                             statuses[position] = InputStatus::of_failure(error, &[])
                                 .ok_or_else(|| recovery_failure(error))?;
+                            // Without a named profile, an unsupported generation contributes
+                            // no capsule to the ordinary quorum. Its suite-code namespace is foreign.
+                            if !large
+                                && intent.archive_state_profile_id().is_none()
+                                && error.code() == M2ErrorCode::UnsupportedGeneration
+                            {
+                                continue;
+                            }
                             let category = error.code().as_str();
                             let diagnostic = error.detail().map_or_else(
                                 || category.to_owned(),

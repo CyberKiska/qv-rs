@@ -240,6 +240,25 @@ fn any_two_capsules_of_the_owner_kit_restore_the_entry() {
 }
 
 #[test]
+fn ordinary_sealed_quorum_recovers_with_a_foreign_generation_spare() {
+    let scratch = Scratch::new("foreign-generation");
+    let kit = owner();
+    let keys = [&kit.keys[0]];
+    let foreign = scratch.0.join("foreign.qvcs");
+    let mut bytes = fs::read(&kit.capsules[2]).unwrap();
+    bytes[4..6].copy_from_slice(&4u16.to_be_bytes());
+    fs::write(&foreign, bytes).unwrap();
+    let selected = [foreign.as_path(), &kit.capsules[0], &kit.capsules[1]];
+    let restored = restored(&scratch, "restored", &selected, &keys, &kit.pin);
+    let expected = ["unsupported-generation", "opened", "opened"];
+    assert_eq!(statuses(&restored), expected);
+    let verified = run("verify", &selected, &keys, &kit.pin, None);
+    assert!(verified.status.success(), "{verified:?}");
+    assert_eq!(statuses(&verified), expected);
+    assert_eq!(report(&verified)["recoverable"], true);
+}
+
+#[test]
 fn a_flipped_capsule_is_excluded_and_a_copy_counts_once() {
     let scratch = Scratch::new("owner-damage");
     let kit = owner();
