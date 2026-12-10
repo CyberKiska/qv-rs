@@ -4,6 +4,8 @@ use super::{CliContext, Command, V3Command};
 
 mod v3_approval;
 mod v3_audit;
+#[cfg(unix)]
+mod v3_fs;
 mod v3_inspect;
 mod v3_restore;
 

@@ -3,7 +3,7 @@ use anyhow::Result;
 
 #[cfg(unix)]
 pub(super) fn run(args: V3ApprovalArgs, ctx: CliContext) -> Result<()> {
-    use super::v3_restore::read_bounded_control;
+    use super::v3_fs::read_bounded_control;
     use anyhow::{anyhow, ensure};
     use qvault_core::v3::auth::{
         governed_approval::{audit_governed_approval, PROFILE},
