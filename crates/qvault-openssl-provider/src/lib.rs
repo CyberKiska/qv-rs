@@ -24,6 +24,11 @@ use zeroize::{Zeroize, Zeroizing};
 mod ml_dsa;
 mod pkcs8_backup;
 
+const SLH_SPKI_PREFIX: [u8; 18] = [
+    0x30, 0x50, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x18, 0x03,
+    0x41, 0x00,
+];
+
 /// Pure SLH-DSA-SHA2-256s verification over the exact input bytes, with an empty context.
 /// The DER wrapper is fixed to id-slh-dsa-sha2-256s with absent parameters.
 pub fn verify_slh_dsa_sha2_256s(
@@ -31,17 +36,45 @@ pub fn verify_slh_dsa_sha2_256s(
     message: &[u8],
     signature: &[u8],
 ) -> Result<bool, openssl::error::ErrorStack> {
-    const SPKI_PREFIX: [u8; 18] = [
-        0x30, 0x50, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x18,
-        0x03, 0x41, 0x00,
-    ];
     let mut spki = [0_u8; 82];
-    spki[..SPKI_PREFIX.len()].copy_from_slice(&SPKI_PREFIX);
-    spki[SPKI_PREFIX.len()..].copy_from_slice(raw_public_key);
+    spki[..SLH_SPKI_PREFIX.len()].copy_from_slice(&SLH_SPKI_PREFIX);
+    spki[SLH_SPKI_PREFIX.len()..].copy_from_slice(raw_public_key);
     let key = PKey::public_key_from_der(&spki)?;
     let mut verifier = Verifier::new_without_digest(&key)?;
     verifier.verify_oneshot(signature, message)
 }
+/// Sign a candidate request with Pure SLH-DSA-SHA2-256s and its empty native context.
+pub fn sign_slh_dsa_sha2_256s(
+    der: &[u8],
+    expected_public_key: &[u8; 64],
+    message: &[u8],
+) -> Result<Vec<u8>, &'static str> {
+    const PREFIX: &[u8] = &[
+        0x30, 0x81, 0x93, 0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65,
+        0x03, 0x04, 0x03, 0x18, 0x04, 0x81, 0x80,
+    ];
+    if der.len() != PREFIX.len() + 128 || !der.starts_with(PREFIX) {
+        return Err("invalid SLH-DSA-SHA2-256s private key");
+    }
+    pkcs8_backup::check_environment(&|name| std::env::var_os(name).is_some())
+        .map_err(|_| "unavailable signing provider")?;
+    let failed = |_| {
+        clear_error_queue();
+        "SLH-DSA-SHA2-256s signing failed"
+    };
+    let key = PKey::private_key_from_pkcs8(der).map_err(failed)?;
+    let spki = key.public_key_to_der().map_err(failed)?;
+    if spki.strip_prefix(SLH_SPKI_PREFIX.as_slice()) != Some(expected_public_key.as_slice()) {
+        return Err("SLH signing key mismatch");
+    }
+    let mut signer = openssl::sign::Signer::new_without_digest(&key).map_err(failed)?;
+    let signature = signer.sign_oneshot_to_vec(message).map_err(failed)?;
+    if signature.len() != 29792 {
+        return Err("unexpected SLH signature size");
+    }
+    Ok(signature)
+}
+
 pub use ml_dsa::{
     verify_ml_dsa_87, MlDsa87SigningKey, MlDsaError, ML_DSA_87_PUBLIC_KEY_BYTES,
     ML_DSA_87_SIGNATURE_BYTES, ML_DSA_87_SPKI_PREFIX,

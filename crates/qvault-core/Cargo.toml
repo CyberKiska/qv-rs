@@ -31,4 +31,5 @@ subtle.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+fips205 = { version = "=0.4.1", default-features = false, features = ["slh_dsa_sha2_256s"] }
 anyhow.workspace = true
