@@ -141,3 +141,14 @@ For single-entry transparent 2-of-3 creation on the qualified creator platform, 
 The ordinary envelope requires exactly one slot that matches the selected threshold route. Existing ordinary envelopes can contain additional registered slots to the same DEK. Current product creators emit only a threshold slot. The named personal threshold, inventory and multi-entry profiles enforce a sole threshold slot. A claim that every ordinary archive requires a quorum would exceed the reader grammar.
 
 Keep the existing Rust refusal classes and exit values in integrations. The JS and Rust wrappers validate different request shapes; the JS wrapper gives a general nonzero exit for some pre-recovery or destination errors that the Rust CLI maps to a specific class. Both preserve a pre-existing destination. Check the reported visibility, cleanup and durability when an output transaction fails after commit.
+
+## Recognize suite diagnostics
+
+| Case | What to retain or expect |
+| --- | --- |
+| Sealed suite 1 | Keep the original ML-KEM-1024 key backup and the cohort pin. |
+| Reserved sealed suite 2 | Expect `unsupported-suite` / `provider-unavailable` before key or provider work. The public suite code and header length identify the layout. |
+| Ordinary reshare | Keep both old and new pins, together with the independent ML-DSA-87 owner public key. |
+| Composite receipt | Explicitly set `receiptSuiteId` to `QV-QSIG-ML-DSA-87-SLH-DSA-SHA2-256s-PURE-v1` and provide the independently retained SLH SPKI file as `ownerSlhPublicKey`. Verification also requires the ML owner key and both cohort pins. |
+
+The kit creator emits a one-key receipt. Explicitly selecting a composite receipt policy requires both signatures over the same continuity record.
