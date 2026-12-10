@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use qvault_core::hash::sha3_512;
 use qvault_core::v3::m2::{
     read_qvcl, read_qvcs_structure, read_qvct, read_qvfr, read_qvic, read_qvrp, read_qvsh,
-    verify_qvcl, verify_qvic, M2ErrorCode,
+    verify_qvcl, verify_qvic, write_qvfr_set, write_qvsh_set, M2Error, M2ErrorCode,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -132,6 +132,104 @@ fn rust_independently_reads_every_shared_qvsh_and_qvfr_math_frame() {
             assert!(!parsed.release_eligible);
         }
     }
+}
+
+#[test]
+fn rust_writes_every_shared_qvsh_and_qvfr_math_frame_byte_for_byte() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/corpus/v3/m2/mathematics.kat.json");
+    let corpus: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let number = |value: &Value| u8::try_from(value.as_u64().unwrap()).unwrap();
+    for case in corpus["shamir"]["qvshCases"].as_array().unwrap() {
+        let secret: [u8; 32] = hex::decode(case["secretHex"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let coefficients: Vec<u8> = case["coefficientRowsHex"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|row| hex::decode(row.as_str().unwrap()).unwrap())
+            .collect();
+        let frames = write_qvsh_set(
+            &secret,
+            number(&case["threshold"]),
+            number(&case["shareCount"]),
+            |output| {
+                output.copy_from_slice(&coefficients);
+                Ok(())
+            },
+        )
+        .unwrap();
+        let expected: Vec<&str> = case["shares"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|share| share["wireHex"].as_str().unwrap())
+            .collect();
+        let written: Vec<String> = frames.iter().map(hex::encode).collect();
+        assert_eq!(written, expected, "{}", case["caseId"]);
+    }
+    for case in corpus["erasure"]["qvfrCases"].as_array().unwrap() {
+        let source = hex::decode(case["originalHex"].as_str().unwrap()).unwrap();
+        let frames = write_qvfr_set(
+            &source,
+            number(&case["recoveryCount"]),
+            number(&case["fragmentCount"]),
+            || false,
+        )
+        .unwrap();
+        let expected: Vec<&str> = case["fragments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|fragment| fragment["frameHex"].as_str().unwrap())
+            .collect();
+        let written: Vec<String> = frames.iter().map(hex::encode).collect();
+        assert_eq!(written, expected, "{}", case["caseId"]);
+    }
+}
+
+#[test]
+fn writers_refuse_bad_geometry_and_oversized_or_cancelled_work_before_output() {
+    let refused = |code| move |error: M2Error| assert_eq!(error.code(), code);
+    let random = |output: &mut [u8]| {
+        output.fill(7);
+        Ok(())
+    };
+    for (threshold, count) in [(1, 3), (3, 3), (4, 3)] {
+        write_qvsh_set(&[1; 32], threshold, count, random)
+            .map(drop)
+            .unwrap_or_else(refused(M2ErrorCode::FormatInvalid));
+    }
+    // A randomness failure is returned as is and no share is written.
+    write_qvsh_set(&[1; 32], 2, 3, |_| {
+        Err(M2Error::new(M2ErrorCode::Cancelled))
+    })
+    .map(drop)
+    .unwrap_or_else(refused(M2ErrorCode::Cancelled));
+    assert_eq!(
+        write_qvsh_set(&[1; 32], 16, 255, random).unwrap().len(),
+        255
+    );
+    for (k, n) in [(1, 3), (3, 3)] {
+        write_qvfr_set(&[1; 10], k, n, || false)
+            .map(drop)
+            .unwrap_or_else(refused(M2ErrorCode::FormatInvalid));
+    }
+    write_qvfr_set(&[], 2, 3, || false)
+        .map(drop)
+        .unwrap_or_else(refused(M2ErrorCode::FormatInvalid));
+    // One fragment frame above 1 MiB, or all bodies above 9 MiB, is refused before encoding.
+    write_qvfr_set(&vec![0; 2 * 1024 * 1024 + 1], 2, 3, || panic!("encoded"))
+        .map(drop)
+        .unwrap_or_else(refused(M2ErrorCode::ResourceLimit));
+    write_qvfr_set(&vec![0; 1024 * 1024], 2, 20, || panic!("encoded"))
+        .map(drop)
+        .unwrap_or_else(refused(M2ErrorCode::ResourceLimit));
+    write_qvfr_set(&[1; 10], 2, 3, || true)
+        .map(drop)
+        .unwrap_or_else(refused(M2ErrorCode::Cancelled));
 }
 
 #[test]

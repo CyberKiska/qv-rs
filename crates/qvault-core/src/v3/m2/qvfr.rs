@@ -1,5 +1,6 @@
 use crate::v3::digest::{digest_hash_frame, HashField, HashFieldValue, PAYLOAD_FRAGMENT_ID};
 
+use super::gf256::{generator_matrix, gf_mul};
 use super::{fail, usize_length, Cursor, M2Error, M2ErrorCode, M2Result, STATUS};
 
 pub const HEADER_BYTES: usize = 36;
@@ -7,6 +8,10 @@ pub const SYMBOL_BYTES: u32 = 4_096;
 pub const PROFILE_ID: &str = "QV-RS-GF256-RFC5510-E4096-FRAGMENT-v1";
 pub const WIRE_MAXIMUM_BYTES: u64 = 8_590_659_620;
 pub const LOCAL_MAXIMUM_BYTES: usize = 8 * 1024 * 1024;
+/// The in-memory writer's bounds, equal to the JavaScript writer's: one fragment frame and
+/// all fragment bodies together.
+const WRITE_FRAME_MAXIMUM_BYTES: usize = 1024 * 1024;
+const WRITE_RETAINED_MAXIMUM_BYTES: usize = 9 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct QvfrResult<'a> {
@@ -114,4 +119,61 @@ pub fn read_qvfr(bytes: &[u8]) -> M2Result<QvfrResult<'_>> {
         release_eligible: false,
         status: STATUS,
     })
+}
+
+/// Encode one source into `fragment_count` systematic RFC 5510 fragments of which any
+/// `recovery_count` recover it. The source is read as zero-padded 4096-byte symbols, k per
+/// block. Every frame is read back before it is returned.
+pub fn write_qvfr_set(
+    source: &[u8],
+    recovery_count: u8,
+    fragment_count: u8,
+    mut cancel: impl FnMut() -> bool,
+) -> M2Result<Vec<Vec<u8>>> {
+    if recovery_count < 2 || recovery_count >= fragment_count || source.is_empty() {
+        return fail(M2ErrorCode::FormatInvalid);
+    }
+    let symbol = SYMBOL_BYTES as usize;
+    let recovery = usize::from(recovery_count);
+    let fragments = usize::from(fragment_count);
+    let block_count = source.len().div_ceil(recovery * symbol);
+    let body_bytes = block_count * symbol;
+    if source.len() > LOCAL_MAXIMUM_BYTES
+        || HEADER_BYTES + body_bytes > WRITE_FRAME_MAXIMUM_BYTES
+        || body_bytes * fragments > WRITE_RETAINED_MAXIMUM_BYTES
+    {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let generator = generator_matrix(recovery, fragments)?;
+    let mut output = Vec::with_capacity(fragments);
+    for (fragment_index, index_byte) in (0..fragment_count).enumerate() {
+        let mut frame = vec![0_u8; HEADER_BYTES + body_bytes];
+        frame[..4].copy_from_slice(b"QVFR");
+        frame[4..6].copy_from_slice(&1_u16.to_be_bytes());
+        frame[8..10].copy_from_slice(&1_u16.to_be_bytes());
+        frame[10] = index_byte;
+        frame[11] = recovery_count;
+        frame[12] = fragment_count;
+        frame[13] = 8;
+        frame[16..20].copy_from_slice(&SYMBOL_BYTES.to_be_bytes());
+        frame[20..28].copy_from_slice(&(source.len() as u64).to_be_bytes());
+        frame[28..36].copy_from_slice(&(block_count as u64).to_be_bytes());
+        for (block, body) in frame[HEADER_BYTES..].chunks_exact_mut(symbol).enumerate() {
+            if cancel() {
+                return fail(M2ErrorCode::Cancelled);
+            }
+            for (offset, output_byte) in body.iter_mut().enumerate() {
+                let mut value = 0_u8;
+                for (symbol_index, row) in generator.iter().enumerate() {
+                    let source_offset = (block * recovery + symbol_index) * symbol + offset;
+                    let byte = source.get(source_offset).copied().unwrap_or(0);
+                    value ^= gf_mul(byte, row[fragment_index], 0x1d);
+                }
+                *output_byte = value;
+            }
+        }
+        read_qvfr(&frame)?;
+        output.push(frame);
+    }
+    Ok(output)
 }
