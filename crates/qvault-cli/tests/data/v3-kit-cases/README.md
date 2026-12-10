@@ -29,3 +29,13 @@ but not recoverable; a pin of another kit is `unanchored` for every case. In the
 threshold-sized set of distinct capsules recovers and one fewer does not: 2 of the 2-of-4 owner kit with its key, 3 of the
 3-of-5 custodian kit with their own keys, 4 of 7 and 8 of 16 transparent capsules without a key; all 16 capsules of the
 8-of-16 kit recover together.
+
+An input that is never used is reported by position: a file over the 17 MiB capsule bound is
+`resource-limit` and is never read, and a missing or unopenable file is `unreadable`.
+
+Only these recovery classes and per-input statuses are shared. A refusal before recovery (a malformed
+pin, mixed carrier kinds, a key supplied to a transparent kit or none to a sealed one) or at
+publication (an existing destination) belongs to each command-line interface's own vocabulary: the
+JavaScript reader names it in `error` and exits 1, and the Rust CLI reports `AMBIGUOUS_INPUTS` and
+exits 9. Neither recovers or publishes anything in these cases, and their parity is not part of this
+shared contract.
