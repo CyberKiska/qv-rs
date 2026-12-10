@@ -188,18 +188,16 @@ fn refused(output: &Output, fragment: &str) {
     assert!(text.contains(fragment), "{text:?} lacks {fragment:?}");
 }
 
-/// A damaged capsule is excluded, so what remains is below the threshold or
-/// presents another cohort; the Rust core reports either public class, and
-/// neither publishes anything.
-fn refused_as_damaged(output: &Output) {
+/// A refusal names exactly one public class, and nothing is published.
+fn refused_as(output: &Output, class: &str) {
     assert!(!output.status.success(), "unexpected success: {output:?}");
     let text = report(output)["error"]
         .as_str()
         .expect("error text")
         .to_owned();
     assert!(
-        text.contains("unanchored") || text.contains("locked-or-incomplete"),
-        "{text:?}"
+        text.starts_with(&format!("v3 restore refused: {class}")),
+        "{text:?} is not {class}"
     );
 }
 
@@ -274,21 +272,26 @@ fn below_threshold_damaged_or_foreign_inputs_are_refused_without_output() {
     damaged[middle] ^= 1;
     let damaged_path = scratch.path("damaged.qvct");
     fs::write(&damaged_path, damaged).expect("damaged");
-    refused_as_damaged(&restore(
-        &[&set.capsules[0], &damaged_path],
-        &set.pin,
-        &output,
-    ));
+    refused_as(
+        &restore(&[&set.capsules[0], &damaged_path], &set.pin, &output),
+        "locked-or-incomplete",
+    );
     // A capsule of another distribution (replacement cohort) does not complete this one.
     let foreign_inner =
         fs::read(corpus().join("recovery-intent/replacement-capsule-0.qvic")).expect("capsule");
     let foreign = scratch.path("foreign.qvct");
     fs::write(&foreign, qvct(&foreign_inner)).expect("foreign");
-    refused_as_damaged(&restore(&[&set.capsules[0], &foreign], &set.pin, &output));
+    refused_as(
+        &restore(&[&set.capsules[0], &foreign], &set.pin, &output),
+        "unanchored",
+    );
     let truncated = scratch.path("truncated.qvct");
     let bytes = fs::read(&set.capsules[2]).expect("capsule");
     fs::write(&truncated, &bytes[..bytes.len() - 1]).expect("truncated");
-    refused_as_damaged(&restore(&[&set.capsules[0], &truncated], &set.pin, &output));
+    refused_as(
+        &restore(&[&set.capsules[0], &truncated], &set.pin, &output),
+        "locked-or-incomplete",
+    );
     assert!(!output.exists());
     assert!(scratch.leftovers().is_empty());
 }
@@ -384,7 +387,7 @@ fn inputs_that_open_are_never_dropped_and_the_threshold_is_not_lowered() {
         &set.pin,
         &output,
     );
-    refused_as_damaged(&result);
+    refused_as(&result, "unanchored");
     assert_eq!(statuses(&result), ["opened", "opened", "opened"]);
 
     // A pin for another cohort is still unanchored after every input opened.
