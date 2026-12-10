@@ -186,3 +186,9 @@ Single-entry large recovery uses descriptor-relative 0600 ciphertext stores
 unlinked before data is written. It authenticates the complete payload before
 interpreting its private representation and publishing any plaintext. The
 ordinary profile retains its existing resource policy.
+
+### Explicit streamed transparent creation
+
+The large creator accepts one held regular source of at most 1,000,000,000 bytes, including an empty file. Its first supported geometry is a transparent 2-of-3 kit. The selector and geometry are checked before source processing, local scratch and secret generation. The ordinary creator retains its original limits. The source identity, framed entry digest and canonical representation manifest bind the source read for encryption. Each QVPL record contains at most one MiB of plaintext. Systematic 4096-byte Reed–Solomon symbols feed three bounded fragment stores. Encrypted scratch and per-capsule stages live on the private destination filesystem. Only the canonical controls, one record and a bounded stripe batch are retained in memory.
+
+Each transparent capsule is validated against its fragment commitment before publication. The independent pin is committed only after every named capsule has been read back. A complete kit additionally requires the threshold checks on the delivered files and matching recovery of the independently hashed source. Completed names use exclusive publication; interruption reports the subset already committed.

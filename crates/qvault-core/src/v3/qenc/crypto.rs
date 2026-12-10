@@ -532,8 +532,37 @@ pub fn encrypt_payload(
     plaintext: &[u8],
     mut cancelled: impl FnMut() -> bool,
 ) -> RecoveryResult<PayloadFrame> {
+    let mut frame = Zeroizing::new(Vec::new());
+    write_payload_records(
+        dek,
+        archive_id,
+        payload_domain,
+        representation_root,
+        plaintext.len() as u64,
+        &mut &plaintext[..],
+        &mut *frame,
+        PAYLOAD_IN_MEMORY_DEVELOPMENT_MAXIMUM_BYTES as u64,
+        &mut cancelled,
+    )?;
+    read_payload_frame(&frame, cancelled).map_err(map_qenc)
+}
+
+/// Encrypt a length-bound stream. The sink sees only public framing and authenticated ciphertext.
+/// Callers retain this provisional output until readback and source revalidation succeed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_payload_records(
+    dek: &[u8; 32],
+    archive_id: &[u8; 32],
+    payload_domain: &[u8; 32],
+    representation_root: &[u8; 64],
+    length: u64,
+    source: &mut impl std::io::Read,
+    output: &mut impl std::io::Write,
+    maximum_frame_bytes: u64,
+    mut cancelled: impl FnMut() -> bool,
+) -> RecoveryResult<u64> {
     check_cancelled(&mut cancelled)?;
-    let chunk_count = plaintext.len().div_ceil(RECORD_PLAINTEXT_BYTES).max(1);
+    let chunk_count = length.div_ceil(RECORD_PLAINTEXT_BYTES as u64).max(1);
     if chunk_count > 16_384 {
         return fail(RecoveryErrorCode::ResourceLimit);
     }
@@ -545,53 +574,64 @@ pub fn encrypt_payload(
         "payloadDomain": hex::encode(payload_domain),
         "payloadHeaderProfileId": "QV-PAYLOAD-HEADER-v1",
         "payloadSuiteId": PAYLOAD_SUITE_ID,
-        "plaintextLength": plaintext.len(),
+        "plaintextLength": length,
         "representationRootRef": typed_reference(representation_root, "representation-manifest"),
         "schema": "quantum-vault-immutable-payload-header/v3",
         "version": 3,
     }))
     .map_err(|_| RecoveryError::new(RecoveryErrorCode::FormatInvalid))?;
     let header = validate_payload_header(&header_bytes).map_err(map_qenc)?;
-    let total = 24 + header_bytes.len() + plaintext.len() + 24 * chunk_count;
-    if total > PAYLOAD_IN_MEMORY_DEVELOPMENT_MAXIMUM_BYTES {
+    let total = 24 + header_bytes.len() as u64 + length + 24 * chunk_count;
+    if total > maximum_frame_bytes {
         return fail(RecoveryErrorCode::ResourceLimit);
     }
     let keys = payload_keys(dek, &header)?;
     let cipher = Aes256Gcm::new_from_slice(keys.encryption.as_slice())
         .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?;
-    // Records are encrypted in place, so the frame holds plaintext until each record is sealed.
-    let mut frame = Zeroizing::new(Vec::with_capacity(total));
-    frame.extend_from_slice(b"QVPL");
-    frame.extend_from_slice(&1_u16.to_be_bytes());
-    frame.extend_from_slice(&0_u16.to_be_bytes());
-    frame.extend_from_slice(&(header_bytes.len() as u32).to_be_bytes());
-    frame.extend_from_slice(&(chunk_count as u32).to_be_bytes());
-    frame.extend_from_slice(&(plaintext.len() as u64).to_be_bytes());
-    frame.extend_from_slice(&header_bytes);
-    for (index, record) in (0_u32..).zip(plaintext.chunks(RECORD_PLAINTEXT_BYTES).chain(
-        // An empty plaintext still has one empty record.
-        plaintext.is_empty().then_some(&[][..]),
-    )) {
+    let io_error = |_| RecoveryError::new(RecoveryErrorCode::OperationFailed);
+    let mut prefix = Vec::with_capacity(24 + header_bytes.len());
+    prefix.extend_from_slice(b"QVPL");
+    prefix.extend_from_slice(&1_u16.to_be_bytes());
+    prefix.extend_from_slice(&0_u16.to_be_bytes());
+    prefix.extend_from_slice(&(header_bytes.len() as u32).to_be_bytes());
+    prefix.extend_from_slice(&(chunk_count as u32).to_be_bytes());
+    prefix.extend_from_slice(&length.to_be_bytes());
+    prefix.extend_from_slice(&header_bytes);
+    output.write_all(&prefix).map_err(io_error)?;
+    let mut record = Zeroizing::new(vec![
+        0_u8;
+        length.min(RECORD_PLAINTEXT_BYTES as u64) as usize
+    ]);
+    let mut left = length;
+    for index in 0..chunk_count as u32 {
         check_cancelled(&mut cancelled)?;
-        frame.extend_from_slice(&index.to_be_bytes());
-        frame.extend_from_slice(&(record.len() as u32).to_be_bytes());
-        let start = frame.len();
-        frame.extend_from_slice(record);
+        let size = left.min(RECORD_PLAINTEXT_BYTES as u64) as usize;
+        let part = &mut record[..size];
+        source.read_exact(part).map_err(io_error)?;
         let mut nonce = [0_u8; 12];
         nonce[..8].copy_from_slice(keys.nonce_prefix.as_slice());
         nonce[8..].copy_from_slice(&index.to_be_bytes());
-        let aad = record_aad(&header, index, record.len())?;
+        let aad = record_aad(&header, index, part.len())?;
         let tag = cipher
             .encrypt_inout_detached(
                 &Nonce::try_from(nonce.as_slice())
                     .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?,
                 &aad,
-                (&mut frame[start..]).into(),
+                (&mut *part).into(),
             )
             .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?;
-        frame.extend_from_slice(&tag);
+        output.write_all(&index.to_be_bytes()).map_err(io_error)?;
+        output
+            .write_all(&(size as u32).to_be_bytes())
+            .map_err(io_error)?;
+        output.write_all(part).map_err(io_error)?;
+        output.write_all(&tag).map_err(io_error)?;
+        left -= size as u64;
     }
-    read_payload_frame(&frame, cancelled).map_err(map_qenc)
+    if source.read(&mut [0; 1]).map_err(io_error)? != 0 {
+        return fail(RecoveryErrorCode::FixityFailed);
+    }
+    Ok(total)
 }
 
 /// Build the one-slot envelope a personal kit carries: a threshold-recovery slot whose KEK is

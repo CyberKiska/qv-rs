@@ -27,6 +27,7 @@ pub use qvct::{
     read_qvct, read_qvct_source, read_qvct_structure, verify_qvct_source, write_qvct, QvctResult,
     QvctSourceResult, VerifiedQvctSource, VerifiedQvctSourceInfo,
 };
+pub(crate) use qvfr::write_large_audit_fragments;
 pub use qvfr::{read_qvfr, write_qvfr_set, QvfrResult};
 pub use qvic::{
     read_qvic, verify_qvic, verify_qvic_for_carrier, write_qvic, QvicCarrier, QvicResult,
@@ -42,6 +43,7 @@ pub use qvrp::{
     READ_MAXIMUM_BYTES as QVRP_READ_MAXIMUM_BYTES, WIRE_MAXIMUM_BYTES as QVRP_WIRE_MAXIMUM_BYTES,
 };
 pub use qvsh::{read_qvsh, write_qvsh_set, QvshResult};
+pub(crate) use recovery::payload_identity_hasher;
 pub use recovery::{
     audit_transparent_capsule, recover_qvcs_sources_to_transactional_publication,
     recover_qvct_sources_to_transactional_publication, AuditedCapsule, RecoveryIntent,

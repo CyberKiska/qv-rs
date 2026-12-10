@@ -759,7 +759,7 @@ fn map_payload(error: RecoveryErrorCode) -> M2Error {
     })
 }
 
-fn payload_identity_hasher(total_length: u64) -> M2Result<Sha3_512> {
+pub(crate) fn payload_identity_hasher(total_length: u64) -> M2Result<Sha3_512> {
     let mut prefix = encode_hash_frame(
         PAYLOAD_ID,
         &[

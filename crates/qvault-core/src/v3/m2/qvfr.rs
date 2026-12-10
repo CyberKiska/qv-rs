@@ -177,3 +177,99 @@ pub fn write_qvfr_set(
     }
     Ok(output)
 }
+
+pub(crate) fn fragment_hasher(fragment_index: u8, total_length: u64) -> M2Result<sha3::Sha3_512> {
+    use crate::v3::digest::encode_hash_frame;
+    use sha3::{Digest, Sha3_512};
+    let mut prefix = encode_hash_frame(
+        PAYLOAD_FRAGMENT_ID,
+        &[
+            HashField {
+                id: 1,
+                value: HashFieldValue::AsciiId(PROFILE_ID),
+            },
+            HashField {
+                id: 2,
+                value: HashFieldValue::Uint64(u64::from(fragment_index)),
+            },
+            HashField {
+                id: 3,
+                value: HashFieldValue::Uint64(total_length),
+            },
+            HashField {
+                id: 4,
+                value: HashFieldValue::Octets(&[]),
+            },
+        ],
+    )
+    .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    let length_offset = prefix
+        .len()
+        .checked_sub(8)
+        .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
+    prefix[length_offset..].copy_from_slice(&(total_length).to_be_bytes());
+    let mut hasher = Sha3_512::new();
+    hasher.update(&prefix);
+    Ok(hasher)
+}
+
+/// Stream the three systematic fragment bodies from an authenticated encrypted QVPL.
+/// The two source symbols and the parity symbol are the canonical RFC 5510 generator rows.
+pub(crate) fn write_large_audit_fragments<W: std::io::Write>(
+    payload: &mut impl std::io::Read,
+    length: u64,
+    outputs: &mut [W; 3],
+    mut cancel: impl FnMut() -> bool,
+) -> M2Result<[([u8; 64], u64); 3]> {
+    use sha3::Digest;
+    if !(1..=1_100_000_000).contains(&length) {
+        return fail(M2ErrorCode::ResourceLimit);
+    }
+    let blocks = length.div_ceil(2 * u64::from(SYMBOL_BYTES));
+    let fragment_bytes = HEADER_BYTES as u64 + blocks * u64::from(SYMBOL_BYTES);
+    let io = |_| M2Error::new(M2ErrorCode::StagingFailed);
+    let mut hashers = Vec::with_capacity(3);
+    for (i, out) in outputs.iter_mut().enumerate() {
+        let mut header = [0; HEADER_BYTES];
+        header[..4].copy_from_slice(b"QVFR");
+        header[4..6].copy_from_slice(&1u16.to_be_bytes());
+        header[8..10].copy_from_slice(&1u16.to_be_bytes());
+        header[10..14].copy_from_slice(&[i as u8, 2, 3, 8]);
+        header[16..20].copy_from_slice(&SYMBOL_BYTES.to_be_bytes());
+        header[20..28].copy_from_slice(&length.to_be_bytes());
+        header[28..36].copy_from_slice(&blocks.to_be_bytes());
+        let mut hash = fragment_hasher(i as u8, fragment_bytes)?;
+        hash.update(header);
+        out.write_all(&header).map_err(io)?;
+        hashers.push(hash);
+    }
+    let matrix = generator_matrix(2, 3)?;
+    let mut stripe = [0_u8; 8192];
+    let mut parity = [0_u8; 4096];
+    let mut left = length;
+    while left != 0 {
+        if cancel() {
+            return fail(M2ErrorCode::Cancelled);
+        }
+        let n = left.min(stripe.len() as u64) as usize;
+        payload.read_exact(&mut stripe[..n]).map_err(io)?;
+        stripe[n..].fill(0);
+        let (a, b) = stripe.split_at(4096);
+        for ((dst, a), b) in parity.iter_mut().zip(a).zip(b) {
+            *dst = gf_mul(*a, matrix[0][2], 0x1d) ^ gf_mul(*b, matrix[1][2], 0x1d);
+        }
+        for (i, part) in [a, b, &parity[..]].into_iter().enumerate() {
+            outputs[i].write_all(part).map_err(io)?;
+            hashers[i].update(part);
+        }
+        left -= n as u64;
+    }
+    if payload.read(&mut [0; 1]).map_err(io)? != 0 {
+        return fail(M2ErrorCode::FixityFailed);
+    }
+    let mut result = [([0; 64], fragment_bytes); 3];
+    for (item, hash) in result.iter_mut().zip(hashers) {
+        item.0 = hash.finalize().into();
+    }
+    Ok(result)
+}

@@ -1,0 +1,265 @@
+//! Single-entry transparent creation through bounded source and scratch streams.
+use super::*;
+use crate::v3::digest::{begin_representation_entry_digest, RepresentationEntryDigest};
+use crate::v3::m2::{
+    payload_identity_hasher, read_representation_manifest, validate_entry_media_type,
+    write_large_audit_fragments,
+};
+use crate::v3::qenc::write_payload_records;
+use sha3::Digest;
+use std::io::{self, Read, Seek, Write};
+
+pub const MAXIMUM_STREAMED_ENTRY: u64 = 1_000_000_000;
+
+pub struct StreamedTransparentKit {
+    /// A prefix includes the clear threshold share. Append its complete corresponding QVFR.
+    pub prefixes: Vec<Zeroizing<Vec<u8>>>,
+    pub fragment_length: u64,
+    pub recovery_intent: Vec<u8>,
+    pub entry_digest: [u8; 64],
+}
+
+struct HashedEntry<'a, R> {
+    source: &'a mut R,
+    hash: RepresentationEntryDigest,
+}
+
+impl<R: Read> Read for HashedEntry<'_, R> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        let n = self.source.read(output)?;
+        self.hash
+            .update(&output[..n])
+            .map_err(|_| io::ErrorKind::InvalidData)?;
+        Ok(n)
+    }
+}
+
+fn io_failure(_: io::Error) -> M2Error {
+    M2Error::new(M2ErrorCode::StagingFailed)
+}
+fn fixity() -> M2Error {
+    M2Error::new(M2ErrorCode::FixityFailed)
+}
+
+/// Read and bind a held source, re-reading it for record encryption. The caller owns four
+/// fresh, private, empty stores and all publication decisions. Only ciphertext is written to scratch.
+#[allow(clippy::too_many_arguments)]
+pub fn create_streamed_transparent_kit(
+    profile: &str,
+    name: &str,
+    media: Option<&str>,
+    length: u64,
+    source: &mut (impl Read + Seek),
+    payload: &mut (impl Read + Write + Seek),
+    fragments: &mut [impl Write; 3],
+    mut random: impl FnMut(&mut [u8]) -> M2Result<()>,
+    mut cancel: impl FnMut() -> bool,
+) -> M2Result<StreamedTransparentKit> {
+    if ![
+        DEFAULT_PROFILE_ID,
+        PERSONAL_THRESHOLD_PROFILE_ID,
+        INVENTORY_PROFILE_ID,
+    ]
+    .contains(&profile)
+    {
+        return Err(M2Error::new(M2ErrorCode::PolicyIneligible));
+    }
+    if length > MAXIMUM_STREAMED_ENTRY {
+        return Err(M2Error::new(M2ErrorCode::ResourceLimit));
+    }
+    validate_portable_entry_name(name)?;
+    validate_entry_media_type(&json!(media))?;
+    check(&mut cancel)?;
+    let begin_entry = || begin_representation_entry_digest(length).map_err(|_| fixity());
+    let mut buffer = Zeroizing::new(vec![0_u8; 1_048_576]);
+    source.rewind().map_err(io_failure)?;
+    let mut entry = HashedEntry {
+        source,
+        hash: begin_entry()?,
+    };
+    loop {
+        check(&mut cancel)?;
+        if entry.read(&mut buffer).map_err(io_failure)? == 0 {
+            break;
+        }
+    }
+    let entry_digest = entry.hash.finalize().map_err(|_| fixity())?;
+    let archive_id = draw(&mut random)?;
+    let distribution_nonce = hex::encode(draw(&mut random)?);
+    let secret = draw(&mut random)?;
+    let dek = draw(&mut random)?;
+    let domain = draw(&mut random)?;
+    let manifest = Zeroizing::new(canonical(&json!({
+        "entries":[{"digest":typed("representation-entry",&entry_digest),"length":length,"logicalName":name,"mediaType":media}],
+        "profile":REPRESENTATION_PROFILE_ID,"salt":hex::encode(draw(&mut random)?),
+        "schema":"quantum-vault-private-representation-manifest/v3","version":3
+    }))?);
+    let root = read_representation_manifest(&manifest)?.digest;
+    let mut prefix = Zeroizing::new(Vec::with_capacity(32 + manifest.len()));
+    prefix.extend_from_slice(b"QVRP\x00\x01\x00\x00");
+    prefix.extend_from_slice(&(manifest.len() as u32).to_be_bytes());
+    prefix.extend_from_slice(&1_u32.to_be_bytes());
+    prefix.extend_from_slice(&length.to_be_bytes());
+    prefix.extend_from_slice(&manifest);
+    prefix.extend_from_slice(&length.to_be_bytes());
+    let qvrp_length = prefix.len() as u64 + length;
+    source.rewind().map_err(io_failure)?;
+    let mut entry = HashedEntry {
+        source,
+        hash: begin_entry()?,
+    };
+    let mut qvrp = prefix.as_slice().chain(&mut entry);
+    let payload_length = write_payload_records(
+        &dek,
+        &archive_id,
+        &domain,
+        &root,
+        qvrp_length,
+        &mut qvrp,
+        payload,
+        1_100_000_000,
+        &mut cancel,
+    )
+    .map_err(qenc_error)?;
+    if entry.hash.finalize().map_err(|_| fixity())? != entry_digest {
+        return Err(fixity());
+    }
+    payload.flush().map_err(io_failure)?;
+    if payload.seek(io::SeekFrom::End(0)).map_err(io_failure)? != payload_length {
+        return Err(fixity());
+    }
+    payload.rewind().map_err(io_failure)?;
+    let mut hash = payload_identity_hasher(payload_length)?;
+    let mut left = payload_length;
+    while left != 0 {
+        check(&mut cancel)?;
+        let n = left.min(buffer.len() as u64) as usize;
+        payload.read_exact(&mut buffer[..n]).map_err(io_failure)?;
+        hash.update(&buffer[..n]);
+        left -= n as u64;
+    }
+    let payload_digest = hash.finalize().into();
+    let meta = prepare_archive(
+        profile,
+        false,
+        &archive_id,
+        &dek,
+        &secret,
+        &root,
+        &payload_digest,
+        &mut random,
+    )?;
+    drop(dek);
+    let shares = write_qvsh_set(&secret, 2, 3, &mut random)?;
+    drop(secret);
+    payload.rewind().map_err(io_failure)?;
+    let commitments = write_large_audit_fragments(payload, payload_length, fragments, &mut cancel)?;
+    let controls = cohort_controls(
+        &meta.borrow(profile),
+        2,
+        3,
+        0,
+        &distribution_nonce,
+        &shares,
+        &commitments,
+    )?;
+    let fragment_length = commitments[0].1;
+    let mut prefixes = Vec::with_capacity(3);
+    for (descriptor, share) in controls.descriptors.iter().zip(shares) {
+        let inner =
+            32 + descriptor.len() as u64 + 41 + controls.qvcl.len() as u64 + fragment_length;
+        if inner + 16 > crate::v3::m2::LARGE_CARRIER_BYTES {
+            return Err(M2Error::new(M2ErrorCode::ResourceLimit));
+        }
+        let mut bytes = Zeroizing::new(Vec::new());
+        bytes.extend_from_slice(b"QVCT\x00\x03\x00\x00");
+        bytes.extend_from_slice(&inner.to_be_bytes());
+        bytes.extend_from_slice(b"QVIC\x00\x03\x00\x00");
+        bytes.extend_from_slice(&(descriptor.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&41u16.to_be_bytes());
+        bytes.extend_from_slice(&0u16.to_be_bytes());
+        bytes.extend_from_slice(&(controls.qvcl.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(&fragment_length.to_be_bytes());
+        bytes.extend_from_slice(descriptor);
+        bytes.extend_from_slice(share.as_slice());
+        bytes.extend_from_slice(&controls.qvcl);
+        prefixes.push(bytes);
+    }
+    Ok(StreamedTransparentKit {
+        prefixes,
+        fragment_length,
+        recovery_intent: controls.recovery_intent,
+        entry_digest,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn entropy() -> impl FnMut(&mut [u8]) -> M2Result<()> {
+        let mut draw = 0_u8;
+        move |out| {
+            draw += 1;
+            out.fill(draw);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn streamed_creation_is_byte_identical_to_the_reviewed_ordinary_writer() {
+        for (len, profile) in [
+            (0, DEFAULT_PROFILE_ID),
+            (8193, PERSONAL_THRESHOLD_PROFILE_ID),
+            (1_050_001, INVENTORY_PROFILE_ID),
+        ] {
+            let bytes: Vec<u8> = (0..len).map(|x| (x % 251) as u8).collect();
+            let mut fragments: [Vec<u8>; 3] = std::array::from_fn(|_| Vec::new());
+            let kit = create_streamed_transparent_kit(
+                profile,
+                "file.dat",
+                None,
+                len as u64,
+                &mut Cursor::new(&bytes),
+                &mut Cursor::new(Vec::new()),
+                &mut fragments,
+                entropy(),
+                || false,
+            )
+            .unwrap();
+            let ordinary = create_personal_kit(
+                profile,
+                2,
+                3,
+                &[CreationEntry {
+                    bytes: &bytes,
+                    logical_name: "file.dat",
+                    media_type: None,
+                }],
+                &Disclosure::Transparent,
+                entropy(),
+                || false,
+            )
+            .unwrap();
+            assert_eq!(kit.recovery_intent, ordinary.recovery_intent);
+            assert_eq!(
+                kit.entry_digest,
+                representation_entry_digest(&bytes).unwrap()
+            );
+            for ((mut prefix, fragment), expected) in kit
+                .prefixes
+                .into_iter()
+                .zip(fragments)
+                .zip(ordinary.capsules)
+            {
+                assert_eq!(fragment.len() as u64, kit.fragment_length);
+                prefix.extend_from_slice(&fragment);
+                assert!(
+                    prefix == expected,
+                    "different carrier bytes for {len}-byte source"
+                );
+            }
+        }
+    }
+}

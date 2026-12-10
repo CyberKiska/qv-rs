@@ -11,10 +11,7 @@ use crate::kdf::kmac256;
 use crate::manifest::jcs::canonicalize_json_to_bytes;
 use crate::mlkem::{decapsulate, encapsulate};
 use crate::v3::archive_objects::archive_state::PROFILE_ID as ARCHIVE_STATE_PROFILE_ID;
-use crate::v3::digest::{
-    digest_hash_frame, encode_hash_frame, HashField, HashFieldValue, PAYLOAD_FRAGMENT_ID,
-    PUBLIC_KEY_REFERENCE,
-};
+use crate::v3::digest::{digest_hash_frame, HashField, HashFieldValue, PUBLIC_KEY_REFERENCE};
 
 use super::qvic::{
     verify_qvic_for_carrier, verify_streamed_qvic_control, AdmittedQvicControl,
@@ -708,35 +705,7 @@ impl StreamedQvfrDigest {
         if block_count != expected_blocks {
             return fail(M2ErrorCode::FormatInvalid);
         }
-        let mut prefix = encode_hash_frame(
-            PAYLOAD_FRAGMENT_ID,
-            &[
-                HashField {
-                    id: 1,
-                    value: HashFieldValue::AsciiId(super::qvfr::PROFILE_ID),
-                },
-                HashField {
-                    id: 2,
-                    value: HashFieldValue::Uint64(u64::from(fragment_index)),
-                },
-                HashField {
-                    id: 3,
-                    value: HashFieldValue::Uint64(total_length as u64),
-                },
-                HashField {
-                    id: 4,
-                    value: HashFieldValue::Octets(&[]),
-                },
-            ],
-        )
-        .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
-        let length_offset = prefix
-            .len()
-            .checked_sub(8)
-            .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
-        prefix[length_offset..].copy_from_slice(&(total_length as u64).to_be_bytes());
-        let mut hasher = Sha3_512::new();
-        hasher.update(&prefix);
+        let hasher = super::qvfr::fragment_hasher(fragment_index, total_length as u64)?;
         Ok((
             Self {
                 hasher,
