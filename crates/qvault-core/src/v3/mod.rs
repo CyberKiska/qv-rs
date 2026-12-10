@@ -3,6 +3,8 @@ pub mod auth;
 pub mod create;
 pub mod digest;
 pub mod format;
+#[cfg(any(test, feature = "candidate-composite-kem"))]
+pub mod kem_combiner;
 pub mod kit_check;
 pub mod m2;
 pub mod merkle;
