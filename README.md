@@ -18,7 +18,16 @@ Run the [transparent recovery drill](USAGE.md) with the public sample kit. The [
 
 ## Algorithm policy
 
-The reader supports only post-quantum public-key algorithms: ML-KEM-1024 for capsule keys and ML-DSA-87 for signatures. Its symmetric primitives are AES-256-GCM, AES-256-KW, KMAC256 and SHA3-512. The protected key backup is a PKCS#8 PBES2 container (PBKDF2-HMAC-SHA-256 with AES-256-CBC) under a generated 256-bit secret. SLH-DSA-SHA2-256s is a disabled research suite and is not part of CNSA 2.0. RSA, elliptic-curve cryptography (including Ed25519 and X25519), finite-field Diffie-Hellman and DSA are not supported. Two checks enforce this. `deny.toml` bans the classical public-key crates, so `cargo deny check` fails if one enters the dependency graph. `third_party/openssl/build.sh` compiles OpenSSL without EC, DH, DSA or legacy ciphers. RSA cannot be compiled out of OpenSSL 3.5, and the reader never calls it. The policy follows the [NSA's advice of 2026-12-02](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/) to transition to post-quantum cryptography.
+The current capsule suite uses ML-KEM-1024. The ordinary owner-signature path uses ML-DSA-87. Purpose-scoped signature research also covers SLH-DSA and a two-key ML-DSA-87/SLH-DSA profile. Its symmetric primitives are AES-256-GCM, AES-256-KW, KMAC256 and SHA3-512. The protected key backup is a PKCS#8 PBES2 container (PBKDF2-HMAC-SHA-256 with AES-256-CBC) under a generated 256-bit secret. SLH-DSA-SHA2-256s is a disabled research suite and is not part of CNSA 2.0. RSA, elliptic-curve cryptography (including Ed25519 and X25519), finite-field Diffie-Hellman and DSA are not supported. Two checks enforce this. `deny.toml` bans the classical public-key crates, so `cargo deny check` fails if one enters the dependency graph. `third_party/openssl/build.sh` compiles OpenSSL without EC, DH, DSA or legacy ciphers. RSA cannot be compiled out of OpenSSL 3.5, and the reader never calls it. The policy follows the [NSA's advice of 2026-12-02](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/) to transition to post-quantum cryptography.
+
+## Privacy, audit and agility claims
+
+| Use | What the current evidence supports | Visible data or operating assumption |
+| --- | --- | --- |
+| Private QVCS | Cohort-uniform padding and per-custodian delivery paths for the private creator. | The outer suite code, padding class, transfer size and delivery metadata remain visible. Custody independence depends on the operator. |
+| Transparent QVCT inventory | Keyless audit against an independently retained cohort pin. | Clear inventory descriptors expose cohort relationships; successful inventory checks alone do not establish recoverability. |
+| Key and suite diversity | Isolated ML-KEM/HQC combiner, native HQC/Frodo KATs and a named composite signature experiment. | HQC and Frodo are unavailable for product creation. Distinct signature public keys must both be retained and trusted for the two-key policy. |
+| Large entry | Explicit large-profile single-entry recovery and transparent 2-of-3 streamed creation on the documented local platform. | Available scratch, geometry, carrier and per-stage budgets are checked separately. Confirm exact coverage in the paired drill evidence. |
 
 ## Historical archives
 
