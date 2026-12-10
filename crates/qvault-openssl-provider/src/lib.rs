@@ -43,8 +43,8 @@ pub fn verify_slh_dsa_sha2_256s(
     verifier.verify_oneshot(signature, message)
 }
 pub use ml_dsa::{
-    MlDsa87SigningKey, MlDsaError, ML_DSA_87_PUBLIC_KEY_BYTES, ML_DSA_87_SIGNATURE_BYTES,
-    ML_DSA_87_SPKI_PREFIX,
+    verify_ml_dsa_87, MlDsa87SigningKey, MlDsaError, ML_DSA_87_PUBLIC_KEY_BYTES,
+    ML_DSA_87_SIGNATURE_BYTES, ML_DSA_87_SPKI_PREFIX,
 };
 pub use pkcs8_backup::{
     open_ml_kem_1024_seed_backup, seal_ml_kem_1024_seed_backup, Pkcs8BackupError,

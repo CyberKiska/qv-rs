@@ -7,7 +7,7 @@ use core::fmt;
 use std::env;
 
 use openssl::md_ctx::MdCtx;
-use openssl::pkey::{PKey, Private};
+use openssl::pkey::{PKey, Private, Public};
 
 use crate::pkcs8_backup::check_environment;
 use crate::{clear_error_queue, Pkcs8BackupError};
@@ -142,6 +142,59 @@ impl MlDsa87SigningKey {
     }
 }
 
+/// Verify an ML-DSA-87 signature under its context string. The public key is the exact
+/// 2,614-byte SubjectPublicKeyInfo, which OpenSSL must re-encode identically; any other key is
+/// `UnexpectedKey`. A signature that does not verify, including one of another length, is
+/// `Ok(false)`.
+pub fn verify_ml_dsa_87(
+    spki: &[u8],
+    context: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> Result<bool, MlDsaError> {
+    verify_with_environment(spki, context, message, signature, &|name| {
+        env::var_os(name).is_some()
+    })
+}
+
+fn verify_with_environment(
+    spki: &[u8],
+    context: &[u8],
+    message: &[u8],
+    signature: &[u8],
+    is_set: &dyn Fn(&str) -> bool,
+) -> Result<bool, MlDsaError> {
+    if spki.len() != ML_DSA_87_SPKI_PREFIX.len() + ML_DSA_87_PUBLIC_KEY_BYTES
+        || spki[..ML_DSA_87_SPKI_PREFIX.len()] != ML_DSA_87_SPKI_PREFIX
+    {
+        return Err(MlDsaError::UnexpectedKey);
+    }
+    check_environment(is_set).map_err(|error| match error {
+        Pkcs8BackupError::AmbientConfiguration => MlDsaError::AmbientConfiguration,
+        _ => MlDsaError::UnsupportedRuntime,
+    })?;
+    let key: PKey<Public> = PKey::public_key_from_der(spki).map_err(|_| {
+        clear_error_queue();
+        MlDsaError::UnexpectedKey
+    })?;
+    if key.public_key_to_der().ok().as_deref() != Some(spki) {
+        clear_error_queue();
+        return Err(MlDsaError::UnexpectedKey);
+    }
+    if signature.len() != ML_DSA_87_SIGNATURE_BYTES || context.len() > 255 {
+        return Ok(false);
+    }
+    let verified = (|| {
+        let mut digest_context = MdCtx::new()?;
+        digest_context
+            .digest_verify_init(None, &key)?
+            .set_context_string(context)?;
+        digest_context.digest_verify(message, signature)
+    })();
+    clear_error_queue();
+    Ok(verified.unwrap_or(false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,6 +209,56 @@ mod tests {
 
     fn seed_key(seed: &[u8; 32]) -> Vec<u8> {
         [SEED_KEY_PREFIX.as_slice(), seed].concat()
+    }
+
+    #[test]
+    fn verification_takes_the_exact_key_context_and_message() {
+        let key = MlDsa87SigningKey::from_pkcs8_der(&seed_key(&[9_u8; 32])).expect("key");
+        let other = MlDsa87SigningKey::from_pkcs8_der(&seed_key(&[8_u8; 32])).expect("key");
+        let context = b"QV-PERSONAL-RESHARE-CONTINUITY-ML-DSA-87-v1";
+        let signature = key.sign(context, b"record").expect("sign");
+        let spki = key.public_key_spki();
+        assert_eq!(
+            verify_ml_dsa_87(&spki, context, b"record", &signature),
+            Ok(true)
+        );
+        assert_eq!(
+            verify_ml_dsa_87(&spki, b"other", b"record", &signature),
+            Ok(false)
+        );
+        assert_eq!(
+            verify_ml_dsa_87(&spki, context, b"recorD", &signature),
+            Ok(false)
+        );
+        assert_eq!(
+            verify_ml_dsa_87(&spki, context, b"record", &signature[1..]),
+            Ok(false)
+        );
+        let mut flipped = signature.clone();
+        flipped[100] ^= 1;
+        assert_eq!(
+            verify_ml_dsa_87(&spki, context, b"record", &flipped),
+            Ok(false)
+        );
+        assert_eq!(
+            verify_ml_dsa_87(&other.public_key_spki(), context, b"record", &signature),
+            Ok(false)
+        );
+        assert_eq!(
+            verify_ml_dsa_87(&spki[..spki.len() - 1], context, b"record", &signature),
+            Err(MlDsaError::UnexpectedKey)
+        );
+        let mut trailing = spki.clone();
+        trailing.push(0);
+        assert_eq!(
+            verify_ml_dsa_87(&trailing, context, b"record", &signature),
+            Err(MlDsaError::UnexpectedKey)
+        );
+        assert_eq!(
+            verify_with_environment(&spki, context, b"record", &signature, &|name| name
+                == "OPENSSL_CONF"),
+            Err(MlDsaError::AmbientConfiguration)
+        );
     }
 
     #[test]
