@@ -283,14 +283,18 @@ fn resolve_purpose_row(
 }
 
 pub fn read_signature_input(bytes: &[u8]) -> ArchiveObjectResult<SignatureInput> {
-    read_selected_signature_input(bytes, false)
+    read_selected_signature_input(bytes, None)
 }
 
 pub(crate) fn read_selected_signature_input(
     bytes: &[u8],
-    composite: bool,
+    selector: Option<&str>,
 ) -> ArchiveObjectResult<SignatureInput> {
+    let composite = selector == Some(COMPOSITE_SIGNATURE_SUITE_ID);
     let mut required = REQUIRED_FIELDS.to_vec();
+    if selector.is_some() {
+        required.push("continuityRecord");
+    }
     if composite {
         required.push("componentSignerKeyRefs");
     }
@@ -299,7 +303,7 @@ pub(crate) fn read_selected_signature_input(
         ArchiveObjectLimits {
             maximum_array_items: if composite { 2 } else { 0 },
             maximum_bytes: 16_384,
-            maximum_depth: 3,
+            maximum_depth: if selector.is_some() { 5 } else { 3 },
             maximum_object_members: required.len(),
             maximum_string_utf8_bytes: 128,
         },
@@ -314,7 +318,11 @@ pub(crate) fn read_selected_signature_input(
     )?;
     require_exact_u64(input, "version", VERSION)?;
     require_exact_u64(input, "formatGeneration", VERSION)?;
-    match string_member(input, "signatureSuite")? {
+    let suite_id = string_member(input, "signatureSuite")?;
+    if selector.is_some_and(|expected| expected != suite_id) {
+        return fail(ArchiveObjectErrorCode::UnsupportedSuite);
+    }
+    match suite_id {
         SIGNATURE_SUITE_ID | SLH_DSA_SIGNATURE_SUITE_ID if !composite => {}
         COMPOSITE_SIGNATURE_SUITE_ID if composite => {
             let refs = input["componentSignerKeyRefs"]
@@ -340,9 +348,16 @@ pub(crate) fn read_selected_signature_input(
     let action = any_typed_reference(member(context, "actionContextRef")?, true)?;
     let governance = any_typed_reference(member(context, "governanceRootRef")?, true)?;
     let policy = any_typed_reference(member(context, "policyRef")?, true)?;
-    let row = if composite {
+    let row = if selector.is_some() {
+        let record = &input["continuityRecord"];
+        crate::v3::reshare::validate_record(
+            record,
+            crate::v3::reshare::RESHARE_QSIG_RECORD_PROFILE,
+        )
+        .map_err(|_| ArchiveObjectError::new(ArchiveObjectErrorCode::FormatInvalid))?;
         if purpose != "personal-reshare-continuity"
-            || target.object_type != "reshare-continuity"
+            || target.object_type != "custody-cohort"
+            || input["target"] != record["successor"]["cohortRef"]
             || action.is_some()
             || policy.is_some()
             || governance.is_some()
@@ -352,7 +367,7 @@ pub(crate) fn read_selected_signature_input(
         PurposeRow {
             purpose: "personal-reshare-continuity",
             context_mode: "independently-retained-owner",
-            target_object_type: "reshare-continuity",
+            target_object_type: "custody-cohort",
             action: ContextExpectation::Null,
             policy: ContextExpectation::Null,
             governance: ContextExpectation::Null,
