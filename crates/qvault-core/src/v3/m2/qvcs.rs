@@ -183,7 +183,9 @@ fn reference_bytes(digest: &[u8; 64]) -> M2Result<Vec<u8>> {
     .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))
 }
 
-fn public_key_digest(public_key: &[u8]) -> M2Result<[u8; 64]> {
+/// The SHA3-512 digest of a recipient public key's reference frame: the `digestValue` of its
+/// canonical `public-key` reference.
+pub fn recipient_public_key_digest(public_key: &[u8]) -> M2Result<[u8; 64]> {
     digest_hash_frame(
         PUBLIC_KEY_REFERENCE,
         &[
@@ -292,7 +294,7 @@ fn normalize_candidates_with_dummy(
         // The key pair comes from the seed by FIPS 203 KeyGen_internal, so the section 7.3
         // decapsulation-key checks hold by construction; the seed is the only private key input
         // (M2 key-trial contract). What can differ is the claimed reference.
-        if public_key_digest(&public)? != candidate.claimed_public_key_digest {
+        if recipient_public_key_digest(&public)? != candidate.claimed_public_key_digest {
             failed = true;
         }
         counters.pairwise_encapsulation_calls += 1;
@@ -1729,7 +1731,7 @@ pub fn write_qvsp(
     Ok(output)
 }
 
-struct SliceSource<'a>(&'a [u8]);
+pub(crate) struct SliceSource<'a>(pub(crate) &'a [u8]);
 
 impl ExploratoryImmutableByteSource for SliceSource<'_> {
     fn total_byte_length(&self) -> u64 {
@@ -1763,7 +1765,7 @@ pub fn seal_qvcs(
         .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
     ml_kem_1024::EncapsKey::try_from_bytes(public_key)
         .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
-    let recipient_digest = public_key_digest(&public_key)?;
+    let recipient_digest = recipient_public_key_digest(&public_key)?;
     verify_qvic_for_carrier(inner, QvicCarrier::Sealed(PERSONAL_BINDING), &mut cancel)?;
     let plaintext = write_qvsp(inner, padded_size_class_id, &recipient_digest)?;
     let mut salt = [0_u8; 32];

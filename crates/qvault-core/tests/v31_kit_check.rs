@@ -1,0 +1,164 @@
+//! The creator's in-memory recovery check over kits it has just created: every planned subset
+//! and the full set recover the source, and a subset below the threshold, another key or
+//! different source bytes do not.
+use qvault_core::v3::create::{create_personal_kit, CreationEntry, Disclosure, PersonalKit};
+use qvault_core::v3::kit_check::{recovers_entries, self_check_subsets, SeedKey};
+use qvault_core::v3::m2::{M2ErrorCode, M2Result, RecoveryIntent};
+
+fn random_seed() -> [u8; 64] {
+    let mut seed = [0_u8; 64];
+    getrandom::fill(&mut seed).unwrap();
+    seed
+}
+
+fn create(
+    profile: &str,
+    threshold: u8,
+    capsules: u8,
+    entries: &[CreationEntry<'_>],
+    disclosure: &Disclosure<'_>,
+) -> (PersonalKit, RecoveryIntent) {
+    let kit = create_personal_kit(
+        profile,
+        threshold,
+        capsules,
+        entries,
+        disclosure,
+        |output: &mut [u8]| -> M2Result<()> {
+            getrandom::fill(output).unwrap();
+            Ok(())
+        },
+        || false,
+    )
+    .unwrap();
+    let pin = RecoveryIntent::from_canonical_json(&kit.recovery_intent, || false).unwrap();
+    (kit, pin)
+}
+
+fn pick<'a>(capsules: &'a [zeroize::Zeroizing<Vec<u8>>], positions: &[usize]) -> Vec<&'a [u8]> {
+    positions.iter().map(|&i| capsules[i].as_slice()).collect()
+}
+
+fn every_subset_recovers(
+    capsules: &[zeroize::Zeroizing<Vec<u8>>],
+    threshold: usize,
+    pin: &RecoveryIntent,
+    key: Option<&SeedKey>,
+    entries: &[CreationEntry<'_>],
+) {
+    let plan = self_check_subsets(capsules.len(), threshold).unwrap();
+    for subset in &plan.subsets {
+        assert!(
+            recovers_entries(&pick(capsules, subset), pin, key, entries, || false).unwrap(),
+            "{subset:?}"
+        );
+    }
+    let all: Vec<usize> = (0..capsules.len()).collect();
+    assert!(recovers_entries(&pick(capsules, &all), pin, key, entries, || false).unwrap());
+    let below: Vec<usize> = (0..threshold - 1).collect();
+    assert!(!recovers_entries(&pick(capsules, &below), pin, key, entries, || false).unwrap());
+}
+
+#[test]
+fn a_transparent_threshold_kit_recovers_from_every_planned_subset() {
+    let bytes: Vec<u8> = (0..70_000_u32).map(|i| (i * 7 + 3) as u8).collect();
+    let entries = [CreationEntry {
+        logical_name: "notes.txt",
+        media_type: "text/plain",
+        bytes: &bytes,
+    }];
+    let (kit, pin) = create(
+        "QV-PERSONAL-TRANSPARENT-THRESHOLD-v1",
+        3,
+        5,
+        &entries,
+        &Disclosure::Transparent,
+    );
+    every_subset_recovers(&kit.capsules, 3, &pin, None, &entries);
+    // Other source bytes, another name or another media type are not this kit.
+    let mut other = bytes.clone();
+    other[69_999] ^= 1;
+    for changed in [
+        CreationEntry {
+            bytes: &other,
+            ..entries[0]
+        },
+        CreationEntry {
+            logical_name: "notes.md",
+            ..entries[0]
+        },
+        CreationEntry {
+            media_type: "text/markdown",
+            ..entries[0]
+        },
+    ] {
+        let all = pick(&kit.capsules, &[0, 1, 2]);
+        assert!(!recovers_entries(&all, &pin, None, &[changed], || false).unwrap());
+    }
+    let all = pick(&kit.capsules, &[0, 1, 2]);
+    assert_eq!(
+        recovers_entries(&all, &pin, None, &entries, || true)
+            .unwrap_err()
+            .code(),
+        M2ErrorCode::Cancelled
+    );
+}
+
+#[test]
+fn sealed_kits_recover_under_their_own_key_only() {
+    let a: Vec<u8> = vec![1; 4_000];
+    let b: Vec<u8> = vec![2; 9_000];
+    let entries = [
+        CreationEntry {
+            logical_name: "docs/a.txt",
+            media_type: "text/plain",
+            bytes: &a,
+        },
+        CreationEntry {
+            logical_name: "docs/b.bin",
+            media_type: "application/octet-stream",
+            bytes: &b,
+        },
+    ];
+    // Owner-key mode: every capsule to one key.
+    let owner = SeedKey::from_seed(&random_seed()).unwrap();
+    let recipients = [owner.public_key(); 3];
+    let (kit, pin) = create(
+        "QV-PERSONAL-MULTI-ENTRY-v1",
+        2,
+        3,
+        &entries,
+        &Disclosure::Sealed {
+            recipients: &recipients,
+            self_check: None,
+            padding_floor_class_id: 1,
+        },
+    );
+    every_subset_recovers(&kit.capsules, 2, &pin, Some(&owner), &entries);
+    let stranger = SeedKey::from_seed(&random_seed()).unwrap();
+    let all = pick(&kit.capsules, &[0, 1, 2]);
+    assert!(!recovers_entries(&all, &pin, Some(&stranger), &entries, || false).unwrap());
+
+    // Custodian mode: the throwaway self-check key opens only its own copies.
+    let custodians: Vec<SeedKey> = (0..4)
+        .map(|_| SeedKey::from_seed(&random_seed()).unwrap())
+        .collect();
+    let throwaway = SeedKey::from_seed(&random_seed()).unwrap();
+    let keys: Vec<&[u8]> = custodians.iter().map(SeedKey::public_key).collect();
+    let single = [entries[0]];
+    let (kit, pin) = create(
+        "QV-ARCHIVE-STATE-v1",
+        3,
+        4,
+        &single,
+        &Disclosure::Sealed {
+            recipients: &keys,
+            self_check: Some(throwaway.public_key()),
+            padding_floor_class_id: 2,
+        },
+    );
+    every_subset_recovers(&kit.self_check_capsules, 3, &pin, Some(&throwaway), &single);
+    let delivered = pick(&kit.capsules, &[0, 1, 2, 3]);
+    assert!(!recovers_entries(&delivered, &pin, Some(&throwaway), &single, || false).unwrap());
+    assert_eq!(throwaway.seed().len(), 64);
+}

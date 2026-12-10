@@ -3,6 +3,7 @@ pub mod auth;
 pub mod create;
 pub mod digest;
 pub mod format;
+pub mod kit_check;
 pub mod m2;
 pub mod merkle;
 pub mod qenc;

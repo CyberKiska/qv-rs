@@ -41,6 +41,7 @@ const RECOVERY_SECRET_PROFILE_ID: &str = "QV-RECOVERY-SECRET-32-v1";
 const MULTI_ENTRY_MAXIMUM_ENTRIES: usize = 16;
 
 /// One private entry: its name and media type live only inside the encrypted payload.
+#[derive(Clone, Copy)]
 pub struct CreationEntry<'a> {
     pub logical_name: &'a str,
     pub media_type: &'a str,
