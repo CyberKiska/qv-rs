@@ -53,7 +53,7 @@ The CLI transaction follows the JavaScript creator:
 The subset plan is exhaustive up to 35 subsets and cyclic windows beyond that. Core files are disabled and termination signals are recorded, so a transaction stops before its next output.
 
 Limits:
-- Creation is qualified only on darwin/arm64/26B131.
+- Creation runs on macOS arm64 (any OS build) with local APFS.
 - The physical tests cover interrupted staging, failed delivery checks and no-replace publication. Sudden power loss remains unqualified.
 - Owner-key creation releases the source after its final descriptor identity check. Verification of the delivered files uses the retained source fingerprint.
 

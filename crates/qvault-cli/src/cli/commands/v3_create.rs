@@ -1,7 +1,7 @@
 //! `v3 provision-key` and `v3 create`: the independent Rust creator. It takes the JavaScript
 //! creator's canonical JSON configuration and runs the same transaction in each custody mode,
 //! in process and with no JavaScript:
-//! 1. check the qualified platform tuple and record this executable's digest;
+//! 1. check the platform (macOS arm64) and record this executable's digest;
 //! 2. hold every source, then create the kit and recover it in memory;
 //! 3. revalidate the sources;
 //! 4. publish each output as a new file, never replacing one, and read it back;
@@ -63,8 +63,6 @@ const KIT_CAPSULE_MAXIMUM_BYTES: u64 = 1_050_268;
 /// The JavaScript kit's padding floor bound (`V3_KIT_PADDING_FLOOR_MAXIMUM_CLASS`).
 const PADDING_FLOOR_MAXIMUM_CLASS: u64 = 3;
 const PERSONAL_MAXIMUM_CAPSULES: u64 = 16;
-/// The one qualified tuple, as `v3-platform-tuples.js` names it: darwin, arm64, this build.
-const QUALIFIED_OS_BUILD: &str = "26B131";
 const READER_MAXIMUM_BYTES: u64 = 512 * 1024 * 1024;
 /// ML-KEM-1024-RFC9935-SPKI-DER-v1: this prefix, then the 1,568-byte encapsulation key.
 const SPKI_PREFIX: [u8; 22] = [
@@ -162,19 +160,15 @@ fn cancelled() -> bool {
     process::termination_requested()
 }
 
+/// Creation needs macOS on arm64 (any OS build), as `v3-platform-tuples.js` names it.
 fn qualified_platform() -> Result<()> {
-    let build = process::os_build().ok();
-    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        && build.as_deref() == Some(QUALIFIED_OS_BUILD)
-    {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return Ok(());
     }
     Err(refuse(format!(
-        "unsupported-environment: creation requires the qualified platform darwin/arm64/{QUALIFIED_OS_BUILD}; \
-         this is {}/{}/{}",
+        "unsupported-environment: creation requires darwin/arm64; this is {}/{}",
         std::env::consts::OS,
-        std::env::consts::ARCH,
-        build.as_deref().unwrap_or("unknown")
+        std::env::consts::ARCH
     )))
 }
 

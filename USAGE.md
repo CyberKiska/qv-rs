@@ -32,7 +32,7 @@ publication, the file stays in the originally selected directory.
 
 ## Create and maintain a kit
 
-The creator commands take one absolute canonical JSON configuration, in the JavaScript product's grammar, through `--config FILE`. They run only on the qualified platform tuple darwin/arm64/26B131 and refuse elsewhere with `unsupported-environment`.
+The creator commands take one absolute canonical JSON configuration, in the JavaScript product's grammar, through `--config FILE`. They run on macOS arm64 (any OS build) with local APFS and refuse elsewhere with `unsupported-environment`.
 
 Every output is a new file: nothing is replaced. The commands that write capsules need separate private directories, distinct on disk, for the capsules, each pin and the key or receipt. They read every output back before reporting it. The report lists each output's `visibility`, `pathConfirmed`, `durability` and `cleanup` in the JavaScript reader's vocabulary.
 

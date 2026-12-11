@@ -1,7 +1,7 @@
 #![cfg(unix)]
 //! The Rust creator end to end: `provision-key` and `create` in every custody mode, each kit
 //! restored by `v3 restore`, and the refusals of the closed configuration. Creation runs only on
-//! the qualified platform tuple; elsewhere these tests check that it refuses.
+//! macOS arm64; elsewhere these tests check that it refuses.
 use std::fs::{self, DirBuilder};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -58,10 +58,6 @@ impl Drop for Scratch {
 
 fn qualified() -> bool {
     cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        && Command::new("/usr/sbin/sysctl")
-            .args(["-n", "kern.osversion"])
-            .output()
-            .is_ok_and(|output| output.stdout == b"26B131\n")
 }
 
 /// Run the CLI with `--json`; `secrets`, when given, arrive on an anonymous pipe as fd 3.
