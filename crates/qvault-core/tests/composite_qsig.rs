@@ -82,7 +82,7 @@ fn independent_math_and_structural_refusals() {
 fn synthetic_rust_signature_matches_the_independent_public_keys() {
     let (msg, _, public) = sections(NOBLE);
     let seed = |offset: u8| std::array::from_fn::<u8, 32, _>(|i| offset + i as u8);
-    let (pk, sk) = KG::keygen_with_seeds(&seed(0), &seed(32), &seed(64));
+    let (pk, sk) = KG::keygen_from_seed(&seed(0), &seed(32), &seed(64));
     assert_eq!(pk.into_bytes().as_slice(), &public[2592..]);
     let mut ml_der =
         Zeroizing::new(hex::decode("3034020100300b060960864801650304031304228020").unwrap());
