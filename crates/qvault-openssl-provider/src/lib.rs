@@ -1,5 +1,5 @@
 //! Narrow, safe KMAC256 and AES-256-KW adapter over OpenSSL 3's provider API, the
-//! writer and opener of the V3 protected key backup (a closed-profile PKCS#8
+//! writer and opener of the protected key backup (a closed-profile PKCS#8
 //! container), and ML-DSA-87 signing for reshare continuity receipts.
 //!
 //! All foreign calls and pointer ownership are contained here so callers can

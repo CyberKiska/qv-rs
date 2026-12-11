@@ -13,7 +13,7 @@ pub use errors::{emit_error, exit_code};
 #[command(
     name = "qvault-cli",
     version,
-    about = "Experimental Quantum Vault V3 reader"
+    about = "Quantum Vault reader and creator"
 )]
 struct Cli {
     #[arg(long, global = true, help = "Emit cliSchemaVersion:1 JSON")]
@@ -30,26 +30,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    V3(V3Args),
-}
-
-#[derive(Parser)]
-struct V3Args {
-    #[command(subcommand)]
-    command: V3Command,
-}
-
-/// Disabled V3 lane. Nothing here enables conforming bytes or production.
-#[derive(Subcommand)]
-enum V3Command {
-    Inspect(V3InspectArgs),
+    Inspect(InspectArgs),
     /// Authenticate transparent capsules without a key and account for their cohorts.
-    Audit(V3AuditArgs),
+    Audit(AuditArgs),
     /// Audit detached signatures on a separately pinned governed state.
-    AuditApproval(V3ApprovalArgs),
+    AuditApproval(ApprovalArgs),
     /// Create a kit from an absolute canonical JSON configuration, in the JavaScript creator's
     /// grammar; the owner-key secret is read from fd 3.
-    Create(V3CreateArgs),
+    Create(CreateArgs),
     /// Provision a protected ML-KEM-1024 key: {"keyBackupOutput": "/abs/key.p8"} writes the
     /// backup sealed under the fd-3 secret, its public-key reference and its public key.
     ProvisionKey {
@@ -83,12 +71,12 @@ enum V3Command {
         #[arg(long)]
         stage: PathBuf,
     },
-    Restore(V3RestoreArgs),
-    Verify(V3VerifyArgs),
+    Restore(RestoreArgs),
+    Verify(VerifyArgs),
 }
 
 #[derive(Parser)]
-struct V3CreateArgs {
+struct CreateArgs {
     #[arg(long, value_parser = ["large"], help = "Stream one large entry through private disk scratch")]
     resource_profile: Option<String>,
     #[arg(
@@ -115,7 +103,7 @@ enum Custody {
 }
 
 #[derive(Parser)]
-struct V3ApprovalArgs {
+struct ApprovalArgs {
     #[arg(long)]
     profile: String,
     #[arg(long)]
@@ -134,7 +122,7 @@ struct V3ApprovalArgs {
 }
 
 #[derive(Parser)]
-struct V3InspectArgs {
+struct InspectArgs {
     #[arg(
         long = "artifact",
         num_args = 1..,
@@ -147,7 +135,7 @@ struct V3InspectArgs {
 }
 
 #[derive(Parser)]
-struct V3AuditArgs {
+struct AuditArgs {
     #[arg(long, value_parser = ["large"], help = "Authenticate larger transparent capsules using bounded reads")]
     resource_profile: Option<String>,
     #[arg(
@@ -167,7 +155,7 @@ struct V3AuditArgs {
 }
 
 #[derive(Parser)]
-struct V3RestoreArgs {
+struct RestoreArgs {
     #[arg(long, value_parser = ["large"], help = "Opt into larger single-entry recovery with encrypted disk scratch")]
     resource_profile: Option<String>,
     #[arg(
@@ -216,7 +204,7 @@ struct V3RestoreArgs {
 
 /// The recovery drill: the restore inputs without an output.
 #[derive(Parser)]
-struct V3VerifyArgs {
+struct VerifyArgs {
     #[arg(long, value_parser = ["large"], help = "Opt into larger single-entry recovery with encrypted disk scratch")]
     resource_profile: Option<String>,
     #[arg(

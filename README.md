@@ -1,6 +1,6 @@
-# Quantum Vault V3 Rust reader
+# Quantum Vault Rust reader
 
-`qvault-cli` is the Unix companion to the Quantum Vault V3 command-line product, release candidate 3.1.0-rc.2. One owner maintains it, and it has had no independent security audit. It inspects capsule framing, verifies an independently pinned quorum and restores authenticated entries. Default kits produce a single file. Named multi-entry kits require a new private directory. The Rust reader operates offline and implements its own parsing, authentication and recovery. It also creates and maintains kits independently, with no JavaScript at runtime. `provision-key`, `create`, `rotate`, `reshare` and `check-reshare` take the JavaScript product's canonical JSON configuration and run on macOS arm64 (any OS build) with local APFS.
+`qvault-cli` is the Unix companion to the Quantum Vault command-line product, release candidate 3.1.0-rc.2. One owner maintains it, and it has had no independent security audit. It inspects capsule framing, verifies an independently pinned quorum and restores authenticated entries. Default kits produce a single file. Named multi-entry kits require a new private directory. The Rust reader operates offline and implements its own parsing, authentication and recovery. It also creates and maintains kits independently, with no JavaScript at runtime. `provision-key`, `create`, `rotate`, `reshare` and `check-reshare` take the JavaScript product's canonical JSON configuration and run on macOS arm64 (any OS build) with local APFS.
 
 ## Build and run
 
@@ -11,10 +11,10 @@ third_party/openssl/build.sh /path/to/openssl-3.5.10.tar.gz
 rustup run 1.100.1 cargo fetch --locked
 rustup run 1.100.1 cargo build -p qvault-cli --no-default-features --locked --offline
 ./target/debug/qvault-cli --version
-./target/debug/qvault-cli v3 --help
+./target/debug/qvault-cli --help
 ```
 
-Run the [transparent recovery drill](USAGE.md) with the public sample kit. The [architecture notes](ARCHITECTURE.md) explain what the reader authenticates and when it writes to disk. The [V3 corpus](crates/qvault-core/tests/data/corpus/v3/README.md) describes the shared format vectors. Keep the independently retained recovery pin with your recovery instructions.
+Run the [transparent recovery drill](USAGE.md) with the public sample kit. The [architecture notes](ARCHITECTURE.md) explain what the reader authenticates and when it writes to disk. The [format corpus](crates/qvault-core/tests/data/corpus/v3/README.md) describes the shared format vectors. Keep the independently retained recovery pin with your recovery instructions.
 
 ## Algorithm policy
 
@@ -25,7 +25,7 @@ The reader supports only post-quantum public-key algorithms: ML-KEM-1024 for cap
 | Use | What the current evidence supports | Visible data or operating assumption |
 | --- | --- | --- |
 | Private QVCS | Cohort-uniform padding and per-custodian delivery paths for the private creator. | The outer suite code, padding class, transfer size and delivery metadata remain visible. Custody independence depends on the operator. |
-| Transparent QVCT inventory | Keyless audit against an independently retained cohort pin. Use `v3 audit --resource-profile large` for bounded reads of up to 16 explicitly supplied carriers, each at most 1,073,768,068 bytes. | Clear inventory descriptors expose cohort relationships; successful inventory checks alone do not establish recoverability. |
+| Transparent QVCT inventory | Keyless audit against an independently retained cohort pin. Use `audit --resource-profile large` for bounded reads of up to 16 explicitly supplied carriers, each at most 1,073,768,068 bytes. | Clear inventory descriptors expose cohort relationships; successful inventory checks alone do not establish recoverability. |
 | Key and suite diversity | Isolated ML-KEM/HQC combiner, native HQC/Frodo KATs and a named composite signature experiment. | HQC and Frodo are unavailable for product creation. Distinct signature public keys must both be retained and trusted for the two-key policy. |
 | Large entry | Explicit large-profile single-entry recovery and streamed transparent, owner-key and distinct-custodian creation on the documented local platform. | Available scratch, geometry, carrier and per-stage budgets are checked separately. Confirm exact coverage in the paired drill evidence. |
 

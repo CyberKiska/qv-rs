@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 fn corpus_json_files_are_valid_json() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/corpus");
     // RecoveryIntent grammar vectors deliberately preserve malformed raw JSON.
-    // v3_m2_recovery_intent validates every indexed raw vector and its hash.
+    // recovery_intent validates every indexed raw vector and its hash.
     let intent_root = root.join("v3/m2/recovery-intent");
     let intent_index: serde_json::Value =
         serde_json::from_slice(&fs::read(intent_root.join("index.json")).unwrap()).unwrap();

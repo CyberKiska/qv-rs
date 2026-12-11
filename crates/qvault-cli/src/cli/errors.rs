@@ -25,7 +25,7 @@ fn reported_exit_status(error: &anyhow::Error) -> Option<i32> {
 }
 
 /// Maps `QvCode` to the process exit status. Status 2 is a usage error. Statuses
-/// 4, 6, 7, 8, 10, 11 and 12 are reserved: no V3 path produces them and they must
+/// 4, 6, 7, 8, 10, 11 and 12 are reserved: no path produces them and they must
 /// not be reused for a different meaning.
 pub(crate) fn map_qv_code_to_exit(code: QvCode) -> i32 {
     match code {
@@ -102,10 +102,13 @@ pub(crate) fn json_requested() -> bool {
 }
 
 pub(crate) fn command_name_from_args() -> Value {
+    use clap::CommandFactory;
+    let names = super::Cli::command();
     env::args_os()
         .skip(1)
         .filter_map(|arg| arg.into_string().ok())
-        .find(|arg| arg == "v3")
+        .find(|arg| !arg.starts_with('-'))
+        .filter(|arg| names.find_subcommand(arg).is_some())
         .map(Value::String)
         .unwrap_or(Value::Null)
 }

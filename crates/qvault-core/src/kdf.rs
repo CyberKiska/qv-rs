@@ -39,7 +39,7 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_m2_crypto_dependencies_are_exact_pinned_with_required_features() {
+    fn reviewed_crypto_dependencies_are_exact_pinned_with_required_features() {
         let manifest = include_str!("../../../Cargo.toml");
         for required in [
             r#"aes = { version = "=0.9.4", default-features = false, features = ["zeroize"] }"#,
@@ -53,7 +53,7 @@ mod tests {
         ] {
             assert!(
                 manifest.contains(required),
-                "missing exact M2 crypto pin: {required}"
+                "missing exact crypto pin: {required}"
             );
         }
     }

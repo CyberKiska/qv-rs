@@ -1,6 +1,6 @@
-# V3 reader architecture
+# Reader architecture
 
-`qvault-cli` handles explicit paths, protected key input, machine-readable reports and single-file publication on Unix. `qvault-core` implements the V3 format, capsule authentication, cohort selection and recovery. `qvault-openssl-provider` links the reviewed static OpenSSL release for the protected-key and cryptographic operations it supplies. The [provider build](third_party/openssl/README.md) records the archive and compiler. The public [V3 corpus](crates/qvault-core/tests/data/corpus/v3/README.md) supplies shared test vectors for both implementations.
+`qvault-cli` handles explicit paths, protected key input, machine-readable reports and single-file publication on Unix. `qvault-core` implements the archive format, capsule authentication, cohort selection and recovery. `qvault-openssl-provider` links the reviewed static OpenSSL release for the protected-key and cryptographic operations it supplies. The [provider build](third_party/openssl/README.md) records the archive and compiler. The public [V3 corpus](crates/qvault-core/tests/data/corpus/v3/README.md) supplies shared test vectors for both implementations.
 
 ## From a capsule to a file
 
@@ -34,7 +34,7 @@ The local reader limits each capsule and the recovered entry to 17 MiB and accep
 
 ### Independent creation
 
-`qvault-core` writes every V3 object itself:
+`qvault-core` writes every archive object itself:
 - Shamir shares and the striped Reed-Solomon fragments;
 - the payload and its envelope;
 - the archive state, recovery route, cohort, closure and inner capsules;
@@ -135,7 +135,7 @@ governance references at stage 9 join 19.2.
 
 ### Offline witness renewal and root succession
 
-`v3::auth::evidence_succession` exposes a disabled, named, single-object
+`auth::evidence_succession` exposes a disabled, named, single-object
 audit. A timestamp-shaped field supplied by an archive has no authority.
 The independently current checkpoint pins the witness, subject, observation
 chain tip, time horizon and eligibility cutoff. Every witness imprint covers

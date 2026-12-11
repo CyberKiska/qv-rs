@@ -61,5 +61,5 @@ Run in the repository root on the pinned toolchain:
 ```sh
 cargo test --locked --offline -p qvault-core --lib --no-run --message-format=json > build-events.jsonl
 bin=$(python3 -c 'import json,sys; print(next(v["executable"] for line in sys.stdin if (v:=json.loads(line)).get("executable") and v["target"]["name"]=="qvault_core" and v["profile"]["test"]))' < build-events.jsonl)
-cat "$HQC5_PUBLIC_RSP" | sh -c 'exec 3<&0; exec "$@" </dev/null' kat "$bin" v3::kem_combiner::tests::official_hqc5_components_match_both_javascript_providers --exact --ignored
+cat "$HQC5_PUBLIC_RSP" | sh -c 'exec 3<&0; exec "$@" </dev/null' kat "$bin" kem_combiner::tests::official_hqc5_components_match_both_javascript_providers --exact --ignored
 ```

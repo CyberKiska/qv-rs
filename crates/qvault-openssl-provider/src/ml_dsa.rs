@@ -1,4 +1,4 @@
-//! ML-DSA-87 signing for the V3 personal reshare continuity receipt: pure FIPS 204
+//! ML-DSA-87 signing for the personal reshare continuity receipt: pure FIPS 204
 //! signing with a context string, through OpenSSL's EVP digest-sign interface with
 //! no digest. The key is an RFC 9881 `PrivateKeyInfo` in any of its three forms;
 //! its public key must encode as the ML-DSA-87 `SubjectPublicKeyInfo`. Callers verify

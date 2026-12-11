@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use qvault_core::v3::m2::{read_qvcs_structure, read_qvct_structure, read_qvsh};
+use qvault_core::carrier::{read_qvcs_structure, read_qvct_structure, read_qvsh};
 
 fuzz_target!(|bytes: &[u8]| {
     if bytes.len() > 65536 {

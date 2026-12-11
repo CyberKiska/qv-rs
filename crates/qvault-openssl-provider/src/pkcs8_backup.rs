@@ -1,4 +1,4 @@
-//! Writes and opens the V3 protected recipient-key backup: a standard RFC 5958
+//! Writes and opens the protected recipient-key backup: a standard RFC 5958
 //! `EncryptedPrivateKeyInfo` using RFC 8018 PBES2 (PBKDF2-HMAC-SHA256, 16-byte
 //! salt, 2,048 iterations, AES-256-CBC) over the 86-byte seed-only RFC 9935
 //! ML-KEM-1024 private key, exactly 198 bytes. OpenSSL's `PKCS8_encrypt` and
@@ -319,7 +319,7 @@ mod tests {
     use super::*;
 
     const SECRET: &[u8; 64] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    // Public synthetic vectors exported by the V3 JavaScript key-backup path.
+    // Public synthetic vectors exported by the JavaScript key-backup path.
     const FIXTURE: &str = include_str!("../tests/data/pkcs8-backup-fixture.hex");
     const PROVISIONED: &str = include_str!("../tests/data/pkcs8-backup-provisioned.hex");
     const PROVISIONED_SEED: &str = include_str!("../tests/data/pkcs8-backup-provisioned-seed.hex");

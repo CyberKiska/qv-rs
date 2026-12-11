@@ -1,4 +1,4 @@
-# Using the Rust V3 reader
+# Using the Rust reader
 
 Build the default-feature executable as described in the [README](README.md). The following Unix shell commands run from the repository root and use the public synthetic transparent kit. Repeating the restore requires a fresh output path.
 
@@ -7,11 +7,11 @@ QV="$PWD/target/debug/qvault-cli"
 kit="$PWD/crates/qvault-cli/tests/data/v3-kit-cases"
 capsules="$kit/transparent"
 pin="$capsules/pin.json"
-"$QV" --json v3 inspect --artifact "$capsules/capsule-1.qvct"
-"$QV" --json v3 verify --capsule "$capsules/capsule-1.qvct" "$capsules/capsule-2.qvct" --intent "$pin"
+"$QV" --json inspect --artifact "$capsules/capsule-1.qvct"
+"$QV" --json verify --capsule "$capsules/capsule-1.qvct" "$capsules/capsule-2.qvct" --intent "$pin"
 out=$(mktemp -d)
 out=$(cd "$out" && pwd -P)
-"$QV" --json v3 restore --capsule "$capsules/capsule-1.qvct" "$capsules/capsule-2.qvct" --intent "$pin" --output "$out/recovered.bin"
+"$QV" --json restore --capsule "$capsules/capsule-1.qvct" "$capsules/capsule-2.qvct" --intent "$pin" --output "$out/recovered.bin"
 cmp "$out/recovered.bin" "$kit/entry.bin"
 ```
 
@@ -19,10 +19,10 @@ For a real drill, supply your own independently retained canonical `RecoveryInte
 
 | Command | Inputs and result |
 | --- | --- |
-| `v3 inspect --artifact FILE…` | Accepts 1–16 paths. Classifies the clear outer framing and reports sealed, transparent, invalid, unsupported or unreadable. Inspect can succeed with an unsupported input. |
-| `v3 audit --capsule FILE… [--intent PIN]` | Accepts 1–16 paths and needs no key. Authenticates each transparent capsule (and an inventory capsule's list) without recovering anything, and reports each input by position as authentic with a cohort ordinal and capsule index, invalid, sealed or unreadable. Each cohort reports its size, threshold, present, missing and repeated indices, whether the present ones meet the threshold, whether it carries an inventory and, with a pin, whether the pin names it. The report names no archive, cohort or path; meeting the threshold does not show the payload is recoverable. |
-| `v3 verify --capsule FILE… --intent PIN` | Accepts 1–16 capsules of one kind. Runs recovery with a discard sink. Read the exit status, `recoverable` and the per-input `inputs` array. A custodian can check whether their single capsule opened even when the threshold requires more. |
-| `v3 restore --capsule FILE… --intent PIN --output NEW_FILE` | Accepts 2–16 capsules of one kind. After authentication, it publishes one file at a previously unused path in an existing directory owned by the caller with mode 0700. Check the exit status and the cleanup result. |
+| `inspect --artifact FILE…` | Accepts 1–16 paths. Classifies the clear outer framing and reports sealed, transparent, invalid, unsupported or unreadable. Inspect can succeed with an unsupported input. |
+| `audit --capsule FILE… [--intent PIN]` | Accepts 1–16 paths and needs no key. Authenticates each transparent capsule (and an inventory capsule's list) without recovering anything, and reports each input by position as authentic with a cohort ordinal and capsule index, invalid, sealed or unreadable. Each cohort reports its size, threshold, present, missing and repeated indices, whether the present ones meet the threshold, whether it carries an inventory and, with a pin, whether the pin names it. The report names no archive, cohort or path; meeting the threshold does not show the payload is recoverable. |
+| `verify --capsule FILE… --intent PIN` | Accepts 1–16 capsules of one kind. Runs recovery with a discard sink. Read the exit status, `recoverable` and the per-input `inputs` array. A custodian can check whether their single capsule opened even when the threshold requires more. |
+| `restore --capsule FILE… --intent PIN --output NEW_FILE` | Accepts 2–16 capsules of one kind. After authentication, it publishes one file at a previously unused path in an existing directory owned by the caller with mode 0700. Check the exit status and the cleanup result. |
 
 A foreign pin is reported as `unanchored`. Inputs that cannot be opened with the supplied keys are reported as `locked-or-corrupt`; an insufficient set can yield `locked-or-incomplete`. A capsule file over the 17 MiB bound is reported as `resource-limit` and is never read; one that cannot be opened or read is `unreadable`. The default profile counts copies once. The named personal threshold and multi-entry profiles refuse duplicate coordinates and require every selected capsule to authenticate. A 3-of-4 cohort requires three distinct coordinates. The `inputs` array preserves argument order. `--json` selects machine-readable output, and `--help` on each command lists its options.
 
@@ -38,11 +38,11 @@ Every output is a new file: nothing is replaced. The commands that write capsule
 
 | Command | Configuration and result |
 | --- | --- |
-| `v3 provision-key` | `keyBackupOutput`. Writes a protected key sealed under the fd-3 secret, its `.public-ref.json` and its `.public-key.der`. It reports `keyProvisioned` only when all three read back to the same key. |
-| `v3 create [--custody owner-key\|distinct-custodian\|transparent] [--profile ID]` | Owner key by default, with its secret on fd 3. Distinct custodians need only their public keys. Transparent kits need no key. The threshold and inventory profiles take one directory per capsule and a `threshold`. Sources total at most 2,000,000 bytes. The creator recovers the kit in memory, revalidates the sources, publishes, then recovers every planned subset and the full set again from the delivered files. |
-| `v3 rotate` | `capsule`, `intent`, `keyBackup`, `keyRef`, `newPublicKey`, `output`. Reseals one owner-key or custodian capsule to the new key in the same padding class, with the old key's secret on fd 3. The old carrier is only read. Pins that name an archive-state profile are refused. |
-| `v3 reshare` | `acknowledgeIndependentRetention`, `capsuleDirectories`, `capsules`, `intent`, `ownerPublicKey`, `pinOutputs`, `receiptOutput`, `threshold`. Turns a personal transparent threshold archive into another geometry at share epoch 1. The archive and its payload stay the same. The owner's ML-DSA-87 PKCS#8 DER key, matching `ownerPublicKey`, arrives on fd 3 and signs the continuity receipt. A well-formed key belonging to a different owner ends the operation with `reshare-incomplete` and zero outputs. A malformed key or invalid secret channel gives `secret-input-invalid`. |
-| `v3 check-reshare` | `intent`, `ownerPublicKey`, `receipt`, `successorIntent`. Verifies the receipt against both pins and the owner's key, with no secret. |
+| `provision-key` | `keyBackupOutput`. Writes a protected key sealed under the fd-3 secret, its `.public-ref.json` and its `.public-key.der`. It reports `keyProvisioned` only when all three read back to the same key. |
+| `create [--custody owner-key\|distinct-custodian\|transparent] [--profile ID]` | Owner key by default, with its secret on fd 3. Distinct custodians need only their public keys. Transparent kits need no key. The threshold and inventory profiles take one directory per capsule and a `threshold`. Sources total at most 2,000,000 bytes. The creator recovers the kit in memory, revalidates the sources, publishes, then recovers every planned subset and the full set again from the delivered files. |
+| `rotate` | `capsule`, `intent`, `keyBackup`, `keyRef`, `newPublicKey`, `output`. Reseals one owner-key or custodian capsule to the new key in the same padding class, with the old key's secret on fd 3. The old carrier is only read. Pins that name an archive-state profile are refused. |
+| `reshare` | `acknowledgeIndependentRetention`, `capsuleDirectories`, `capsules`, `intent`, `ownerPublicKey`, `pinOutputs`, `receiptOutput`, `threshold`. Turns a personal transparent threshold archive into another geometry at share epoch 1. The archive and its payload stay the same. The owner's ML-DSA-87 PKCS#8 DER key, matching `ownerPublicKey`, arrives on fd 3 and signs the continuity receipt. A well-formed key belonging to a different owner ends the operation with `reshare-incomplete` and zero outputs. A malformed key or invalid secret channel gives `secret-input-invalid`. |
+| `check-reshare` | `intent`, `ownerPublicKey`, `receipt`, `successorIntent`. Verifies the receipt against both pins and the owner's key, with no secret. |
 
 Keep the successful `keyBackupSha3_512` value on independently retained media. Before using that encrypted backup, compare `openssl dgst -sha3-512 BACKUP` with the retained value. Each fresh encryption of the same key produces its own digest. The public key fingerprint identifies the recipient.
 
@@ -50,7 +50,7 @@ For one source, omit both `logicalName` and `mediaType` to select `recovered.bin
 
 In owner-key mode the creator releases the held source files and wipes their plaintext buffers after the last source revalidation, before publishing the first capsule. Its delivery checks compare the authenticated name, media type, length and representation-entry digest against a private fingerprint of each captured source. These fingerprints exist only in memory.
 
-Commands that may hold a secret disable core files first. A termination signal stops a transaction before its next output. An interrupted creation can leave a `.qv-v3-create-v1-<32 lowercase hex digits>` stage, which `v3 clean-orphan` removes.
+Commands that may hold a secret disable core files first. A termination signal stops a transaction before its next output. An interrupted creation can leave a `.qv-v3-create-v1-<32 lowercase hex digits>` stage, which `clean-orphan` removes.
 
 ## Exit status
 
@@ -63,7 +63,7 @@ Commands that may hold a secret disable core files first. A termination signal s
 | 5 | A supplied ML-KEM key was refused (`KEY_REJECTED`). |
 | 9 | An input path, count or selection was refused (`AMBIGUOUS_INPUTS`). |
 
-Statuses 4, 6, 7, 8, 10, 11 and 12 are reserved. No V3 command returns them, and they will not be reused for another meaning.
+Statuses 4, 6, 7, 8, 10, 11 and 12 are reserved. No command returns them, and they will not be reused for another meaning.
 
 ## Sealed capsules
 
@@ -75,7 +75,7 @@ secret bytes. Have your secret provider write only those lines to the pipe. Keep
 In this shell example `provide_backup_secret` stands for the caller's local secret provider. The shell gives the reader's descriptor 3 the pipe and connects its ordinary stdin to `/dev/null`. The same options and descriptor apply to `restore`.
 
 ```sh
-provide_backup_secret | "$QV" --json v3 verify \
+provide_backup_secret | "$QV" --json verify \
   --capsule "$first_capsule" "$second_capsule" --intent "$independent_pin" \
   --key-backup "$protected_backup" --key-ref "$public_reference" 3<&0 </dev/null
 ```
@@ -84,11 +84,11 @@ A QVCT transparent kit uses capsule files and the independent pin alone. Its env
 
 ## Recover several entries
 
-For a single-entry kit on the qualified local filesystem, pass `--resource-profile large` to `v3 verify` or `v3 restore` to use encrypted disk scratch. Omit the option for the ordinary 8 MiB representation limit. The explicit profile accepts at most 16 carriers, each at most 1,073,768,068 bytes. The reconstructed payload and representation capacity is at most 1,100,000,000 bytes and the entry capacity is at most 1,000,000,000 bytes. Actual limits also depend on the input lengths, available storage and recovery geometry. The decoder retains a 9 MiB live-secret budget. For larger quorums it authenticates complete spool records and retains bounded ranges for the basis rows. Restore uses its private output parent for scratch. Verify uses the operating system's private user scratch directory. On Linux this path is `/run/user/<uid>`. If its filesystem is tmpfs, large verify refuses before opening a key. This command has no alternate scratch argument. The large verify measurements below use macOS with local APFS. Large directory recovery is unsupported.
+For a single-entry kit on the qualified local filesystem, pass `--resource-profile large` to `verify` or `restore` to use encrypted disk scratch. Omit the option for the ordinary 8 MiB representation limit. The explicit profile accepts at most 16 carriers, each at most 1,073,768,068 bytes. The reconstructed payload and representation capacity is at most 1,100,000,000 bytes and the entry capacity is at most 1,000,000,000 bytes. Actual limits also depend on the input lengths, available storage and recovery geometry. The decoder retains a 9 MiB live-secret budget. For larger quorums it authenticates complete spool records and retains bounded ranges for the basis rows. Restore uses its private output parent for scratch. Verify uses the operating system's private user scratch directory. On Linux this path is `/run/user/<uid>`. If its filesystem is tmpfs, large verify refuses before opening a key. This command has no alternate scratch argument. The large verify measurements below use macOS with local APFS. Large directory recovery is unsupported.
 
-Use `v3 restore --output-directory --output "$out/new-directory"` with the capsule and intent arguments for a multi-entry kit. The final name must be absent and the parent private. The reader authenticates the representation before staging plaintext, checks each staged file against its length-bound digest, and publishes the whole directory with an exclusive rename. It creates directories with mode 0700 and files with mode 0600. It copies only names and bytes. Timestamps, ownership, xattrs and ACLs from the source are discarded. The local limit is 128 files and 512 directories including the root.
+Use `restore --output-directory --output "$out/new-directory"` with the capsule and intent arguments for a multi-entry kit. The final name must be absent and the parent private. The reader authenticates the representation before staging plaintext, checks each staged file against its length-bound digest, and publishes the whole directory with an exclusive rename. It creates directories with mode 0700 and files with mode 0600. It copies only names and bytes. Timestamps, ownership, xattrs and ACLs from the source are discarded. The local limit is 128 files and 512 directories including the root.
 
-An interrupted directory restore can leave authenticated plaintext and names under `.qv-v3-tree-v1-<32 lowercase hex digits>`. Use `v3 clean-orphan --stage "$stage"` in a separate invocation. The cleaner checks the private journal and inode receipts before removing the tree. It refuses unexpected objects. After publication a cleanup failure leaves the complete destination available.
+An interrupted directory restore can leave authenticated plaintext and names under `.qv-v3-tree-v1-<32 lowercase hex digits>`. Use `clean-orphan --stage "$stage"` in a separate invocation. The cleaner checks the private journal and inode receipts before removing the tree. It refuses unexpected objects. After publication a cleanup failure leaves the complete destination available.
 
 ## After an interrupted restore
 
@@ -99,7 +99,7 @@ If cleanup fails, the process is killed or the machine loses power, the director
 On macOS or Linux, pass the exact stage path to the Rust reader:
 
 ```sh
-"$QV" --json v3 clean-orphan --stage "$out/.qv-v3-restore-v1-<32 lowercase hex digits>"
+"$QV" --json clean-orphan --stage "$out/.qv-v3-restore-v1-<32 lowercase hex digits>"
 ```
 
 Use the actual directory name in place of the placeholder. The cleaner refuses
@@ -120,7 +120,7 @@ For a previously issued checkpoint, establish that it is still current
 before using it. All paths name explicit regular files.
 
 ```sh
-"$QV" --json v3 audit-approval \
+"$QV" --json audit-approval \
   --profile QV-LOCAL-GOVERNED-APPROVAL-EXPERIMENT-v1 \
   --state "$state" --expected-state-digest "$state_digest" \
   --checkpoint "$checkpoint" --current-checkpoint-digest "$checkpoint_digest" \
@@ -134,7 +134,7 @@ has no restore or output-file option.
 
 ### Large creator
 
-For single-entry creation on the qualified creator platform, pass `--resource-profile large` to `v3 create`. Owner-key and distinct-custodian delivery seal the private capsules. Transparent, personal-threshold and inventory creation use the existing explicit custody or profile selector. Personal geometry supports 2 ≤ threshold < capsules ≤ 16. Distinct-custodian mode requires a different trusted public key for each delivery. The source cap is 1,000,000,000 bytes. The ordinary creator accepts up to 2,000,000 bytes. Large creation verifies staged carrier commitments and checks the delivered kit using the held source fingerprint. The JSON report includes the visible outputs and their durability and cleanup results. Use `v3 clean-orphan --stage PATH` for each managed stage left by an interrupted run.
+For single-entry creation on the qualified creator platform, pass `--resource-profile large` to `create`. Owner-key and distinct-custodian delivery seal the private capsules. Transparent, personal-threshold and inventory creation use the existing explicit custody or profile selector. Personal geometry supports 2 ≤ threshold < capsules ≤ 16. Distinct-custodian mode requires a different trusted public key for each delivery. The source cap is 1,000,000,000 bytes. The ordinary creator accepts up to 2,000,000 bytes. Large creation verifies staged carrier commitments and checks the delivered kit using the held source fingerprint. The JSON report includes the visible outputs and their durability and cleanup results. Use `clean-orphan --stage PATH` for each managed stage left by an interrupted run.
 
 ### Opening paths and paired CLI errors
 
