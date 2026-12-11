@@ -1,7 +1,7 @@
 # Shared kit cases (test data)
 
 Public synthetic test data for the kit-level behaviour that the JavaScript reader and the Rust
-`qvault-cli v3 restore|verify` must show identically. No file is a real secret: every key backup
+`qvault-cli restore|verify` must show identically. No file is a real secret: every key backup
 opens with the public synthetic secret `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`.
 
 Created by `tests/helpers/v3-kit-case-export.mjs` of the Quantum Vault JavaScript repository
