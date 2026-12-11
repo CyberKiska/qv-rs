@@ -22,7 +22,7 @@ pub const PERSONAL_MAXIMUM_CAPSULES: u64 = 16;
 pub const TRANSPARENT_DISCLOSURE_PROFILE_ID: &str = "QV-DISCLOSURE-TRANSPARENT-AUDIT-v1";
 pub const SEALED_DISCLOSURE_PROFILE_ID: &str = "QV-DISCLOSURE-SEALED-METADATA-MINIMIZED-v1";
 pub const CANONICALIZATION_PROFILE_ID: &str = "QV-JSON-RFC8785-v1";
-pub const CRYPTO_SUITE_ID: &str = "QV-ARCHIVE-CRYPTO-SUITE-v3-candidate-1";
+pub const CRYPTO_SUITE_ID: &str = crate::v3::suite_registry::ARCHIVE.id;
 pub const DISCLOSURE_POLICY_ID: &str = "QV-DISCLOSURE-FLOOR-SUCCESSOR-ONLY-EXPLICIT-EXPORT-v1";
 pub const REPRESENTATION_PROFILE_ID: &str = "QV-PRIVATE-REPRESENTATION-v1";
 pub const MAXIMUM_BYTES: usize = 16_384;
@@ -83,12 +83,13 @@ fn validate_profiles(state: &serde_json::Value) -> ArchiveObjectResult<()> {
         CANONICALIZATION_PROFILE_ID,
         ArchiveObjectErrorCode::UnsupportedProfile,
     )?;
-    require_exact_string(
-        state,
-        "cryptoSuiteId",
-        CRYPTO_SUITE_ID,
-        ArchiveObjectErrorCode::UnsupportedSuite,
-    )?;
+    crate::v3::suite_registry::admit(
+        "archive",
+        crate::v3::suite_registry::Selector::Id(string_member(state, "cryptoSuiteId")?),
+        "open",
+        None,
+    )
+    .map_err(|_| ArchiveObjectError::new(ArchiveObjectErrorCode::UnsupportedSuite))?;
     require_exact_string(
         state,
         "disclosurePolicyId",
@@ -127,16 +128,32 @@ fn validate_governance_mode(state: &serde_json::Value) -> ArchiveObjectResult<()
 }
 
 pub fn read_archive_state(bytes: &[u8]) -> ArchiveObjectResult<ParsedArchiveObject> {
+    read_state_fields(bytes, REQUIRED_FIELDS, false)
+}
+
+pub fn read_candidate_floor_archive_state(
+    bytes: &[u8],
+) -> ArchiveObjectResult<ParsedArchiveObject> {
+    let mut fields = REQUIRED_FIELDS.to_vec();
+    fields.push("sealedCarrierSuiteFloorId");
+    read_state_fields(bytes, &fields, true)
+}
+
+fn read_state_fields(
+    bytes: &[u8],
+    fields: &[&str],
+    require_floor: bool,
+) -> ArchiveObjectResult<ParsedArchiveObject> {
     let decoded = decode_archive_object(
         bytes,
         ArchiveObjectLimits {
             maximum_array_items: 0,
             maximum_bytes: MAXIMUM_BYTES,
             maximum_depth: 4,
-            maximum_object_members: REQUIRED_FIELDS.len(),
+            maximum_object_members: fields.len(),
             maximum_string_utf8_bytes: 128,
         },
-        REQUIRED_FIELDS,
+        fields,
     )?;
     let state = &decoded.value;
     require_exact_string(
@@ -149,6 +166,14 @@ pub fn read_archive_state(bytes: &[u8]) -> ArchiveObjectResult<ParsedArchiveObje
     require_exact_u64(state, "formatGeneration", VERSION)?;
     require_hex_member(state, "archiveId", 32)?;
     validate_profiles(state)?;
+    if require_floor {
+        require_exact_string(
+            state,
+            "sealedCarrierSuiteFloorId",
+            crate::v3::suite_registry::SEALED_1.id,
+            ArchiveObjectErrorCode::UnsupportedSuite,
+        )?;
+    }
     typed_reference(member(state, "envelopeRef")?, "envelope", false)?;
     typed_reference(member(state, "payloadRef")?, "immutable-payload", false)?;
     typed_reference(
@@ -177,6 +202,52 @@ pub fn read_archive_state(bytes: &[u8]) -> ArchiveObjectResult<ParsedArchiveObje
         identity_digest,
         ARCHIVE_STATE_ID.object_type(),
     ))
+}
+
+fn check_sealed_cohort(suite_ids: &[&str], floor_id: &str) -> ArchiveObjectResult<()> {
+    use crate::v3::suite_registry::{admit, Selector};
+    if suite_ids.is_empty() || suite_ids.len() > 255 {
+        return fail(ArchiveObjectErrorCode::FormatInvalid);
+    }
+    let floor = admit("sealed", Selector::Id(floor_id), "open", None)
+        .map_err(|_| ArchiveObjectError::new(ArchiveObjectErrorCode::UnsupportedSuite))?;
+    for id in suite_ids {
+        let suite = admit("sealed", Selector::Id(id), "create", None)
+            .map_err(|_| ArchiveObjectError::new(ArchiveObjectErrorCode::UnsupportedSuite))?;
+        if suite.id != floor.id || suite.rank < floor.rank {
+            return fail(ArchiveObjectErrorCode::UnsupportedSuite);
+        }
+    }
+    Ok(())
+}
+
+pub fn create_candidate_floor_archive_state(
+    historical_bytes: &[u8],
+    suite_ids: &[&str],
+) -> ArchiveObjectResult<ParsedArchiveObject> {
+    let mut state = read_archive_state(historical_bytes)?.value;
+    let floor = crate::v3::suite_registry::SEALED_1.id;
+    check_sealed_cohort(suite_ids, floor)?;
+    state["sealedCarrierSuiteFloorId"] = floor.into();
+    let bytes = crate::manifest::jcs::canonicalize_json_to_bytes(&state)
+        .map_err(|_| ArchiveObjectError::new(ArchiveObjectErrorCode::FormatInvalid))?;
+    read_candidate_floor_archive_state(&bytes)
+}
+
+pub fn check_candidate_floor_reseal(
+    bytes: &[u8],
+    expected_state_ref: &super::TypedReference,
+    suite_ids: &[&str],
+) -> ArchiveObjectResult<ParsedArchiveObject> {
+    let state = read_candidate_floor_archive_state(bytes)?;
+    if &state.reference != expected_state_ref {
+        return fail(ArchiveObjectErrorCode::RelationshipInvalid);
+    }
+    check_sealed_cohort(
+        suite_ids,
+        string_member(&state.value, "sealedCarrierSuiteFloorId")?,
+    )?;
+    Ok(state)
 }
 
 #[cfg(test)]

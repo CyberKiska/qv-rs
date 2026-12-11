@@ -145,3 +145,105 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod polynomial_oracle {
+    use super::{generator_matrix, gf_mul, invert_matrix};
+
+    fn multiply(left: u8, right: u8, modulus: u16) -> u8 {
+        let mut product = 0u16;
+        for bit in 0..8 {
+            if right & (1 << bit) != 0 {
+                product ^= u16::from(left) << bit;
+            }
+        }
+        for degree in (8..=14).rev() {
+            if product & (1 << degree) != 0 {
+                product ^= modulus << (degree - 8);
+            }
+        }
+        u8::try_from(product).unwrap()
+    }
+
+    #[test]
+    fn every_byte_pair_matches_polynomial_division() {
+        for reduction in [0x1b, 0x1d] {
+            for x in 0..=255 {
+                for y in 0..=255 {
+                    assert_eq!(
+                        gf_mul(x, y, reduction),
+                        multiply(x, y, 256 + u16::from(reduction))
+                    );
+                }
+            }
+        }
+        assert_ne!(gf_mul(128, 2, 0x1b), multiply(128, 2, 0x11d));
+    }
+
+    #[test]
+    fn systematic_generator_matches_lagrange_interpolation() {
+        let mut points = vec![1];
+        for _ in 1..255 {
+            points.push(multiply(*points.last().unwrap(), 2, 0x11d));
+        }
+        let mut distinct = points.clone();
+        distinct.sort_unstable();
+        assert_eq!(distinct, (1..=255).collect::<Vec<_>>());
+        let mut inverses = [0; 256];
+        for x in 1..=255 {
+            inverses[usize::from(x)] = (1..=255).find(|y| multiply(x, *y, 0x11d) == 1).unwrap();
+        }
+        let shapes = (3..=16).flat_map(|n| (2..n).map(move |k| (k, n)));
+        for (k, n) in shapes.chain([(2, 255), (17, 64)]) {
+            let matrix = generator_matrix(k, n).unwrap();
+            for (row, values) in matrix.iter().enumerate() {
+                for (&x, &value) in points.iter().zip(values) {
+                    let mut expected = 1;
+                    for (other, &y) in points[..k].iter().enumerate() {
+                        if row != other {
+                            expected = multiply(expected, x ^ y, 0x11d);
+                            expected =
+                                multiply(expected, inverses[usize::from(points[row] ^ y)], 0x11d);
+                        }
+                    }
+                    assert_eq!(value, expected, "k={k} n={n} row={row} x={x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "exhaustive personal geometry, run with --release -- --ignored"]
+    fn every_personal_basis_has_a_verified_inverse() {
+        let mut subsets = 0;
+        for n in 3..=16 {
+            for k in 2..n {
+                let generator = generator_matrix(k, n).unwrap();
+                for mask in (1u32..1 << n).filter(|m| m.count_ones() as usize == k) {
+                    let basis: Vec<Vec<u8>> = generator
+                        .iter()
+                        .map(|row| {
+                            (0..n)
+                                .filter(|i| mask & (1 << i) != 0)
+                                .map(|i| row[i])
+                                .collect()
+                        })
+                        .collect();
+                    let inverse = invert_matrix(&basis, 0x1d).unwrap();
+                    for (i, row) in basis.iter().enumerate() {
+                        for j in 0..k {
+                            let product = row
+                                .iter()
+                                .zip(&inverse)
+                                .fold(0, |sum, (&v, r)| sum ^ multiply(v, r[j], 0x11d));
+                            assert_eq!(product, u8::from(i == j));
+                        }
+                    }
+                    subsets += 1;
+                }
+            }
+        }
+        assert_eq!(subsets, 130_903);
+        assert!(invert_matrix(&[vec![1, 1], vec![1, 1]], 0x1d).is_err());
+    }
+}

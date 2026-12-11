@@ -18,8 +18,29 @@ Run the [transparent recovery drill](USAGE.md) with the public sample kit. The [
 
 ## Algorithm policy
 
-The reader supports only post-quantum public-key algorithms: ML-KEM-1024 for capsule keys and ML-DSA-87 for signatures. Its symmetric primitives are AES-256-GCM, AES-256-KW, KMAC256 and SHA3-512. The protected key backup is a PKCS#8 PBES2 container (PBKDF2-HMAC-SHA-256 with AES-256-CBC) under a generated 256-bit secret. SLH-DSA-SHA2-256s is a disabled research suite and is not part of CNSA 2.0. RSA, elliptic-curve cryptography (including Ed25519 and X25519), finite-field Diffie-Hellman and DSA are not supported. Two checks enforce this. `deny.toml` bans the classical public-key crates, so `cargo deny check` fails if one enters the dependency graph. `third_party/openssl/build.sh` compiles OpenSSL without EC, DH, DSA or legacy ciphers. RSA cannot be compiled out of OpenSSL 3.5, and the reader never calls it. The policy follows the [NSA's advice of 2026-12-02](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/) to transition to post-quantum cryptography.
+The reader supports only post-quantum public-key algorithms: ML-KEM-1024 for capsule keys, ML-DSA-87 for ordinary receipts, and SLH-DSA-SHA2-256s for explicitly selected experimental receipt verification. Its symmetric primitives are AES-256-GCM, AES-256-KW, KMAC256 and SHA3-512. The protected key backup is a PKCS#8 PBES2 container (PBKDF2-HMAC-SHA-256 with AES-256-CBC) under a generated 256-bit secret. Administrative approval with a composite signature remains disabled. RSA, elliptic-curve cryptography (including Ed25519 and X25519), finite-field Diffie-Hellman and DSA are not supported. Two checks enforce this. `deny.toml` bans the classical public-key crates, so `cargo deny check` fails if one enters the dependency graph. `third_party/openssl/build.sh` compiles OpenSSL without EC, DH, DSA or legacy ciphers. RSA cannot be compiled out of OpenSSL 3.5, and the reader never calls it. The policy follows the [NSA's advice of 2026-12-02](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/) to transition to post-quantum cryptography.
+
+## Privacy, audit and agility claims
+
+| Use | What the current evidence supports | Visible data or operating assumption |
+| --- | --- | --- |
+| Private QVCS | Cohort-uniform padding and per-custodian delivery paths for the private creator. | The outer suite code, padding class, transfer size and delivery metadata remain visible. Custody independence depends on the operator. |
+| Transparent QVCT inventory | Keyless audit against an independently retained cohort pin. Use `v3 audit --resource-profile large` for bounded reads of up to 16 explicitly supplied carriers, each at most 1,073,768,068 bytes. | Clear inventory descriptors expose cohort relationships; successful inventory checks alone do not establish recoverability. |
+| Key and suite diversity | Isolated ML-KEM/HQC combiner, native HQC/Frodo KATs and a named composite signature experiment. | HQC and Frodo are unavailable for product creation. Distinct signature public keys must both be retained and trusted for the two-key policy. |
+| Large entry | Explicit large-profile single-entry recovery and streamed transparent, owner-key and distinct-custodian creation on the documented local platform. | Available scratch, geometry, carrier and per-stage budgets are checked separately. Confirm exact coverage in the paired drill evidence. |
 
 ## Historical archives
 
 For predecessor archives, work on copies using the implementation and instructions from their recorded revision. The preserved Rust reader is [qv-rs at 05a30136dc59e822b96e0e87ab9f198f4e0fd81e](https://github.com/CyberKiska/qv-rs/tree/05a30136dc59e822b96e0e87ab9f198f4e0fd81e). The matching historical JavaScript route is [quantum-vault at 485a51388d0d26ee6cae9cd4785753a12eee9d32](https://github.com/CyberKiska/quantum-vault/tree/485a51388d0d26ee6cae9cd4785753a12eee9d32).
+
+
+## Candidate suite support
+
+| Operation | Current scope |
+| --- | --- |
+| Sealed capsule creation and opening | ML-KEM-1024 suite 1. The reader reports `unsupported-suite` / `provider-unavailable` for reserved ML-KEM-1024 + HQC-5 suite 2. |
+| Ordinary reshare | Emits a suite-1 ML-DSA-87 QSIG. The reader also accepts the preceding signed JSON format under its original policy. |
+| Explicit composite continuity receipt | Verifies both ML-DSA-87 and SLH-DSA-SHA2-256s signatures, their separate retained keys, and the same canonical request. |
+| Candidate ArchiveState floor | The separately selected successor state codec requires the exact sealed suite-1 ID, uniform cohort suites and an independently retained state reference during reseal. |
+
+Supplier and KAT targets are development artifacts. They leave the product's sealed suite selection and formal authorization unchanged.

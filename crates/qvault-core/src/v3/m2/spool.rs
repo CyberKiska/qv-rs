@@ -1555,6 +1555,7 @@ impl<S: ExploratoryTransactionalStore> AuthenticatedSpoolReader<'_, S> {
     fn load_record(
         &mut self,
         record_index: u32,
+        advance_record: bool,
         cancel: &mut impl FnMut() -> bool,
     ) -> M2Result<()> {
         if self.cached_record_index == Some(record_index) {
@@ -1584,10 +1585,14 @@ impl<S: ExploratoryTransactionalStore> AuthenticatedSpoolReader<'_, S> {
         {
             return fail(M2ErrorCode::StagingFailed);
         }
-        self.ciphertext_hasher.update(header.as_slice());
+        if advance_record {
+            self.ciphertext_hasher.update(header.as_slice());
+        }
         let mut plaintext =
             Zeroizing::new(self.spool.read_exact_at(offset, expected_length, cancel)?);
-        self.ciphertext_hasher.update(plaintext.as_slice());
+        if advance_record {
+            self.ciphertext_hasher.update(plaintext.as_slice());
+        }
         offset = offset
             .checked_add(
                 u64::try_from(expected_length)
@@ -1595,7 +1600,9 @@ impl<S: ExploratoryTransactionalStore> AuthenticatedSpoolReader<'_, S> {
             )
             .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
         let tag = Zeroizing::new(self.spool.read_exact_at(offset, 16, cancel)?);
-        self.ciphertext_hasher.update(tag.as_slice());
+        if advance_record {
+            self.ciphertext_hasher.update(tag.as_slice());
+        }
         offset = offset
             .checked_add(16)
             .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
@@ -1632,12 +1639,47 @@ impl<S: ExploratoryTransactionalStore> AuthenticatedSpoolReader<'_, S> {
         self.cached_plaintext.zeroize();
         self.cached_plaintext = plaintext;
         self.cached_record_index = Some(record_index);
-        self.next_ciphertext_offset = offset;
-        self.next_record_index = self
-            .next_record_index
-            .checked_add(1)
-            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        if advance_record {
+            self.next_ciphertext_offset = offset;
+            self.next_record_index = self
+                .next_record_index
+                .checked_add(1)
+                .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        }
         Ok(())
+    }
+
+    /// Release a sequential window after authenticating its entire encrypted record.
+    /// Only the final window advances the frozen ciphertext digest to the next record.
+    pub(crate) fn read_record_window(
+        &mut self,
+        record_index: u32,
+        start: usize,
+        length: usize,
+        cancel: &mut impl FnMut() -> bool,
+    ) -> M2Result<Zeroizing<Vec<u8>>> {
+        let record_length = record_length(self.spool.geometry, record_index)?;
+        let end = start
+            .checked_add(length)
+            .ok_or_else(|| M2Error::new(M2ErrorCode::ResourceLimit))?;
+        if length == 0
+            || end > record_length
+            || self.cached_record_index.is_some()
+            || self.next_record_index != record_index
+            || self.next_plaintext_offset
+                != u64::from(record_index) * RECORD_MAXIMUM_BYTES as u64 + start as u64
+        {
+            return fail(M2ErrorCode::StagingFailed);
+        }
+        if start == 0 && end == record_length {
+            return self.read_next_record(cancel);
+        }
+        self.load_record(record_index, end == record_length, cancel)?;
+        let record = std::mem::take(&mut self.cached_plaintext);
+        self.cached_record_index = None;
+        let range = Zeroizing::new(record[start..end].to_vec());
+        self.next_plaintext_offset += length as u64;
+        Ok(range)
     }
 
     pub(crate) fn read_next_record(
@@ -1654,7 +1696,7 @@ impl<S: ExploratoryTransactionalStore> AuthenticatedSpoolReader<'_, S> {
         }
         let record_index = u32::try_from(self.next_plaintext_offset / RECORD_MAXIMUM_BYTES as u64)
             .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
-        self.load_record(record_index, cancel)?;
+        self.load_record(record_index, true, cancel)?;
         let plaintext = std::mem::replace(&mut self.cached_plaintext, Zeroizing::new(Vec::new()));
         self.cached_record_index = None;
         self.next_plaintext_offset = self
@@ -1688,7 +1730,7 @@ impl<S: ExploratoryTransactionalStore> AuthenticatedSpoolReader<'_, S> {
                 let record_index_u64 = self.next_plaintext_offset / RECORD_MAXIMUM_BYTES as u64;
                 let record_index = u32::try_from(record_index_u64)
                     .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
-                self.load_record(record_index, cancel)?;
+                self.load_record(record_index, true, cancel)?;
                 let record_offset =
                     usize::try_from(self.next_plaintext_offset % RECORD_MAXIMUM_BYTES as u64)
                         .map_err(|_| M2Error::new(M2ErrorCode::ResourceLimit))?;
@@ -1836,6 +1878,53 @@ mod reader_tests {
             state.removed = true;
             Ok(true)
         }
+    }
+
+    #[test]
+    fn spool_windows_require_sequence_and_authenticate_the_whole_record() {
+        let binding = [0x42; 64];
+        let purpose = SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication;
+        let data: Vec<_> = (0..1024).map(|i| (i % 251) as u8).collect();
+        let state = Rc::new(RefCell::new(State::default()));
+        let mut spool = create_exploratory_encrypted_transactional_spool(
+            SpoolCreateRequest {
+                maximum_total_plaintext_bytes: 1024,
+                total_plaintext_length: 1024,
+                source_binding_sha3_512: &binding,
+                spool_purpose: purpose,
+            },
+            &mut Cursor::new(&data),
+            || Ok(MemoryStore(state.clone())),
+            |out| {
+                out.fill(0x8c);
+                Ok(())
+            },
+            &mut || false,
+        )
+        .unwrap();
+        let mut reader = spool
+            .authenticated_reader(&binding, purpose, &mut || false)
+            .unwrap();
+        assert!(reader
+            .read_record_window(0, 256, 256, &mut || false)
+            .is_err());
+        for start in (0..1024).step_by(256) {
+            assert_eq!(
+                &*reader
+                    .read_record_window(0, start, 256, &mut || false)
+                    .unwrap(),
+                &data[start..start + 256]
+            );
+        }
+        reader.finish(&mut || false).unwrap();
+        let mut reader = spool
+            .authenticated_reader(&binding, purpose, &mut || false)
+            .unwrap();
+        reader.read_record_window(0, 0, 256, &mut || false).unwrap();
+        *state.borrow_mut().bytes.last_mut().unwrap() ^= 1;
+        assert!(reader
+            .read_record_window(0, 256, 256, &mut || false)
+            .is_err());
     }
 
     #[test]

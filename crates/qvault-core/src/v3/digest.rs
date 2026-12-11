@@ -160,6 +160,32 @@ const RECOVERY_COMPONENT_FIELDS: &[FieldDefinition] = &[
     definition(4, FieldType::Octets),
 ];
 
+// KDF-only framing. Neither descriptor is exported as an object identity.
+#[cfg(any(test, feature = "candidate-composite-kem"))]
+pub(super) const COMPOSITE_FIXED_INFO: Purpose = Purpose {
+    purpose_id: "composite-kem-combiner/v1",
+    object_type: "",
+    fields: &[
+        definition(1, FieldType::AsciiId),
+        definition(2, FieldType::Octets),
+        definition(3, FieldType::Octets),
+        definition(4, FieldType::CanonicalJcs),
+        definition(5, FieldType::CanonicalJcs),
+        definition(6, FieldType::Octets),
+    ],
+};
+#[cfg(any(test, feature = "candidate-composite-kem"))]
+pub(super) const COMPOSITE_CARRIER_CONTEXT: Purpose = Purpose {
+    purpose_id: "composite-kem-carrier-context/v1",
+    object_type: "",
+    fields: &[
+        definition(1, FieldType::Uint64),
+        definition(2, FieldType::Uint64),
+        definition(3, FieldType::Octets),
+        definition(4, FieldType::CanonicalJcs),
+    ],
+};
+
 pub const ARCHIVE_STATE_ID: Purpose = Purpose {
     purpose_id: "archive-state-id/v1",
     object_type: "archive-state",

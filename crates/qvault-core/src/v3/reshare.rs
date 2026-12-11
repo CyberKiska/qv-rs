@@ -28,6 +28,7 @@ use crate::v3::m2::{
 
 pub const RESHARE_CONTINUITY_PROFILE_ID: &str = "QV-PERSONAL-RESHARE-CONTINUITY-ML-DSA-87-v1";
 /// The receipt's signature: one ML-DSA-87 signature, 4,627 bytes, in lowercase hexadecimal.
+pub const RESHARE_QSIG_RECORD_PROFILE: &str = "QV-PERSONAL-RESHARE-CONTINUITY-QSIG-v1";
 const SIGNATURE_HEX_LENGTH: usize = 9_254;
 const RECEIPT_MAXIMUM_BYTES: usize = 16_384;
 const MAXIMUM_CAPSULE_BYTES: usize = 1_048_576;
@@ -61,7 +62,7 @@ fn typed(value: &Value, object_type: &str) -> M2Result<TypedReference> {
     })
 }
 
-fn reference_value(reference: &TypedReference) -> Value {
+pub(crate) fn reference_value(reference: &TypedReference) -> Value {
     json!({
         "digestAlgorithm": reference.digest_algorithm,
         "digestValue": reference.digest_value,
@@ -191,8 +192,8 @@ pub fn reshare_personal_cohort(
             route_bytes: route.bytes,
             envelope: &typed(&envelope.reference, "envelope")?,
             envelope_bytes: envelope.bytes,
-            payload: &frame,
         },
+        &frame,
         &secret,
         threshold,
         count,
@@ -226,26 +227,23 @@ pub fn reshare_personal_cohort(
     let record = canonicalize_json_to_bytes(&statement)
         .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
     // The record must be one this crate's own receipt reader accepts.
-    read_record(&statement, predecessor, &successor)?;
+    validate_record(&statement, RESHARE_CONTINUITY_PROFILE_ID)?;
+    check_reshare_pins(&statement, predecessor, &successor)?;
     Ok(Reshared { kit, record })
 }
 
-fn read_record(
-    record: &Value,
-    predecessor: &RecoveryIntent,
-    successor: &RecoveryIntent,
-) -> M2Result<()> {
+pub(crate) fn validate_record(record: &Value, profile: &str) -> M2Result<()> {
     let mut fields = vec!["predecessor", "profile", "successor"];
     fields.extend(REFERENCES.iter().map(|(name, _)| *name));
     exact_fields(record, &fields)?;
-    if record["profile"] != RESHARE_CONTINUITY_PROFILE_ID {
+    if record["profile"] != profile {
         return fail(M2ErrorCode::FormatInvalid);
     }
     for (name, object_type) in REFERENCES {
         typed_reference(&record[name], object_type)?;
     }
     let mut geometries = Vec::with_capacity(2);
-    for (name, intent, epoch) in [("predecessor", predecessor, 0), ("successor", successor, 1)] {
+    for (name, epoch) in [("predecessor", 0), ("successor", 1)] {
         let branch = &record[name];
         exact_fields(
             branch,
@@ -256,10 +254,8 @@ fn read_record(
         else {
             return fail(M2ErrorCode::FormatInvalid);
         };
-        if branch["shareEpoch"] != epoch
-            || intent.archive_state_profile_id() != Some(PERSONAL_THRESHOLD_PROFILE_ID)
-            || typed(&branch["cohortRef"], "custody-cohort")? != intent.expected_cohort_ref()
-        {
+        typed(&branch["cohortRef"], "custody-cohort")?;
+        if branch["shareEpoch"] != epoch {
             return fail(M2ErrorCode::Unanchored);
         }
         if !geometry(threshold, capsules) {
@@ -268,9 +264,24 @@ fn read_record(
         geometries.push((threshold, capsules));
     }
     if geometries[0] == geometries[1]
-        || predecessor.expected_cohort_ref() == successor.expected_cohort_ref()
+        || record["predecessor"]["cohortRef"] == record["successor"]["cohortRef"]
     {
         return fail(M2ErrorCode::PolicyIneligible);
+    }
+    Ok(())
+}
+
+pub fn check_reshare_pins(
+    record: &Value,
+    predecessor: &RecoveryIntent,
+    successor: &RecoveryIntent,
+) -> M2Result<()> {
+    for (name, intent) in [("predecessor", predecessor), ("successor", successor)] {
+        if intent.archive_state_profile_id() != Some(PERSONAL_THRESHOLD_PROFILE_ID)
+            || typed(&record[name]["cohortRef"], "custody-cohort")? != intent.expected_cohort_ref()
+        {
+            return fail(M2ErrorCode::Unanchored);
+        }
     }
     Ok(())
 }
@@ -307,7 +318,8 @@ pub fn read_reshare_receipt(
         })
         .and_then(|text| hex::decode(text).ok())
         .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
-    read_record(&value["record"], predecessor, successor)?;
+    validate_record(&value["record"], RESHARE_CONTINUITY_PROFILE_ID)?;
+    check_reshare_pins(&value["record"], predecessor, successor)?;
     let record = canonicalize_json_to_bytes(&value["record"])
         .map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
     Ok((record, signature))

@@ -217,7 +217,7 @@ fn transparent_kits_restore_from_every_threshold() {
     let config = scratch.config(
         "threshold.json",
         &json!({"acknowledgeIndependentRetention": true, "capsuleDirectories": directories,
-            "logicalName": "notes.txt", "mediaType": "text/plain",
+            "logicalName": "notes.txt", "mediaType": null,
             "pinOutputs": [pin_a, pin_b], "source": path, "threshold": 3}),
     );
     let (report, ok) = create(
@@ -252,7 +252,7 @@ fn transparent_kits_restore_from_every_threshold() {
         "multi.json",
         &json!({"acknowledgeIndependentRetention": true, "capsuleDirectory": scratch.dir("multi"),
             "pinOutputs": [pin_a, pin_b], "sources": [
-                {"logicalName": "docs/b.bin", "mediaType": "application/octet-stream", "source": second},
+                {"logicalName": "docs/b.bin", "mediaType": null, "source": second},
                 {"logicalName": "docs/a.bin", "mediaType": "application/octet-stream", "source": path}]}),
     );
     let (report, ok) = create(
@@ -289,6 +289,54 @@ fn transparent_kits_restore_from_every_threshold() {
 }
 
 #[test]
+fn invalid_media_hints_are_refused_before_opening_any_source() {
+    let scratch = Scratch::new("media-hint");
+    let capsules = scratch.dir("capsules");
+    let [a, b] = pins(&scratch, "hint");
+    let absent = scratch.0.join("missing");
+    for hint in [
+        json!(false),
+        json!(3),
+        json!({}),
+        json!(["text/plain"]),
+        json!("bad type"),
+    ] {
+        let single = json!({"acknowledgeIndependentRetention": true, "capsuleDirectory": capsules,
+            "logicalName": "a", "mediaType": hint, "pinOutputs": [a,b], "source": absent});
+        let multi = json!({"acknowledgeIndependentRetention": true, "capsuleDirectory": capsules,
+        "pinOutputs": [a,b], "sources": [
+           {"logicalName":"a","mediaType":hint,"source":absent},
+           {"logicalName":"b","mediaType":null,"source":absent}
+        ]});
+        for (config, options) in [
+            (&single, vec!["--custody", "transparent"]),
+            (
+                &multi,
+                vec![
+                    "--profile",
+                    "QV-PERSONAL-MULTI-ENTRY-v1",
+                    "--custody",
+                    "transparent",
+                ],
+            ),
+        ] {
+            let file = scratch.config("media.json", config);
+            let (report, ok) = create(&options, &file, None);
+            assert!(!ok);
+            assert!(
+                report["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("invalid-configuration"),
+                "{report:#}"
+            );
+            assert_eq!(fs::read_dir(&capsules).unwrap().count(), 0);
+            assert!(!a.exists() && !b.exists());
+        }
+    }
+}
+
+#[test]
 fn provisioned_keys_create_owner_and_custodian_kits() {
     if !qualified() {
         return;
@@ -309,6 +357,10 @@ fn provisioned_keys_create_owner_and_custodian_kits() {
         );
         assert!(ok, "{report:#}");
         assert_eq!(report["keyProvisioned"], true);
+        assert_eq!(
+            report["keyBackupSha3_512"],
+            qvault_core::bytes::to_hex(&qvault_core::hash::sha3_512(&fs::read(key).unwrap()))
+        );
         assert_eq!(report["fingerprint"].as_str().unwrap().len(), 39);
         assert_committed(&report, 3);
         assert_eq!(fs::metadata(key).unwrap().len(), 198);
@@ -390,6 +442,61 @@ fn provisioned_keys_create_owner_and_custodian_kits() {
         ],
     );
     assert_eq!(fs::read(restored).unwrap(), bytes);
+
+    let (big, big_bytes) = source(&scratch, "large-source.bin", 2_000_001);
+    let large_dirs: Vec<_> = (0..3)
+        .map(|i| scratch.dir(&format!("large-custodian-{i}")))
+        .collect();
+    let large_pins = pins(&scratch, "large-custodian");
+    let config=scratch.config("large-custodian.json",&json!({"acknowledgeIndependentRetention":true,"capsuleDirectories":large_dirs,"pinOutputs":large_pins,"publicKeys":public,"source":big}));
+    let (large, ok) = create(
+        &[
+            "--custody",
+            "distinct-custodian",
+            "--resource-profile",
+            "large",
+        ],
+        &config,
+        None,
+    );
+    assert!(ok, "{large:#}");
+    assert_eq!(large["kitDelivered"], true);
+    assert_eq!(large["kitComplete"], false);
+    assert_eq!(large["custodianConfirmation"], "pending");
+    assert_eq!(large["reconstructionCheck"]["fullSet"], true);
+    assert_eq!(large["reconstructionCheck"]["planned"], 3);
+    assert_eq!(large["readback"]["byteIdentical"], 3);
+    assert_committed(&large, 5);
+    let selected = capsules(&large);
+    let output = scratch.0.join("after-custodians");
+    let one = with(&keys[0], ".public-ref.json");
+    let two = with(&keys[2], ".public-ref.json");
+    let command = [
+        "v3",
+        "restore",
+        "--resource-profile",
+        "large",
+        "--intent",
+        text(&large_pins[1]),
+        "--output",
+        text(&output),
+        "--key-backup",
+        text(&keys[0]),
+        "--key-ref",
+        text(&one),
+        "--key-backup",
+        text(&keys[2]),
+        "--key-ref",
+        text(&two),
+        "--capsule",
+        &selected[0],
+        &selected[2],
+    ];
+    assert!(!qv(&command, Some(SECRET)).1);
+    assert!(!output.exists());
+    let (restored, ok) = qv(&command, Some(&SECRET.repeat(2)));
+    assert!(ok, "{restored}");
+    assert_eq!(fs::read(output).unwrap(), big_bytes);
 
     // A repeated custodian key is refused before anything is created.
     let config = scratch.config(
@@ -712,6 +819,23 @@ fn reshare_changes_the_geometry_under_a_signed_continuity_receipt() {
         Some(&other_der),
     );
     assert!(!ok);
+    assert_eq!(report["error"], "reshare-incomplete");
+    assert_eq!(report["reshared"], false);
+    assert_eq!(report["outputs"], json!([]));
+    for dir in refused["capsuleDirectories"].as_array().unwrap() {
+        assert_eq!(fs::read_dir(dir.as_str().unwrap()).unwrap().count(), 0);
+    }
+    assert!(!Path::new(refused["receiptOutput"].as_str().unwrap()).exists());
+    assert!(refused["pinOutputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|p| !Path::new(p.as_str().unwrap()).exists()));
+    let (report, ok) = qv(
+        &["v3", "reshare", "--config", text(&config)],
+        Some(b"invalid"),
+    );
+    assert!(!ok);
     assert!(
         report["error"]
             .as_str()
@@ -727,4 +851,202 @@ fn reshare_changes_the_geometry_under_a_signed_continuity_receipt() {
     assert_eq!(report["reshared"], false);
     assert_eq!(report["error"], "reshare-incomplete");
     assert_eq!(report["outputs"], json!([]));
+}
+
+#[test]
+fn large_transparent_creator_restores_above_the_ordinary_cap_and_refuses_oversized_inputs() {
+    let scratch = Scratch::new("streamed");
+    let (source, expected) = source(&scratch, "source.bin", 2_000_001);
+    let targets = pins(&scratch, "large");
+    let caps = scratch.dir("caps");
+    let request = json!({"acknowledgeIndependentRetention":true,"capsuleDirectory":caps,
+        "pinOutputs":targets,"source":source});
+    let config = scratch.config("config.json", &request);
+    let large = ["--custody", "transparent", "--resource-profile", "large"];
+    let (report, ok) = create(&large, &config, None);
+    if !qualified() {
+        assert!(
+            !ok && report["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("unsupported-environment")
+        );
+        return;
+    }
+    assert!(ok, "{report}");
+    assert_eq!(report["resourceProfile"], "large");
+    assert_eq!(report["kitComplete"], true);
+    assert_committed(&report, 5);
+    let files = capsules(&report);
+    let output = scratch.0.join("restored");
+    let (restored, ok) = qv(
+        &[
+            "v3",
+            "restore",
+            "--resource-profile",
+            "large",
+            "--intent",
+            text(&targets[1]),
+            "--output",
+            text(&output),
+            "--capsule",
+            &files[0],
+            &files[2],
+        ],
+        None,
+    );
+    assert!(ok, "{restored}");
+    assert_eq!(fs::read(output).unwrap(), expected);
+    let too_large = scratch.0.join("cap-plus-one");
+    fs::File::create(&too_large)
+        .unwrap()
+        .set_len(1_000_000_001)
+        .unwrap();
+    let rejected = scratch.dir("caps-refused");
+    let pin_refused = pins(&scratch, "refused");
+    let refusals = scratch.config(
+        "refused.json",
+        &json!({"acknowledgeIndependentRetention":true,"capsuleDirectory":rejected,
+        "pinOutputs":pin_refused,"source":too_large}),
+    );
+    let (report, ok) = create(&large, &refusals, None);
+    assert!(!ok, "{report}");
+    assert_eq!(fs::read_dir(rejected).unwrap().count(), 0);
+    assert!(pin_refused.iter().all(|pin| !pin.exists()));
+}
+
+#[test]
+fn large_owner_key_admits_all_paths_before_fd3_and_recovers_with_delivered_backup() {
+    if !qualified() {
+        return;
+    }
+    let scratch = Scratch::new("large-owner");
+    let key = scratch.dir("key").join("owner.p8");
+    let provision = scratch.config("key.json", &json!({"keyBackupOutput":key}));
+    assert!(
+        qv(
+            &["v3", "provision-key", "--config", text(&provision)],
+            Some(SECRET)
+        )
+        .1
+    );
+    let (source, expected) = source(&scratch, "single.bin", 2_000_001);
+    let backup = scratch.dir("retained").join("owner.p8");
+    let caps = scratch.dir("caps");
+    let targets = pins(&scratch, "owner");
+    let config = scratch.config("kit.json", &json!({"acknowledgeIndependentRetention":true,"capsuleDirectory":caps,"keyBackup":key,"keyBackupOutput":backup,"keyRef":with(&key,".public-ref.json"),"pinOutputs":targets,"source":source,"mediaType":null,"logicalName":"entry"}));
+    let large = ["--resource-profile", "large"];
+    fs::write(&targets[1], b"existing").unwrap();
+    let (rejected, ok) = create(&large, &config, None);
+    assert!(
+        !ok && rejected["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("destination already exists")),
+        "{rejected}"
+    );
+    assert_eq!(fs::read(&targets[1]).unwrap(), b"existing");
+    assert!(!backup.exists() && fs::read_dir(&caps).unwrap().count() == 0);
+    fs::remove_file(&targets[1]).unwrap();
+    let (report, ok) = create(&large, &config, Some(SECRET));
+    assert!(ok && report["kitComplete"] == true, "{report:#}");
+    assert_eq!(report["resourceProfile"], "large");
+    assert_eq!(report["deliveryCheck"]["planned"], 3);
+    assert_eq!(
+        report["keyBackupSha3_512"],
+        qvault_core::bytes::to_hex(&qvault_core::hash::sha3_512(&fs::read(&backup).unwrap()))
+    );
+    assert_committed(&report, 7);
+    let files = capsules(&report);
+    let sizes: Vec<_> = files
+        .iter()
+        .map(|path| fs::metadata(path).unwrap().len())
+        .collect();
+    assert!(sizes[0] > 1_000_000 && sizes.iter().all(|n| *n == sizes[0]));
+    let out = scratch.0.join("restored");
+    let reference = with(&backup, ".public-ref.json");
+    let (report, ok) = qv(
+        &[
+            "v3",
+            "restore",
+            "--resource-profile",
+            "large",
+            "--intent",
+            text(&targets[1]),
+            "--output",
+            text(&out),
+            "--key-backup",
+            text(&backup),
+            "--key-ref",
+            text(&reference),
+            "--capsule",
+            &files[0],
+            &files[2],
+        ],
+        Some(SECRET),
+    );
+    assert!(ok, "{report}");
+    assert_eq!(fs::read(out).unwrap(), expected);
+}
+
+#[test]
+fn large_threshold_covers_nondefault_geometries_and_rejects_oversized_threshold_before_source() {
+    let scratch = Scratch::new("large-geometry");
+    let (source, expected) = source(&scratch, "source", 81_923);
+    let args = [
+        "--resource-profile",
+        "large",
+        "--profile",
+        "QV-PERSONAL-TRANSPARENT-THRESHOLD-v1",
+    ];
+    let refused = scratch.config(
+        "too-many.json",
+        &json!({
+        "threshold":7,"capsuleDirectories":["a","b","c","d","e","f","g"],
+        "source":"/nonexistent","pinOutputs":["/unused/a","/unused/b"],"acknowledgeIndependentRetention":true}),
+    );
+    let (report, ok) = create(&args, &refused, None);
+    assert!(
+        !ok && report["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("configuration")),
+        "{report}"
+    );
+    if !qualified() {
+        return;
+    }
+    for k in [2, 3] {
+        let dirs: Vec<_> = (0..4)
+            .map(|i| scratch.dir(&format!("share-{k}-{i}")))
+            .collect();
+        let targets = pins(&scratch, &format!("k-{k}"));
+        let config = scratch.config(
+            &format!("{k}.json"),
+            &json!({"threshold":k,"capsuleDirectories":dirs,
+            "source":source,"pinOutputs":targets,"acknowledgeIndependentRetention":true}),
+        );
+        let (report, ok) = create(&args, &config, None);
+        assert!(ok && report["kitComplete"] == true, "{report:#}");
+        assert_eq!(
+            report["deliveryCheck"]["planned"],
+            if k == 2 { 6 } else { 4 }
+        );
+        assert_eq!(report["deliveryCheck"]["fullSet"], true);
+        let files = capsules(&report);
+        let out = scratch.0.join(format!("restored-{k}"));
+        let mut command = vec![
+            "v3",
+            "restore",
+            "--resource-profile",
+            "large",
+            "--intent",
+            text(&targets[1]),
+            "--output",
+            text(&out),
+            "--capsule",
+        ];
+        command.extend(files.iter().skip(4 - k).map(String::as_str));
+        let (restored, ok) = qv(&command, None);
+        assert!(ok, "{restored}");
+        assert_eq!(fs::read(out).unwrap(), expected);
+    }
 }

@@ -88,7 +88,7 @@ fn run_case(case: &Value, disclosure: &Disclosure<'_>) -> PersonalKit {
             offset += length;
             CreationEntry {
                 logical_name: entry["logicalName"].as_str().unwrap(),
-                media_type: entry["mediaType"].as_str().unwrap(),
+                media_type: entry["mediaType"].as_str(),
                 bytes: &bytes[offset - length..offset],
             }
         })
@@ -344,25 +344,25 @@ fn creation_refuses_unusable_requests_before_any_random_draw() {
     let bytes = vec![7_u8; 100];
     let one = [CreationEntry {
         logical_name: "recovered.bin",
-        media_type: "application/octet-stream",
+        media_type: Some("application/octet-stream"),
         bytes: &bytes,
     }];
     let two = [
         CreationEntry {
             logical_name: "a.bin",
-            media_type: "application/octet-stream",
+            media_type: Some("application/octet-stream"),
             bytes: &bytes,
         },
         CreationEntry {
             logical_name: "b.bin",
-            media_type: "application/octet-stream",
+            media_type: Some("application/octet-stream"),
             bytes: &bytes,
         },
     ];
     let large = vec![0_u8; MAXIMUM_SOURCE_BYTES + 1];
     let oversized = [CreationEntry {
         logical_name: "recovered.bin",
-        media_type: "application/octet-stream",
+        media_type: Some("application/octet-stream"),
         bytes: &large,
     }];
     let refused = |profile: &str, t: u8, n: u8, entries: &[CreationEntry<'_>]| {
@@ -428,7 +428,7 @@ fn creation_refuses_unusable_requests_before_any_random_draw() {
         .iter()
         .map(|name| CreationEntry {
             logical_name: name,
-            media_type: "application/octet-stream",
+            media_type: Some("application/octet-stream"),
             bytes: &bytes,
         })
         .collect();
@@ -436,12 +436,12 @@ fn creation_refuses_unusable_requests_before_any_random_draw() {
     let mixed_case = [
         CreationEntry {
             logical_name: "Docs/a.txt",
-            media_type: "text/plain",
+            media_type: Some("text/plain"),
             bytes: &bytes,
         },
         CreationEntry {
             logical_name: "docs/b.txt",
-            media_type: "text/plain",
+            media_type: Some("text/plain"),
             bytes: &bytes,
         },
     ];
@@ -451,7 +451,7 @@ fn creation_refuses_unusable_requests_before_any_random_draw() {
     );
     let unsafe_name = [CreationEntry {
         logical_name: "../escape.bin",
-        media_type: "application/octet-stream",
+        media_type: Some("application/octet-stream"),
         bytes: &bytes,
     }];
     assert_eq!(
@@ -461,12 +461,12 @@ fn creation_refuses_unusable_requests_before_any_random_draw() {
     let unordered = [
         CreationEntry {
             logical_name: "b.bin",
-            media_type: "application/octet-stream",
+            media_type: Some("application/octet-stream"),
             bytes: &bytes,
         },
         CreationEntry {
             logical_name: "a.bin",
-            media_type: "application/octet-stream",
+            media_type: Some("application/octet-stream"),
             bytes: &bytes,
         },
     ];
@@ -543,7 +543,7 @@ fn creation_refuses_unusable_requests_before_any_random_draw() {
     // A media type the representation profile refuses fails at the QVRP readback, after the draws.
     let bad_media = [CreationEntry {
         logical_name: "recovered.bin",
-        media_type: "not a media type",
+        media_type: Some("not a media type"),
         bytes: &bytes,
     }];
     let result = create_personal_kit(

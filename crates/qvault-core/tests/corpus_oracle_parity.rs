@@ -11,7 +11,11 @@
 //! (`npm run corpus:verify`, `npm run schema:fixtures`).
 //!
 //! CI example (optional):
-//! `QV_ORACLE_ROOT=/path/to/quantum-vault cargo test -p qvault-core corpus_oracle_parity`
+//! ```sh
+//! QV_ORACLE_ROOT=/path/to/quantum-vault cargo test --locked --offline -p qvault-core \
+//!     --test corpus_oracle_parity corpus_bytes_match_oracle_when_qv_oracle_root_set \
+//!     -- --exact --ignored
+//! ```
 
 use std::collections::BTreeSet;
 use std::fs;

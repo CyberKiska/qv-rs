@@ -21,13 +21,22 @@ pub(super) fn run_v3_audit(args: V3AuditArgs, ctx: CliContext) -> Result<()> {
 #[cfg(unix)]
 mod unix {
     use std::collections::{BTreeMap, HashMap};
+    use std::path::{Path, PathBuf};
 
     use anyhow::Result;
     use qvault_core::error::{coded, QvCode};
-    use qvault_core::v3::m2::{audit_transparent_capsule, M2ErrorCode, RecoveryIntent};
+    use qvault_core::v3::m2::{
+        audit_transparent_capsule, verify_qvct_source, AuditedCapsule,
+        ExploratoryImmutableByteSource, LargeRecoveryAdmission, M2Error, M2ErrorCode, M2Result,
+        RecoveryIntent, LARGE_CARRIER_BYTES,
+    };
+    use qvault_directory::process;
     use serde_json::{json, Value};
 
     use super::super::super::{CliContext, V3AuditArgs};
+    use super::super::v3_fs::{
+        open_regular, read_bounded_control, refuse, FileIdentity, FileSource,
+    };
     use super::super::v3_inspect::unix::read_artifact;
 
     const MAXIMUM_CAPSULES: usize = 16;
@@ -66,6 +75,99 @@ mod unix {
         }
     }
 
+    enum Observation {
+        Authentic(AuditedCapsule),
+        Other(&'static str),
+    }
+
+    fn membership(result: M2Result<AuditedCapsule>) -> Result<Observation> {
+        match result {
+            Ok(audited) => Ok(Observation::Authentic(audited)),
+            Err(error) if error.code() == M2ErrorCode::Cancelled => Err(error.into()),
+            Err(_) => Ok(Observation::Other("invalid")),
+        }
+    }
+
+    fn ordinary(path: &Path, intent: Option<&RecoveryIntent>) -> Result<Observation> {
+        let Some(bytes) = read_artifact(path) else {
+            return Ok(Observation::Other("unreadable"));
+        };
+        match bytes.get(..4) {
+            Some(b"QVCS") => Ok(Observation::Other("sealed")),
+            Some(b"QVCT") => membership(audit_transparent_capsule(&bytes, intent, || false)),
+            _ => Ok(Observation::Other("invalid")),
+        }
+    }
+
+    struct LargeInputs {
+        sources: Vec<Option<(FileSource, FileIdentity)>>,
+        admission: Option<LargeRecoveryAdmission>,
+    }
+
+    impl LargeInputs {
+        fn open(paths: &[PathBuf]) -> Result<Self> {
+            let mut lengths = Vec::new();
+            let mut sources = Vec::with_capacity(paths.len());
+            for path in paths {
+                let held = match open_regular(path, "capsule", u64::MAX) {
+                    Ok((file, identity)) => {
+                        if identity.length > LARGE_CARRIER_BYTES {
+                            return Err(refuse("resource-limit: large audit carrier length"));
+                        }
+                        if identity.length > 0 {
+                            lengths.push(identity.length);
+                        }
+                        Some((FileSource::new(file, identity.length), identity))
+                    }
+                    Err(_) => None,
+                };
+                sources.push(held);
+            }
+            // Admission bounds the sum of all nonempty, held positions before reading their bytes.
+            let admission = if lengths.is_empty() {
+                None
+            } else {
+                Some(LargeRecoveryAdmission::from_lengths(&lengths)?)
+            };
+            Ok(Self { sources, admission })
+        }
+
+        fn observe(
+            &mut self,
+            index: usize,
+            intent: Option<&RecoveryIntent>,
+        ) -> Result<Observation> {
+            let Some((source, identity)) = self.sources[index].as_mut() else {
+                return Ok(Observation::Other("unreadable"));
+            };
+            let mut magic = [0; 4];
+            let observation = match source.read_at(0, &mut magic) {
+                Err(_) => return Ok(Observation::Other("unreadable")),
+                Ok(4) if &magic == b"QVCS" => Observation::Other("sealed"),
+                Ok(4) if &magic == b"QVCT" => {
+                    let admission = self
+                        .admission
+                        .ok_or_else(|| refuse("large audit admission missing"))?;
+                    let result =
+                        verify_qvct_source(source, admission, process::termination_requested)
+                            .and_then(|verified| {
+                                verified.audited_membership(intent, process::termination_requested)
+                            });
+                    if source.read_failed() {
+                        return Ok(Observation::Other("unreadable"));
+                    }
+                    membership(result)?
+                }
+                _ => Observation::Other("invalid"),
+            };
+            Ok(match source.identity() {
+                Ok(after) if after == *identity => observation,
+                Ok(_) => Observation::Other("invalid"),
+                Err(_) => Observation::Other("unreadable"),
+            })
+        }
+    }
+
     pub(super) fn audit(args: V3AuditArgs, ctx: CliContext) -> Result<()> {
         if args.capsules.is_empty() || args.capsules.len() > MAXIMUM_CAPSULES {
             return Err(coded(
@@ -74,43 +176,49 @@ mod unix {
             )
             .into());
         }
+        let mut held = if args.resource_profile.is_some() {
+            process::record_termination_signals()?;
+            Some(LargeInputs::open(&args.capsules)?)
+        } else {
+            None
+        };
         let intent = match &args.intent {
             None => None,
             Some(path) => Some(
-                read_artifact(path)
-                    .and_then(|bytes| RecoveryIntent::from_canonical_json(&bytes, || false).ok())
-                    .ok_or_else(|| {
-                        coded(
-                            QvCode::InvalidSelection,
-                            "intent: not a canonical RecoveryIntent",
-                        )
-                    })?,
+                if held.is_some() {
+                    read_bounded_control(
+                        path,
+                        "intent",
+                        RecoveryIntent::MAXIMUM_ENCODED_BYTES as u64,
+                    )
+                    .ok()
+                } else {
+                    read_artifact(path).map(zeroize::Zeroizing::new)
+                }
+                .and_then(|bytes| RecoveryIntent::from_canonical_json(&bytes, || false).ok())
+                .ok_or_else(|| {
+                    coded(
+                        QvCode::InvalidSelection,
+                        "intent: not a canonical RecoveryIntent",
+                    )
+                })?,
             ),
         };
         let mut inputs = Vec::with_capacity(args.capsules.len());
         let mut cohorts: Vec<Cohort> = Vec::new();
         let mut ordinals = HashMap::new();
-        for path in &args.capsules {
-            let Some(bytes) = read_artifact(path) else {
-                inputs.push(json!({ "status": "unreadable" }));
-                continue;
-            };
-            match bytes.get(..4) {
-                Some(b"QVCS") => {
-                    inputs.push(json!({ "status": "sealed" }));
-                    continue;
-                }
-                Some(b"QVCT") => {}
-                _ => {
-                    inputs.push(json!({ "status": "invalid" }));
-                    continue;
-                }
+        for (index, path) in args.capsules.iter().enumerate() {
+            if held.is_some() && process::termination_requested() {
+                return Err(M2Error::new(M2ErrorCode::Cancelled).into());
             }
-            let audited = match audit_transparent_capsule(&bytes, intent.as_ref(), || false) {
-                Ok(audited) => audited,
-                Err(error) if error.code() == M2ErrorCode::Cancelled => return Err(error.into()),
-                Err(_) => {
-                    inputs.push(json!({ "status": "invalid" }));
+            let observed = match &mut held {
+                Some(inputs) => inputs.observe(index, intent.as_ref())?,
+                None => ordinary(path, intent.as_ref())?,
+            };
+            let audited = match observed {
+                Observation::Authentic(audited) => audited,
+                Observation::Other(status) => {
+                    inputs.push(json!({ "status": status }));
                     continue;
                 }
             };
@@ -142,6 +250,9 @@ mod unix {
             .enumerate()
             .map(|(ordinal, cohort)| cohort.report(ordinal))
             .collect();
+        if held.is_some() && process::termination_requested() {
+            return Err(M2Error::new(M2ErrorCode::Cancelled).into());
+        }
         if ctx.json {
             let report = json!({
                 "command": "v3 audit",

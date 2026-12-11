@@ -15,10 +15,16 @@ use qvault_core::hash::sha3_512;
 use qvault_core::v3::kit_check::{recovers_any, self_check_subsets, SeedKey};
 use qvault_core::v3::m2::{read_qvcs_structure, reseal_qvcs, M2Error, M2ErrorCode};
 use qvault_core::v3::reshare::{
-    read_reshare_receipt, reshare_personal_cohort, reshare_receipt, RESHARE_CONTINUITY_PROFILE_ID,
+    check_reshare_pins, read_reshare_receipt, reshare_personal_cohort,
+    RESHARE_CONTINUITY_PROFILE_ID,
+};
+use qvault_core::v3::{
+    archive_objects::signature_input::{COMPOSITE_SIGNATURE_SUITE_ID, SIGNATURE_SUITE_ID},
+    auth::qsig::{inspect_reshare_qsig, sign_reshare_qsig, verify_reshare_qsig},
 };
 use qvault_openssl_provider::{
-    open_ml_kem_1024_seed_backup, verify_ml_dsa_87, MlDsa87SigningKey, PKCS8_BACKUP_BYTES,
+    open_ml_kem_1024_seed_backup, verify_ml_dsa_87, MlDsa87SigningKey, ML_DSA_87_SPKI_PREFIX,
+    PKCS8_BACKUP_BYTES,
 };
 use serde_json::{json, Value};
 
@@ -29,7 +35,7 @@ use super::super::v3_fs::{
 use super::*;
 
 const RESHARE_INPUT_MAXIMUM_BYTES: u64 = 1_048_576;
-const RECEIPT_MAXIMUM_BYTES: u64 = 16_384;
+const RECEIPT_MAXIMUM_BYTES: u64 = 53_483;
 const SIGNING_KEY_MAXIMUM_BYTES: usize = 16_384;
 
 fn draw(output: &mut [u8]) -> Result<(), M2Error> {
@@ -162,9 +168,45 @@ pub(crate) fn run_rotate(config: &Path, ctx: CliContext) -> Result<()> {
 fn verify_receipt(
     receipt: &[u8],
     owner: &[u8],
+    slh_owner: Option<&[u8]>,
     predecessor: &RecoveryIntent,
     successor: &RecoveryIntent,
 ) -> Result<()> {
+    if receipt.first() != Some(&b'{') {
+        let raw = owner
+            .strip_prefix(&ML_DSA_87_SPKI_PREFIX[..])
+            .ok_or_else(|| anyhow!("invalid owner key"))?;
+        let mut raw = raw.to_vec();
+        if raw.len() != 2592 {
+            return Err(anyhow!("invalid owner key"));
+        }
+        let suite = if let Some(key) = slh_owner {
+            let pk = key
+                .strip_prefix(&qvault_openssl_provider::SLH_SPKI_PREFIX[..])
+                .filter(|k| k.len() == 64)
+                .ok_or_else(|| anyhow!("invalid SLH owner key"))?;
+            raw.extend_from_slice(pk);
+            COMPOSITE_SIGNATURE_SUITE_ID
+        } else {
+            SIGNATURE_SUITE_ID
+        };
+        let inspected = inspect_reshare_qsig(suite, receipt)?;
+        if inspected.embedded_public_key.as_deref() != Some(raw.as_slice()) {
+            return Err(anyhow!("wrong receipt owner"));
+        }
+        check_reshare_pins(
+            &inspected.signature_input.value["continuityRecord"],
+            predecessor,
+            successor,
+        )?;
+        if verify_reshare_qsig(suite, receipt, &raw)?.valid {
+            return Ok(());
+        }
+        return Err(anyhow!("invalid signed continuity"));
+    }
+    if slh_owner.is_some() {
+        return Err(anyhow!("legacy receipt does not satisfy selected suite"));
+    }
     let (record, signature) = read_reshare_receipt(receipt, predecessor, successor)?;
     let context = RESHARE_CONTINUITY_PROFILE_ID.as_bytes();
     if verify_ml_dsa_87(owner, context, &record, &signature)? {
@@ -178,7 +220,7 @@ pub(crate) fn run_check_reshare(config: &Path, ctx: CliContext) -> Result<()> {
     let config = read_config(
         config,
         &["intent", "ownerPublicKey", "receipt", "successorIntent"],
-        &[],
+        &["receiptSuiteId", "ownerSlhPublicKey"],
     )?;
     qualified_platform()?;
     let predecessor = threshold_pin(&path(&config["intent"])?)?;
@@ -190,8 +232,24 @@ pub(crate) fn run_check_reshare(config: &Path, ctx: CliContext) -> Result<()> {
     let successor = pin(&path(&config["successorIntent"])?)?;
     let receipt =
         read_bounded_control(&path(&config["receipt"])?, "receipt", RECEIPT_MAXIMUM_BYTES)?;
-    verify_receipt(&receipt, &owner, &predecessor, &successor)
-        .map_err(|error| refuse(format!("receipt: {error}")))?;
+    let slh = match (
+        config.get("receiptSuiteId"),
+        config.get("ownerSlhPublicKey"),
+    ) {
+        (None, None) => None,
+        (Some(id), Some(filename)) if id == COMPOSITE_SIGNATURE_SUITE_ID => Some(
+            read_bounded_control(&path(filename)?, "ownerSlhPublicKey", 82)?,
+        ),
+        _ => return Err(invalid_configuration()),
+    };
+    verify_receipt(
+        &receipt,
+        &owner,
+        slh.as_ref().map(|key| key.as_slice()),
+        &predecessor,
+        &successor,
+    )
+    .map_err(|error| refuse(format!("receipt: {error}")))?;
     let mut report = disabled();
     report.insert("continuityVerified".into(), json!(true));
     finish("v3 check-reshare", report, true, ctx)
@@ -237,13 +295,12 @@ pub(crate) fn run_reshare(config: &Path, ctx: CliContext) -> Result<()> {
     )?;
     let signing_key = read_secret_pipe(SIGNING_KEY_MAXIMUM_BYTES)
         .and_then(|der| MlDsa87SigningKey::from_pkcs8_der(&der).ok())
-        .filter(|key| key.public_key_spki() == owner[..])
         .ok_or_else(|| {
-            refuse(
-                "secret: secret-input-invalid; the owner's ML-DSA-87 PKCS#8 DER key, matching \
-                 ownerPublicKey, is required on fd 3",
-            )
+            refuse("secret: secret-input-invalid; an ML-DSA-87 PKCS#8 DER key is required on fd 3")
         })?;
+    if signing_key.public_key_spki() != owner[..] {
+        return finish_reshare(ctx, Outputs::default(), None);
+    }
     let pin_targets = pins
         .iter()
         .map(|pin| split(pin))
@@ -260,8 +317,7 @@ pub(crate) fn run_reshare(config: &Path, ctx: CliContext) -> Result<()> {
         .map(|((_, name), parent)| (parent, name.clone()))
         .collect();
     let mut outputs = Outputs::default();
-    let mut subsets_checked = 0;
-    let reshared = (|| -> Result<()> {
+    let checked = (|| -> Result<usize> {
         let inputs = capsules
             .iter()
             .map(|capsule| read_bounded_control(capsule, "capsules", RESHARE_INPUT_MAXIMUM_BYTES))
@@ -272,12 +328,14 @@ pub(crate) fn run_reshare(config: &Path, ctx: CliContext) -> Result<()> {
         drop(inputs);
         let kit = &successor_kit.kit;
         let successor = RecoveryIntent::from_canonical_json(&kit.recovery_intent, cancelled)?;
-        let signature = signing_key.sign(
-            RESHARE_CONTINUITY_PROFILE_ID.as_bytes(),
+        let receipt = sign_reshare_qsig(
+            SIGNATURE_SUITE_ID,
             &successor_kit.record,
+            signing_key.raw_public_key(),
+            &signing_key,
+            None,
         )?;
-        let receipt = reshare_receipt(&successor_kit.record, &signature)?;
-        verify_receipt(&receipt, &owner, &intent, &successor)?;
+        verify_receipt(&receipt, &owner, None, &intent, &successor)?;
         // Every planned subset and the full set authenticate completely, first in memory and
         // then from the delivered files.
         let plan = self_check_subsets(count, threshold.into())?;
@@ -320,18 +378,20 @@ pub(crate) fn run_reshare(config: &Path, ctx: CliContext) -> Result<()> {
             None,
         )?;
         let readback = read_bounded_control(&receipt_path, "receipt", RECEIPT_MAXIMUM_BYTES)?;
-        verify_receipt(&readback, &owner, &intent, &successor)?;
+        verify_receipt(&readback, &owner, None, &intent, &successor)?;
         outputs.pins(&pin_parents, &kit.recovery_intent)?;
         if reader_identity()? != reader {
             return Err(anyhow!("reader changed"));
         }
-        subsets_checked = plan.subsets.len();
-        Ok(())
-    })()
-    .is_ok();
+        Ok(plan.subsets.len())
+    })();
+    finish_reshare(ctx, outputs, checked.ok())
+}
+
+fn finish_reshare(ctx: CliContext, outputs: Outputs, checked: Option<usize>) -> Result<()> {
     let mut report = disabled();
-    report.insert("reshared".into(), json!(reshared));
-    if reshared {
+    report.insert("reshared".into(), json!(checked.is_some()));
+    if let Some(subsets_checked) = checked {
         report.insert("subsetsChecked".into(), json!(subsets_checked));
     } else {
         let error = if cancelled() {
@@ -342,5 +402,5 @@ pub(crate) fn run_reshare(config: &Path, ctx: CliContext) -> Result<()> {
         report.insert("error".into(), json!(error));
     }
     report.insert("outputs".into(), json!(outputs.0));
-    finish("v3 reshare", report, reshared, ctx)
+    finish("v3 reshare", report, checked.is_some(), ctx)
 }

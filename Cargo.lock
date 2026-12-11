@@ -265,6 +265,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fips205"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f5626bf5534df4ebdbd2536465d7eaa8a9dc2cdeb7e036e0ecf291dcc80ffb6"
+dependencies = [
+ "rand_core",
+ "sha2",
+ "sha3 0.10.9",
+ "zeroize",
+]
+
+[[package]]
 name = "foreign-types"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -452,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "qvault-cli"
-version = "3.1.0-rc.1"
+version = "3.1.0-rc.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -466,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "qvault-core"
-version = "3.1.0-rc.1"
+version = "3.1.0-rc.2"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -474,6 +486,7 @@ dependencies = [
  "base64",
  "fips203",
  "fips204",
+ "fips205",
  "getrandom",
  "ghash",
  "hex",
@@ -487,14 +500,14 @@ dependencies = [
 
 [[package]]
 name = "qvault-directory"
-version = "3.1.0-rc.1"
+version = "3.1.0-rc.2"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "qvault-openssl-provider"
-version = "3.1.0-rc.1"
+version = "3.1.0-rc.2"
 dependencies = [
  "fips204",
  "openssl",
@@ -546,15 +559,26 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "sha2"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
 ]
 
 [[package]]

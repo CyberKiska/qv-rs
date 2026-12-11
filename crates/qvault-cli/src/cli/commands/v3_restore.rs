@@ -47,10 +47,15 @@ pub(super) fn run_v3_verify(args: V3VerifyArgs, ctx: CliContext) -> Result<()> {
 }
 
 #[cfg(unix)]
-mod unix {
+pub(crate) mod unix {
+    pub(crate) mod large;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(super) mod orphan;
     mod tree;
+    use large::SpoolPool;
+    use qvault_core::v3::m2::{
+        LargeRecoveryAdmission, RecoveryResourceLimits, LARGE_CARRIER_BYTES,
+    };
     use std::cell::{Cell, OnceCell};
     use std::fs::{self, File};
     #[cfg(test)]
@@ -69,7 +74,7 @@ mod unix {
     use qvault_core::error::{coded, QvCode};
     use qvault_core::v3::archive_objects::TypedReference;
     use qvault_core::v3::m2::{
-        open_qvcs_source, read_qvcs_structure_source, read_qvct_source,
+        admit_qvcs_open_selector, open_qvcs_source, read_qvcs_structure_source, read_qvct_source,
         recover_qvcs_sources_to_transactional_publication,
         recover_qvct_sources_to_transactional_publication, sha3_512_source, verify_qvct_source,
         ByteSourceError, ExploratoryImmutableByteSource, ExploratoryQvrpStagedPublication,
@@ -78,6 +83,7 @@ mod unix {
         RecoveryIntent, RecoveryPublicationCounters, RecoveryPublicationResult,
         SpoolOperationError, SpoolOperationResult, SpoolPurpose, Stage11Limits,
     };
+    use qvault_directory::process;
     use qvault_openssl_provider::{open_ml_kem_1024_seed_backup, Pkcs8BackupError};
     use serde_json::json;
     use zeroize::Zeroizing;
@@ -88,6 +94,7 @@ mod unix {
     };
     #[cfg(test)]
     use super::super::v3_fs::is_anonymous_secret_pipe;
+    use super::super::v3_fs::FileSource;
     use super::super::v3_fs::{
         explicit_path, inputs_unchanged, open_regular, public_key_reference, read_backup_secrets,
         read_bounded_control, refuse, FileIdentity, OutputParent,
@@ -185,33 +192,6 @@ mod unix {
 
     fn read_control(path: &Path, role: &str) -> Result<Zeroizing<Vec<u8>>> {
         read_bounded_control(path, role, MAXIMUM_CONTROL_BYTES)
-    }
-
-    struct FileSource {
-        file: File,
-        length: u64,
-    }
-
-    impl ExploratoryImmutableByteSource for FileSource {
-        fn total_byte_length(&self) -> u64 {
-            self.length
-        }
-
-        fn read_at(&mut self, offset: u64, output: &mut [u8]) -> Result<usize, ByteSourceError> {
-            if output.len() > CHUNK || offset.checked_add(output.len() as u64).is_none() {
-                return Err(ByteSourceError);
-            }
-            let wanted = output
-                .len()
-                .min(self.length.saturating_sub(offset) as usize);
-            if wanted == 0 {
-                return Ok(0);
-            }
-            self.file
-                .read_exact_at(&mut output[..wanted], offset)
-                .map_err(|_| ByteSourceError)?;
-            Ok(wanted)
-        }
     }
 
     struct FileStore {
@@ -317,6 +297,8 @@ mod unix {
         parent: OutputParent,
         staging: Rc<OnceCell<Staging>>,
         memory_remaining: Rc<Cell<usize>>,
+        disk_pool: Option<Rc<SpoolPool>>,
+        maximum_entry_bytes: u64,
         inputs: Vec<(File, FileIdentity)>,
         committed_file: Option<File>,
         cleanup_incomplete: bool,
@@ -354,7 +336,7 @@ mod unix {
                 1
             })
                 .contains(&authorization.entry_count)
-                || authorization.aggregate_entry_bytes > MAXIMUM_ENTRY_BYTES
+                || authorization.aggregate_entry_bytes > self.maximum_entry_bytes
             {
                 return Err(SpoolOperationError);
             }
@@ -387,7 +369,7 @@ mod unix {
             // Authenticated entry names never select the destination.
             if context.index != transaction.entries
                 || (transaction.tree.is_none() && context.index != 0)
-                || context.expected_byte_length > MAXIMUM_ENTRY_BYTES
+                || context.expected_byte_length > self.maximum_entry_bytes
             {
                 return Err(SpoolOperationError);
             }
@@ -445,6 +427,7 @@ mod unix {
                 return Ok(false);
             }
             let spools_remain = self.memory_remaining.get() != SPOOL_MEMORY_BYTES
+                || self.disk_pool.as_ref().is_some_and(|pool| !pool.empty())
                 || qvault_directory::directory(&staging.held, "spools".as_ref())
                     .and_then(|d| qvault_directory::names(&d, 0))
                     .is_err();
@@ -666,13 +649,25 @@ mod unix {
     enum RestoreStore {
         Fragment(MemoryStore),
         Reconstruction(FileStore),
+        Disk(large::DiskStore),
     }
 
     impl RestoreStore {
+        fn fragment(
+            memory: &Rc<Cell<usize>>,
+            disk: Option<&Rc<SpoolPool>>,
+        ) -> SpoolOperationResult<Self> {
+            match disk {
+                Some(pool) => pool.create().map(Self::Disk),
+                None => Ok(Self::Fragment(MemoryStore::new(memory))),
+            }
+        }
+
         fn backend(&mut self) -> &mut dyn ExploratoryTransactionalStore {
             match self {
                 Self::Fragment(store) => store,
                 Self::Reconstruction(store) => store,
+                Self::Disk(store) => store,
             }
         }
     }
@@ -703,6 +698,8 @@ mod unix {
     /// same single-entry bounds, nothing is stored, and the commit boundary only
     /// records that it was reached with every input unchanged.
     struct DiscardPublication {
+        maximum_entry_bytes: u64,
+        disk_pool: Option<Rc<SpoolPool>>,
         directory: bool,
         inputs: Vec<(File, FileIdentity)>,
         committed: bool,
@@ -728,7 +725,7 @@ mod unix {
             authorization: QvrpPublicationAuthorization,
         ) -> SpoolOperationResult<DiscardTotals> {
             if !(1..=tree::FILES as u32).contains(&authorization.entry_count)
-                || authorization.aggregate_entry_bytes > MAXIMUM_ENTRY_BYTES
+                || authorization.aggregate_entry_bytes > self.maximum_entry_bytes
             {
                 return Err(SpoolOperationError);
             }
@@ -745,7 +742,7 @@ mod unix {
             context: QvrpEntryPublicationContext<'_>,
         ) -> SpoolOperationResult<DiscardEntry> {
             if context.index != transaction.entries
-                || context.expected_byte_length > MAXIMUM_ENTRY_BYTES
+                || context.expected_byte_length > self.maximum_entry_bytes
             {
                 return Err(SpoolOperationError);
             }
@@ -769,7 +766,10 @@ mod unix {
         }
 
         fn commit(&mut self, _transaction: &mut DiscardTotals) -> SpoolOperationResult<bool> {
-            if self.committed || !inputs_unchanged(&self.inputs) {
+            if self.committed
+                || self.disk_pool.as_ref().is_some_and(|pool| !pool.empty())
+                || !inputs_unchanged(&self.inputs)
+            {
                 return Ok(false);
             }
             self.committed = true;
@@ -979,6 +979,7 @@ mod unix {
 
     fn probe_sealed<S: ExploratoryTransactionalStore>(
         source: &mut FileSource,
+        resources: RecoveryResourceLimits,
         candidates: &[QvcsCandidate<'_>],
         create_store: impl FnOnce() -> SpoolOperationResult<S>,
     ) -> Result<Probe> {
@@ -986,12 +987,12 @@ mod unix {
         match open_qvcs_source(
             source,
             candidates,
-            AUTHENTICATED_QVFR_MAXIMUM_BYTES,
+            resources,
             |_| true,
             create_store,
             random_into,
             &mut counters,
-            || false,
+            process::termination_requested,
         ) {
             Ok(mut capsule) => {
                 let identity = capsule.counting_identity();
@@ -1005,8 +1006,11 @@ mod unix {
         }
     }
 
-    fn probe_transparent(source: &mut FileSource) -> Result<Probe> {
-        match verify_qvct_source(source, AUTHENTICATED_QVFR_MAXIMUM_BYTES, || false) {
+    fn probe_transparent(
+        source: &mut FileSource,
+        resources: RecoveryResourceLimits,
+    ) -> Result<Probe> {
+        match verify_qvct_source(source, resources, process::termination_requested) {
             Ok(verified) => Ok(Probe::Identity(verified.counting_identity())),
             Err(error) => InputStatus::of_failure(error, &TRANSPARENT_NOT_AUTHENTICATED)
                 .map(Probe::Excluded)
@@ -1020,12 +1024,14 @@ mod unix {
     /// and searches no subset: what opens is all that the recovery is given.
     /// Each surviving input is therefore opened twice, once here and once in the
     /// recovery; that is acceptable at 16 inputs or fewer.
+    #[allow(clippy::too_many_arguments)]
     fn classify_inputs<S: ExploratoryTransactionalStore>(
         kind: CapsuleKind,
         intent: &RecoveryIntent,
         sources: &mut [FileSource],
         positions: &[usize],
         candidates: &[QvcsCandidate<'_>],
+        resources: RecoveryResourceLimits,
         mut probe_store: impl FnMut(usize) -> SpoolOperationResult<S>,
         statuses: &mut [InputStatus],
     ) -> Result<()> {
@@ -1033,15 +1039,19 @@ mod unix {
         let mut identities: Vec<[u8; 64]> = Vec::new();
         for (source, &position) in sources.iter_mut().zip(positions) {
             let framing = match kind {
-                CapsuleKind::Sealed => read_qvcs_structure_source(source, || false).map(|_| ()),
-                CapsuleKind::Transparent => read_qvct_source(source, || false).map(|_| ()),
+                CapsuleKind::Sealed => {
+                    read_qvcs_structure_source(source, process::termination_requested).map(|_| ())
+                }
+                CapsuleKind::Transparent => {
+                    read_qvct_source(source, process::termination_requested).map(|_| ())
+                }
             };
             if let Err(error) = framing {
                 statuses[position] =
                     InputStatus::of_failure(error, &[]).ok_or_else(|| recovery_failure(error))?;
                 continue;
             }
-            let digest = sha3_512_source(source, &mut || false)
+            let digest = sha3_512_source(source, &mut process::termination_requested)
                 .map_err(|_| refuse("capsule: input is unreadable"))?;
             if copies.contains(&digest) {
                 statuses[position] = InputStatus::Duplicate;
@@ -1049,8 +1059,10 @@ mod unix {
             }
             copies.push(digest);
             let probe = match kind {
-                CapsuleKind::Sealed => probe_sealed(source, candidates, || probe_store(position))?,
-                CapsuleKind::Transparent => probe_transparent(source)?,
+                CapsuleKind::Sealed => {
+                    probe_sealed(source, resources, candidates, || probe_store(position))?
+                }
+                CapsuleKind::Transparent => probe_transparent(source, resources)?,
             };
             statuses[position] = match probe {
                 Probe::Excluded(status) => status,
@@ -1131,7 +1143,7 @@ mod unix {
     /// known, so transparent restores never touch a secret.
     enum KeyInput<'a> {
         None,
-        /// One to three protected backups with their public references, paired by
+        /// A profile-bounded list of protected backups with their public references, paired by
         /// order, and one secret line per key on fd 3.
         Protected {
             keys: Vec<(&'a Path, &'a Path)>,
@@ -1150,6 +1162,7 @@ mod unix {
         key_backups: &'a [PathBuf],
         key_refs: &'a [PathBuf],
         test_seed_stdin: bool,
+        large: bool,
     ) -> Result<KeyInput<'a>> {
         #[cfg(feature = "deterministic-test-vectors")]
         if test_seed_stdin {
@@ -1165,9 +1178,10 @@ mod unix {
         if key_backups.is_empty() && key_refs.is_empty() {
             return Ok(KeyInput::None);
         }
-        if key_backups.len() != key_refs.len() || key_backups.len() > MAXIMUM_KEYS {
+        let maximum = if large { 16 } else { MAXIMUM_KEYS };
+        if key_backups.len() != key_refs.len() || key_backups.len() > maximum {
             return Err(refuse(format!(
-                "--key-backup and --key-ref are used together, one to {MAXIMUM_KEYS} of each in the same number"
+                "--key-backup and --key-ref are used together, one to {maximum} of each in the same number"
             )));
         }
         Ok(KeyInput::Protected {
@@ -1256,17 +1270,41 @@ mod unix {
         }
     }
 
+    fn resolve_recovery_key(
+        kind: CapsuleKind,
+        key: KeyInput<'_>,
+        large: bool,
+    ) -> Result<(KeyMaterials, &'static str)> {
+        if large {
+            process::disable_core_dumps().context("process: core files cannot be disabled")?;
+        }
+        // A blocked read on descriptor 3 still has the default signal disposition:
+        // no scratch store exists yet. Install cooperative cleanup before all spool work.
+        let material = resolve_key(kind, key)?;
+        if large {
+            process::record_termination_signals()
+                .context("process: termination signals cannot be recorded")?;
+        }
+        Ok(material)
+    }
+
     pub(super) fn restore(args: V3RestoreArgs, ctx: CliContext) -> Result<()> {
         #[cfg(feature = "deterministic-test-vectors")]
         let test_seed = args.unprotected_test_seed_stdin;
         #[cfg(not(feature = "deterministic-test-vectors"))]
         let test_seed = false;
-        let key = key_input(&args.key_backup, &args.key_ref, test_seed)?;
+        let key = key_input(
+            &args.key_backup,
+            &args.key_ref,
+            test_seed,
+            args.resource_profile.is_some(),
+        )?;
         restore_with_output(
             &args.capsules,
             &args.intent,
             &args.output,
             args.output_directory,
+            args.resource_profile.is_some(),
             key,
             ctx,
         )
@@ -1277,8 +1315,19 @@ mod unix {
         let test_seed = args.unprotected_test_seed_stdin;
         #[cfg(not(feature = "deterministic-test-vectors"))]
         let test_seed = false;
-        let key = key_input(&args.key_backup, &args.key_ref, test_seed)?;
-        verify_with(&args.capsules, &args.intent, key, ctx)
+        let key = key_input(
+            &args.key_backup,
+            &args.key_ref,
+            test_seed,
+            args.resource_profile.is_some(),
+        )?;
+        verify_with(
+            &args.capsules,
+            &args.intent,
+            args.resource_profile.is_some(),
+            key,
+            ctx,
+        )
     }
 
     fn check_count(count: usize, minimum: usize) -> Result<()> {
@@ -1295,6 +1344,7 @@ mod unix {
     /// `positions` maps each to the caller's own position, and `statuses` already
     /// names every other position.
     struct Loaded {
+        admission: Option<LargeRecoveryAdmission>,
         intent: RecoveryIntent,
         sources: Vec<FileSource>,
         inputs: Vec<(File, FileIdentity)>,
@@ -1303,17 +1353,24 @@ mod unix {
         kind: CapsuleKind,
     }
 
-    /// A capsule that cannot be used on its own is a status, never a refusal of
-    /// the whole command. A mix of kinds and a run with nothing usable still are.
+    /// The ordinary profile records unusable carriers individually. The large profile
+    /// admits public sizes and carrier framing before any recipient key is opened.
     fn load_inputs(
         capsule_paths: &[PathBuf],
         intent_path: &Path,
+        minimum: usize,
+        large: bool,
         ctx: CliContext,
     ) -> Result<Loaded> {
         let count = capsule_paths.len();
         let intent_bytes = read_control(intent_path, "intent")?;
-        let intent = RecoveryIntent::from_canonical_json(&intent_bytes, || false)
-            .map_err(|_| refuse("intent: not a canonical RecoveryIntent"))?;
+        let intent =
+            RecoveryIntent::from_canonical_json(&intent_bytes, process::termination_requested)
+                .map_err(|_| refuse("intent: not a canonical RecoveryIntent"))?;
+        if large && intent.requires_multi_entry() {
+            return Err(refuse("resource-limit: large recovery supports one entry"));
+        }
+        let mut lengths = Vec::with_capacity(count);
         let mut statuses = vec![InputStatus::NotEvaluated; count];
         let mut sources = Vec::with_capacity(count);
         let mut inputs = Vec::with_capacity(count);
@@ -1327,7 +1384,17 @@ mod unix {
                 statuses[position] = InputStatus::Unreadable;
                 continue;
             };
-            if identity.length > MAXIMUM_CAPSULE_BYTES {
+            if large {
+                if !(1..=LARGE_CARRIER_BYTES).contains(&identity.length) {
+                    statuses[position] = InputStatus::ResourceLimit;
+                    return Err(refusal(
+                        refuse("resource-limit: carrier exceeds the large profile"),
+                        &statuses,
+                        ctx,
+                    ));
+                }
+                lengths.push(identity.length);
+            } else if identity.length > MAXIMUM_CAPSULE_BYTES {
                 statuses[position] = InputStatus::ResourceLimit;
                 continue;
             }
@@ -1338,14 +1405,57 @@ mod unix {
                 continue;
             }
             let held = file.try_clone().context("input cannot be held")?;
-            let mut source = FileSource {
-                length: identity.length,
-                file,
-            };
+            let mut source = FileSource::new(file, identity.length);
             match classify(&mut source) {
                 Err(_) => statuses[position] = InputStatus::Unreadable,
                 Ok(None) => statuses[position] = InputStatus::Unsupported,
                 Ok(Some(kind)) => {
+                    if kind == CapsuleKind::Sealed && identity.length >= 10 {
+                        let mut header = [0u8; 6];
+                        if source.read_at(4, &mut header).ok() != Some(header.len()) {
+                            statuses[position] = InputStatus::Unreadable;
+                            continue;
+                        }
+                        if let Err(error) = admit_qvcs_open_selector(
+                            u16::from_be_bytes([header[0], header[1]]),
+                            u16::from_be_bytes([header[4], header[5]]),
+                        ) {
+                            statuses[position] = InputStatus::of_failure(error, &[])
+                                .ok_or_else(|| recovery_failure(error))?;
+                            // Without a named profile, an unsupported generation contributes
+                            // no capsule to the ordinary quorum. Its suite-code namespace is foreign.
+                            if !large
+                                && intent.archive_state_profile_id().is_none()
+                                && error.code() == M2ErrorCode::UnsupportedGeneration
+                            {
+                                continue;
+                            }
+                            let category = error.code().as_str();
+                            let diagnostic = error.detail().map_or_else(
+                                || category.to_owned(),
+                                |detail| format!("{category}: {detail}"),
+                            );
+                            return Err(refusal(
+                                coded(QvCode::RestoreFailed, diagnostic).into(),
+                                &statuses,
+                                ctx,
+                            ));
+                        }
+                    }
+                    if large {
+                        let preflight = match kind {
+                            CapsuleKind::Sealed => read_qvcs_structure_source(
+                                &mut source,
+                                process::termination_requested,
+                            )
+                            .map(|_| ()),
+                            CapsuleKind::Transparent => {
+                                read_qvct_source(&mut source, process::termination_requested)
+                                    .map(|_| ())
+                            }
+                        };
+                        preflight.map_err(recovery_failure)?;
+                    }
                     inputs.push((held, identity));
                     sources.push(source);
                     positions.push(position);
@@ -1387,7 +1497,15 @@ mod unix {
                 ctx,
             ));
         }
+        if large && lengths.len() < minimum {
+            return Err(refuse("resource-limit: insufficient readable carriers"));
+        }
+        let admission = large
+            .then(|| LargeRecoveryAdmission::from_lengths(&lengths))
+            .transpose()
+            .map_err(recovery_failure)?;
         Ok(Loaded {
+            admission,
             intent,
             sources,
             inputs,
@@ -1418,15 +1536,21 @@ mod unix {
     }
 
     /// The existing M2 recovery over what opened, into any single-entry publication.
+    fn recovery_limits(admission: Option<LargeRecoveryAdmission>) -> RecoveryResourceLimits {
+        admission.map_or_else(|| AUTHENTICATED_QVFR_MAXIMUM_BYTES.into(), Into::into)
+    }
+
     fn run_recovery<S: ExploratoryTransactionalStore, P: ExploratoryQvrpStagedPublication>(
         sources: &mut [&mut dyn ExploratoryImmutableByteSource],
         candidates: &[QvcsCandidate<'_>],
         intent: &RecoveryIntent,
+        admission: Option<LargeRecoveryAdmission>,
         create_store: impl FnMut(SpoolPurpose, usize) -> SpoolOperationResult<S>,
         publication: &mut P,
     ) -> M2Result<RecoveryPublicationResult> {
         let limits = Stage11Limits {
-            maximum_rs_work_units: RS_WORK_UNITS,
+            maximum_rs_work_units: admission
+                .map_or(RS_WORK_UNITS, LargeRecoveryAdmission::maximum_work_units),
         };
         let random_bytes = |_: SpoolPurpose, _: usize, output: &mut [u8]| random_into(output);
         let authorize_publication = |authorization: QvrpPublicationAuthorization| {
@@ -1434,13 +1558,17 @@ mod unix {
                 (2..=tree::FILES as u32).contains(&authorization.entry_count)
             } else {
                 authorization.entry_count == 1
-            }) && authorization.aggregate_entry_bytes <= MAXIMUM_ENTRY_BYTES
+            }) && authorization.aggregate_entry_bytes
+                <= admission.map_or(
+                    MAXIMUM_ENTRY_BYTES,
+                    LargeRecoveryAdmission::maximum_entry_bytes,
+                )
         };
         let mut counters = RecoveryPublicationCounters::default();
         if candidates.is_empty() {
             recover_qvct_sources_to_transactional_publication(
                 sources,
-                AUTHENTICATED_QVFR_MAXIMUM_BYTES,
+                recovery_limits(admission),
                 intent,
                 limits,
                 || true,
@@ -1450,13 +1578,13 @@ mod unix {
                 publication,
                 authorize_publication,
                 &mut counters,
-                || false,
+                process::termination_requested,
             )
         } else {
             recover_qvcs_sources_to_transactional_publication(
                 sources,
                 candidates,
-                AUTHENTICATED_QVFR_MAXIMUM_BYTES,
+                recovery_limits(admission),
                 intent,
                 limits,
                 |_| true,
@@ -1467,7 +1595,7 @@ mod unix {
                 publication,
                 authorize_publication,
                 &mut counters,
-                || false,
+                process::termination_requested,
             )
         }
     }
@@ -1494,16 +1622,28 @@ mod unix {
         key: KeyInput<'_>,
         ctx: CliContext,
     ) -> Result<()> {
-        restore_with_output(capsule_paths, intent_path, output_path, false, key, ctx)
+        restore_with_output(
+            capsule_paths,
+            intent_path,
+            output_path,
+            false,
+            false,
+            key,
+            ctx,
+        )
     }
     fn restore_with_output(
         capsule_paths: &[PathBuf],
         intent_path: &Path,
         output_path: &Path,
         directory_output: bool,
+        large: bool,
         key: KeyInput<'_>,
         ctx: CliContext,
     ) -> Result<()> {
+        if large && directory_output {
+            return Err(refuse("resource-limit: large recovery supports one entry"));
+        }
         let count = capsule_paths.len();
         check_count(count, MINIMUM_CAPSULES)?;
         let output = explicit_path(output_path, "output")?;
@@ -1532,18 +1672,30 @@ mod unix {
         let parent = OutputParent::open(&parent)?;
 
         let Loaded {
+            admission,
             intent,
             mut sources,
             inputs,
             positions,
             mut statuses,
             kind,
-        } = load_inputs(capsule_paths, intent_path, ctx)?;
+        } = load_inputs(capsule_paths, intent_path, MINIMUM_CAPSULES, large, ctx)?;
         if intent.requires_multi_entry() && !directory_output {
             return Err(refuse("multi-entry recovery requires --output-directory"));
         }
 
-        let (candidate_material, key_label) = resolve_key(kind, key)?;
+        let disk_pool = admission
+            .map(|a| {
+                let held = qvault_directory::directory_path(&parent.requested)?;
+                let named = held.metadata()?;
+                let original = parent.directory.metadata()?;
+                if (named.dev(), named.ino()) != (original.dev(), original.ino()) {
+                    return Err(refuse("output: parent changed"));
+                }
+                SpoolPool::preflight(held, a, true)
+            })
+            .transpose()?;
+        let (candidate_material, key_label) = resolve_recovery_key(kind, key, large)?;
 
         let memory = Rc::new(Cell::new(SPOOL_MEMORY_BYTES));
         let candidates = candidates_of(&candidate_material)?;
@@ -1553,7 +1705,8 @@ mod unix {
             &mut sources,
             &positions,
             &candidates,
-            |_| Ok(MemoryStore::new(&memory)),
+            recovery_limits(admission),
+            |_| RestoreStore::fragment(&memory, disk_pool.as_ref()),
             &mut statuses,
         ) {
             return Err(refusal(error, &statuses, ctx));
@@ -1585,6 +1738,11 @@ mod unix {
             parent,
             staging: staging.clone(),
             memory_remaining: memory.clone(),
+            disk_pool: disk_pool.clone(),
+            maximum_entry_bytes: admission.map_or(
+                MAXIMUM_ENTRY_BYTES,
+                LargeRecoveryAdmission::maximum_entry_bytes,
+            ),
             inputs,
             committed_file: None,
             cleanup_incomplete: false,
@@ -1596,7 +1754,7 @@ mod unix {
             match purpose {
                 SpoolPurpose::AuthenticatedQvfrFromQvcsPass2
                 | SpoolPurpose::AuthenticatedQvfrFromQvctSource => {
-                    Ok(RestoreStore::Fragment(MemoryStore::new(&memory)))
+                    RestoreStore::fragment(&memory, disk_pool.as_ref())
                 }
                 SpoolPurpose::ReconstructedQvplBeforePayloadAuthentication
                 | SpoolPurpose::ValidatedQvrpBeforeStage12Release => {
@@ -1612,6 +1770,9 @@ mod unix {
                         staging.set(stage).map_err(|_| SpoolOperationError)?;
                     }
                     let stage = staging.get().ok_or(SpoolOperationError)?;
+                    if let Some(pool) = &disk_pool {
+                        return pool.create().map(RestoreStore::Disk);
+                    }
                     let path = stage
                         .path
                         .join("spools")
@@ -1637,6 +1798,7 @@ mod unix {
             &mut source_refs,
             &candidates,
             &intent,
+            admission,
             create_store,
             &mut publication,
         );
@@ -1728,26 +1890,37 @@ mod unix {
     }
 
     /// The recovery drill: the complete authenticated restore into a publication
-    /// that keeps nothing, with in-memory spools. No stage directory and no output
-    /// exist, and plaintext is never released. One capsule is enough to try, so a
+    /// that keeps nothing. Large recovery uses unlinked encrypted disk spools.
+    /// Plaintext is never published. One capsule is enough to try, so a
     /// custodian can confirm their own: it reports `opened` and is not recoverable.
     fn verify_with(
         capsule_paths: &[PathBuf],
         intent_path: &Path,
+        large: bool,
         key: KeyInput<'_>,
         ctx: CliContext,
     ) -> Result<()> {
         let count = capsule_paths.len();
         check_count(count, MINIMUM_DRILL_CAPSULES)?;
         let Loaded {
+            admission,
             intent,
             mut sources,
             inputs,
             positions,
             mut statuses,
             kind,
-        } = load_inputs(capsule_paths, intent_path, ctx)?;
-        let (candidate_material, _) = resolve_key(kind, key)?;
+        } = load_inputs(
+            capsule_paths,
+            intent_path,
+            MINIMUM_DRILL_CAPSULES,
+            large,
+            ctx,
+        )?;
+        let disk_pool = admission
+            .map(|a| SpoolPool::preflight(qvault_directory::user_scratch_directory()?, a, false))
+            .transpose()?;
+        let (candidate_material, _) = resolve_recovery_key(kind, key, large)?;
         let candidates = candidates_of(&candidate_material)?;
         let memory = Rc::new(Cell::new(SPOOL_MEMORY_BYTES));
         if let Err(error) = classify_inputs(
@@ -1756,12 +1929,18 @@ mod unix {
             &mut sources,
             &positions,
             &candidates,
-            |_| Ok(MemoryStore::new(&memory)),
+            recovery_limits(admission),
+            |_| RestoreStore::fragment(&memory, disk_pool.as_ref()),
             &mut statuses,
         ) {
             return Err(refusal(error, &statuses, ctx));
         }
         let mut publication = DiscardPublication {
+            maximum_entry_bytes: admission.map_or(
+                MAXIMUM_ENTRY_BYTES,
+                LargeRecoveryAdmission::maximum_entry_bytes,
+            ),
+            disk_pool: disk_pool.clone(),
             directory: intent.requires_multi_entry(),
             inputs,
             committed: false,
@@ -1773,7 +1952,8 @@ mod unix {
                 &mut source_refs,
                 &candidates,
                 &intent,
-                |_, _| Ok(MemoryStore::new(&memory)),
+                admission,
+                |_, _| RestoreStore::fragment(&memory, disk_pool.as_ref()),
                 &mut publication,
             );
             match recovered {
@@ -2161,6 +2341,8 @@ mod unix {
                         cleanup_attempted: Cell::new(false),
                     })),
                     memory_remaining: Rc::new(Cell::new(SPOOL_MEMORY_BYTES)),
+                    disk_pool: None,
+                    maximum_entry_bytes: MAXIMUM_ENTRY_BYTES,
                     inputs: vec![(file, identity)],
                     committed_file: None,
                     cleanup_incomplete: false,
@@ -2246,6 +2428,56 @@ mod unix {
                 .finish(&mut transaction, authorization(5, 1))
                 .expect("finish"));
             transaction
+        }
+
+        #[test]
+        fn encrypted_disk_spools_are_unlinked_and_share_all_public_limits() {
+            let scratch = Scratch::new("disk-spools");
+            let admission = LargeRecoveryAdmission::from_lengths(&[1, 10]).unwrap();
+            let dir = qvault_directory::directory_path(&scratch.0).unwrap();
+            for restore in [false, true] {
+                let minimum = admission.required_free_bytes(restore);
+                assert!(SpoolPool::with_space_check(
+                    dir.try_clone().unwrap(),
+                    admission,
+                    restore,
+                    |_| Ok(minimum - 1)
+                )
+                .is_err());
+                assert!(SpoolPool::with_space_check(
+                    dir.try_clone().unwrap(),
+                    admission,
+                    restore,
+                    |_| Ok(minimum)
+                )
+                .is_ok());
+            }
+            let pool = SpoolPool::preflight(dir, admission, true).unwrap();
+            let mut stores: Vec<_> = (0..admission.maximum_store_count())
+                .map(|_| pool.create().unwrap())
+                .collect();
+            assert!(pool.create().is_err());
+            assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
+            let part = vec![0xa9; admission.maximum_store_bytes() as usize];
+            for store in &mut stores[..3] {
+                assert_eq!(store.append(&part), Ok(true));
+                assert!(store.append(&[1]).is_err());
+            }
+            let left = admission.maximum_spool_bytes() as usize - part.len() * 3;
+            assert_eq!(stores[3].append(&part[..left]), Ok(true));
+            assert!(stores[3].append(&[1]).is_err());
+            assert_eq!(stores[0].finish(part.len() as u64), Ok(true));
+            let mut from_disk = [0; 6];
+            assert_eq!(stores[0].read_at(3, &mut from_disk), Ok(6));
+            assert_eq!(from_disk, [0xa9; 6]);
+            assert_eq!(stores[0].finish(part.len() as u64), Ok(false));
+            assert_eq!(stores[0].remove(), Ok(true));
+            let mut replacement = pool.create().unwrap();
+            assert_eq!(replacement.append(&part), Ok(true));
+            drop(replacement);
+            drop(stores);
+            assert!(pool.empty());
+            assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
         }
 
         #[test]

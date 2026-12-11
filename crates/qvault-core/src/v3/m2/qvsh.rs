@@ -104,3 +104,90 @@ pub fn write_qvsh_set(
     }
     Ok(frames)
 }
+
+#[cfg(test)]
+mod polynomial_oracle {
+    use super::super::recovery::reconstruct_secret;
+    use super::*;
+    use serde::Deserialize;
+    use sha3::{Digest, Sha3_512};
+
+    #[derive(Deserialize)]
+    struct Vector {
+        threshold: u8,
+        secret: String,
+        coefficients: String,
+        #[serde(rename = "framesSha3_512")]
+        frames_sha3_512: String,
+    }
+
+    fn check_personal_shamir(exhaustive: bool) {
+        let vectors: Vec<Vector> =
+            serde_json::from_str(include_str!("../../../tests/data/v31-shamir-oracle.json"))
+                .unwrap();
+        let mut checked = 0;
+        for vector in vectors {
+            let t = vector.threshold;
+            let secret: [u8; 32] = hex::decode(vector.secret).unwrap().try_into().unwrap();
+            let frames = write_qvsh_set(&secret, t, 16, |out| {
+                out.copy_from_slice(&hex::decode(vector.coefficients).unwrap());
+                Ok(())
+            })
+            .unwrap();
+            let mut hash = Sha3_512::new();
+            for frame in &frames {
+                hash.update(frame.as_slice());
+            }
+            assert_eq!(hex::encode(hash.finalize()), vector.frames_sha3_512);
+            let shares: Vec<_> = frames
+                .iter()
+                .map(|f| read_qvsh(f.as_slice()).unwrap())
+                .collect();
+            for n in t + 1..=16 {
+                let first = (1u32 << t) - 1;
+                let last = first << (n - t);
+                let check = |mask: u32| {
+                    let basis: Vec<_> = shares[..usize::from(n)]
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, s)| (mask & (1 << i) != 0).then_some(*s))
+                        .collect();
+                    let (recovered, _) = reconstruct_secret(&basis, t, &mut || false).unwrap();
+                    assert_eq!(*recovered, secret);
+                };
+                if exhaustive {
+                    for mask in (first..=last).filter(|m| m.count_ones() == u32::from(t)) {
+                        check(mask);
+                        checked += 1;
+                    }
+                } else {
+                    check(first);
+                    check(last);
+                    checked += 2;
+                }
+            }
+            let mut changed = frames[usize::from(t)].clone();
+            changed[9] ^= 1;
+            let mut extras = shares[..usize::from(t)].to_vec();
+            extras.push(read_qvsh(changed.as_slice()).unwrap());
+            assert_eq!(
+                reconstruct_secret(&extras, t, &mut || false)
+                    .unwrap_err()
+                    .code(),
+                M2ErrorCode::FixityFailed
+            );
+        }
+        assert_eq!(checked, if exhaustive { 130_903 } else { 210 });
+    }
+
+    #[test]
+    fn sampled_personal_shamir_bases() {
+        check_personal_shamir(false);
+    }
+
+    #[test]
+    #[ignore = "exhaustive personal geometry, run with --release -- --ignored"]
+    fn exhaustive_personal_shamir_bases() {
+        check_personal_shamir(true);
+    }
+}

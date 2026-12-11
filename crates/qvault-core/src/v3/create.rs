@@ -5,6 +5,13 @@
 //! between runs only by its encapsulation, which draws its own randomness. Every frame and object
 //! is read back through the readers before it is used.
 
+mod streamed;
+pub use streamed::{
+    create_streamed_sealed_cohort, create_streamed_sealed_kit, create_streamed_sealed_with_checks,
+    create_streamed_transparent_cohort, create_streamed_transparent_kit, StreamedSealedKit,
+    StreamedTransparentKit, MAXIMUM_STREAMED_ENTRY,
+};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
@@ -44,7 +51,7 @@ const MULTI_ENTRY_MAXIMUM_ENTRIES: usize = 16;
 #[derive(Clone, Copy)]
 pub struct CreationEntry<'a> {
     pub logical_name: &'a str,
-    pub media_type: &'a str,
+    pub media_type: Option<&'a str>,
     pub bytes: &'a [u8],
 }
 
@@ -171,6 +178,13 @@ pub fn create_personal_kit(
     mut random_bytes: impl FnMut(&mut [u8]) -> M2Result<()>,
     mut cancel: impl FnMut() -> bool,
 ) -> M2Result<PersonalKit> {
+    crate::v3::suite_registry::admit(
+        "archive",
+        crate::v3::suite_registry::Selector::Id(CRYPTO_SUITE_ID),
+        "create",
+        None,
+    )
+    .map_err(M2Error::unsupported_suite)?;
     let sealed = matches!(disclosure, Disclosure::Sealed { .. });
     let admitted: &[&str] = if sealed {
         &[DEFAULT_PROFILE_ID, MULTI_ENTRY_PROFILE_ID]
@@ -230,7 +244,6 @@ pub fn create_personal_kit(
     let recovery_secret = draw(&mut random_bytes)?;
     let dek = draw(&mut random_bytes)?;
     let payload_domain = draw(&mut random_bytes)?;
-    let archive_hex = hex::encode(archive_id.as_slice());
 
     let mut manifest_entries = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -263,6 +276,71 @@ pub fn create_personal_kit(
     .map_err(qenc_error)?;
     drop(qvrp);
 
+    let metadata = prepare_archive(
+        profile,
+        sealed,
+        &archive_id,
+        &dek,
+        &recovery_secret,
+        &representation_root,
+        &payload.identity.digest,
+        &mut random_bytes,
+    )?;
+    drop(dek);
+    check(&mut cancel)?;
+    let kit = emit_cohort(
+        &metadata.borrow(profile),
+        &payload.bytes,
+        &recovery_secret,
+        threshold,
+        capsules,
+        0,
+        &distribution_nonce,
+        disclosure,
+        &mut random_bytes,
+        &mut cancel,
+    );
+    drop(recovery_secret);
+    kit
+}
+
+struct ArchiveMetadata {
+    archive_hex: String,
+    state: TypedReference,
+    state_bytes: Vec<u8>,
+    route: TypedReference,
+    route_bytes: Vec<u8>,
+    envelope: TypedReference,
+    envelope_bytes: Vec<u8>,
+}
+
+impl ArchiveMetadata {
+    fn borrow<'a>(&'a self, profile: &'a str) -> ArchiveObjects<'a> {
+        ArchiveObjects {
+            archive_hex: &self.archive_hex,
+            profile,
+            state: &self.state,
+            state_bytes: &self.state_bytes,
+            route: &self.route,
+            route_bytes: &self.route_bytes,
+            envelope: &self.envelope,
+            envelope_bytes: &self.envelope_bytes,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_archive(
+    profile: &str,
+    sealed: bool,
+    archive_id: &[u8; 32],
+    dek: &[u8; 32],
+    recovery_secret: &[u8; 32],
+    representation_root: &[u8; 64],
+    payload_digest: &[u8; 64],
+    mut random_bytes: impl FnMut(&mut [u8]) -> M2Result<()>,
+) -> M2Result<ArchiveMetadata> {
+    let archive_hex = hex::encode(archive_id);
     let route_bytes = canonical(&json!({
         "archiveId": archive_hex,
         "recoverySecretProfileId": RECOVERY_SECRET_PROFILE_ID,
@@ -281,16 +359,15 @@ pub fn create_personal_kit(
         .ok_or_else(|| M2Error::new(M2ErrorCode::FormatInvalid))?;
     let slot_id = draw(&mut random_bytes)?;
     let envelope = build_threshold_envelope(
-        &dek,
-        &archive_id,
-        &payload.identity.digest,
+        dek,
+        archive_id,
+        payload_digest,
         &slot_id,
         &route_digest,
-        &recovery_secret,
+        recovery_secret,
     )
     .map_err(qenc_error)?;
-    drop(dek);
-    let payload_ref = typed(payload.identity.object_type, &payload.identity.digest);
+    let payload_ref = typed(crate::v3::digest::PAYLOAD_ID.object_type(), payload_digest);
     let envelope_ref = typed(envelope.identity.object_type, &envelope.identity.digest);
 
     let state_bytes = canonical(&json!({
@@ -311,7 +388,7 @@ pub fn create_personal_kit(
         "operatingProfileId": "QV-OPERATING-PERSONAL-BACKUP-v1",
         "payloadRef": payload_ref,
         "publicDescriptionRef": null,
-        "representationManifestRef": typed("representation-manifest", &representation_root),
+        "representationManifestRef": typed("representation-manifest", representation_root),
         "representationProfileId": REPRESENTATION_PROFILE_ID,
         "schema": "quantum-vault-archive-state/v3",
         "version": 3,
@@ -319,33 +396,18 @@ pub fn create_personal_kit(
     let state = read_archive_state(&state_bytes)
         .map_err(object_error)?
         .reference;
-    check(&mut cancel)?;
 
     let envelope_reference =
         TypedReference::from_digest(envelope.identity.object_type, &envelope.identity.digest);
-    let kit = emit_cohort(
-        &ArchiveObjects {
-            archive_hex: &archive_hex,
-            profile,
-            state: &state,
-            state_bytes: &state_bytes,
-            route: &route,
-            route_bytes: &route_bytes,
-            envelope: &envelope_reference,
-            envelope_bytes: &envelope.bytes,
-            payload: &payload.bytes,
-        },
-        &recovery_secret,
-        threshold,
-        capsules,
-        0,
-        &distribution_nonce,
-        disclosure,
-        &mut random_bytes,
-        &mut cancel,
-    );
-    drop(recovery_secret);
-    kit
+    Ok(ArchiveMetadata {
+        archive_hex,
+        state,
+        state_bytes,
+        route,
+        route_bytes,
+        envelope: envelope_reference,
+        envelope_bytes: envelope.bytes,
+    })
 }
 
 /// The objects a cohort shares with its archive: written once at creation, copied unchanged
@@ -360,8 +422,6 @@ pub(crate) struct ArchiveObjects<'a> {
     pub(crate) route_bytes: &'a [u8],
     pub(crate) envelope: &'a TypedReference,
     pub(crate) envelope_bytes: &'a [u8],
-    /// The encrypted payload frame that the fragments carry.
-    pub(crate) payload: &'a [u8],
 }
 
 /// Split the recovery secret and the payload frame into one cohort of `capsules` capsules at
@@ -370,6 +430,7 @@ pub(crate) struct ArchiveObjects<'a> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_cohort(
     objects: &ArchiveObjects<'_>,
+    payload: &[u8],
     recovery_secret: &Zeroizing<[u8; 32]>,
     threshold: u8,
     capsules: u8,
@@ -379,6 +440,107 @@ pub(crate) fn emit_cohort(
     mut random_bytes: impl FnMut(&mut [u8]) -> M2Result<()>,
     mut cancel: impl FnMut() -> bool,
 ) -> M2Result<PersonalKit> {
+    let shares = write_qvsh_set(recovery_secret, threshold, capsules, &mut random_bytes)?;
+    let fragments = write_qvfr_set(payload, threshold, capsules, &mut cancel)?;
+    let fragment_commitments = fragments
+        .iter()
+        .map(|frame| Ok((read_qvfr(frame)?.fragment_digest, frame.len() as u64)))
+        .collect::<M2Result<Vec<_>>>()?;
+    let CohortControls {
+        descriptors,
+        qvcl,
+        recovery_intent,
+    } = cohort_controls(
+        objects,
+        threshold,
+        capsules,
+        share_epoch,
+        distribution_nonce,
+        &shares,
+        &fragment_commitments,
+    )?;
+    // Descriptors and Merkle proofs differ in length between siblings; one class for all keeps
+    // their sealed carriers the same size.
+    let mut padded_size_class_id = None;
+    if let Disclosure::Sealed {
+        padding_floor_class_id,
+        ..
+    } = disclosure
+    {
+        let mut class = *padding_floor_class_id;
+        for (descriptor, fragment) in descriptors.iter().zip(&fragments) {
+            let inner_length =
+                QVIC_HEADER_BYTES + descriptor.len() + 41 + qvcl.len() + fragment.len();
+            class = class.max(qvsp_padded_size_class_for(inner_length)?);
+        }
+        padded_size_class_id = Some(class);
+    }
+    let mut salts = BTreeSet::new();
+    let mut seal = |inner: &[u8], recipient: &[u8], cancel: &mut dyn FnMut() -> bool| {
+        seal_qvcs(
+            inner,
+            recipient,
+            padded_size_class_id,
+            |salt: &mut [u8]| {
+                random_bytes(salt)?;
+                // A carrier salt is never reused within one creation.
+                if salts.insert(salt.to_vec()) {
+                    Ok(())
+                } else {
+                    Err(M2Error::new(M2ErrorCode::ProviderFailure))
+                }
+            },
+            cancel,
+        )
+    };
+    let mut written = Vec::with_capacity(usize::from(capsules));
+    let mut self_check_written = Vec::new();
+    for (index, ((share, fragment), descriptor)) in
+        shares.iter().zip(&fragments).zip(&descriptors).enumerate()
+    {
+        check(&mut cancel)?;
+        let carrier = match disclosure {
+            Disclosure::Transparent => QvicCarrier::Transparent,
+            Disclosure::Sealed { .. } => QvicCarrier::Sealed(PERSONAL_BINDING),
+        };
+        let inner = write_qvic(descriptor, share, &qvcl, fragment, carrier)?;
+        match disclosure {
+            Disclosure::Transparent => written.push(write_qvct(&inner)?),
+            Disclosure::Sealed {
+                recipients,
+                self_check,
+                ..
+            } => {
+                written.push(seal(&inner, recipients[index], &mut cancel)?);
+                if let Some(recipient) = self_check {
+                    self_check_written.push(seal(&inner, recipient, &mut cancel)?);
+                }
+            }
+        }
+    }
+
+    Ok(PersonalKit {
+        capsules: written,
+        self_check_capsules: self_check_written,
+        recovery_intent,
+    })
+}
+
+struct CohortControls {
+    descriptors: Vec<Vec<u8>>,
+    qvcl: Vec<u8>,
+    recovery_intent: Vec<u8>,
+}
+
+fn cohort_controls(
+    objects: &ArchiveObjects<'_>,
+    threshold: u8,
+    capsules: u8,
+    share_epoch: u8,
+    distribution_nonce: &str,
+    shares: &[Zeroizing<[u8; 41]>],
+    fragments: &[([u8; 64], u64)],
+) -> M2Result<CohortControls> {
     let ArchiveObjects {
         archive_hex,
         profile,
@@ -388,18 +550,15 @@ pub(crate) fn emit_cohort(
         route_bytes,
         envelope: envelope_reference,
         envelope_bytes,
-        payload,
     } = *objects;
-    let shares = write_qvsh_set(recovery_secret, threshold, capsules, &mut random_bytes)?;
-    let fragments = write_qvfr_set(payload, threshold, capsules, &mut cancel)?;
     let mut leaves = Vec::with_capacity(usize::from(capsules));
-    for (index, (share, fragment)) in shares.iter().zip(&fragments).enumerate() {
+    for (index, (share, fragment)) in shares.iter().zip(fragments).enumerate() {
         leaves.push(json!({
             "capsuleIndex": index,
             "distributionNonce": distribution_nonce,
-            "fragmentDigest": typed("payload-fragment", &read_qvfr(fragment)?.fragment_digest),
+            "fragmentDigest": typed("payload-fragment", &fragment.0),
             "fragmentIndex": index,
-            "fragmentLength": fragment.len(),
+            "fragmentLength": fragment.1,
             "holderKind": "personal",
             "leafProfileId": "QV-STATIC-BINARY-MERKLE-SHA3-512-v1",
             "participantAuthenticationKeyRef": null,
@@ -534,75 +693,15 @@ pub(crate) fn emit_cohort(
         }
         descriptors.push(canonical(&descriptor)?);
     }
-    // Descriptors and Merkle proofs differ in length between siblings; one class for all keeps
-    // their sealed carriers the same size.
-    let mut padded_size_class_id = None;
-    if let Disclosure::Sealed {
-        padding_floor_class_id,
-        ..
-    } = disclosure
-    {
-        let mut class = *padding_floor_class_id;
-        for (descriptor, fragment) in descriptors.iter().zip(&fragments) {
-            let inner_length =
-                QVIC_HEADER_BYTES + descriptor.len() + 41 + qvcl.len() + fragment.len();
-            class = class.max(qvsp_padded_size_class_for(inner_length)?);
-        }
-        padded_size_class_id = Some(class);
-    }
-    let mut salts = BTreeSet::new();
-    let mut seal = |inner: &[u8], recipient: &[u8], cancel: &mut dyn FnMut() -> bool| {
-        seal_qvcs(
-            inner,
-            recipient,
-            padded_size_class_id,
-            |salt: &mut [u8]| {
-                random_bytes(salt)?;
-                // A carrier salt is never reused within one creation.
-                if salts.insert(salt.to_vec()) {
-                    Ok(())
-                } else {
-                    Err(M2Error::new(M2ErrorCode::ProviderFailure))
-                }
-            },
-            cancel,
-        )
-    };
-    let mut written = Vec::with_capacity(usize::from(capsules));
-    let mut self_check_written = Vec::new();
-    for (index, ((share, fragment), descriptor)) in
-        shares.iter().zip(&fragments).zip(&descriptors).enumerate()
-    {
-        check(&mut cancel)?;
-        let carrier = match disclosure {
-            Disclosure::Transparent => QvicCarrier::Transparent,
-            Disclosure::Sealed { .. } => QvicCarrier::Sealed(PERSONAL_BINDING),
-        };
-        let inner = write_qvic(descriptor, share, &qvcl, fragment, carrier)?;
-        match disclosure {
-            Disclosure::Transparent => written.push(write_qvct(&inner)?),
-            Disclosure::Sealed {
-                recipients,
-                self_check,
-                ..
-            } => {
-                written.push(seal(&inner, recipients[index], &mut cancel)?);
-                if let Some(recipient) = self_check {
-                    self_check_written.push(seal(&inner, recipient, &mut cancel)?);
-                }
-            }
-        }
-    }
-
     let mut pin = json!({ "expectedCohortRef": reference(&cohort) });
     if profile != DEFAULT_PROFILE_ID {
         pin["expectedArchiveStateProfileId"] = json!(profile);
     }
     let recovery_intent = canonical(&pin)?;
     RecoveryIntent::from_canonical_json(&recovery_intent, || false)?;
-    Ok(PersonalKit {
-        capsules: written,
-        self_check_capsules: self_check_written,
+    Ok(CohortControls {
+        descriptors,
+        qvcl,
         recovery_intent,
     })
 }

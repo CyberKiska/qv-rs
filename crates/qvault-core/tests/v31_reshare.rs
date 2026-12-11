@@ -31,7 +31,7 @@ fn a_reshared_cohort_recovers_the_same_archive_and_binds_both_pins() {
     let bytes: Vec<u8> = (0..30_000_u32).map(|i| (i * 13) as u8).collect();
     let entries = [CreationEntry {
         logical_name: "notes.txt",
-        media_type: "text/plain",
+        media_type: Some("text/plain"),
         bytes: &bytes,
     }];
     let (kit, pin) = create("QV-PERSONAL-TRANSPARENT-THRESHOLD-v1", &entries);

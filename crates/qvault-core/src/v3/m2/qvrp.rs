@@ -468,7 +468,8 @@ pub fn validate_portable_entry_name(value: &str) -> M2Result<()> {
     Ok(())
 }
 
-fn media_type(value: &Value) -> M2Result<()> {
+/// Validate the nullable JSON media type of a private entry.
+pub fn validate_entry_media_type(value: &Value) -> M2Result<()> {
     if value.is_null() {
         return Ok(());
     }
@@ -571,7 +572,7 @@ pub fn read_representation_manifest(bytes: &[u8]) -> M2Result<RepresentationMani
         }
         portable_path(name, &mut exact_paths, &mut folded_paths)?;
         previous_name = Some(name);
-        media_type(member(entry, "mediaType")?)?;
+        validate_entry_media_type(member(entry, "mediaType")?)?;
         typed_reference(member(entry, "digest")?, "representation-entry")?;
     }
     let salt_bytes = hex::decode(salt).map_err(|_| M2Error::new(M2ErrorCode::FormatInvalid))?;
@@ -941,7 +942,7 @@ pub fn read_qvrp(bytes: &[u8]) -> M2Result<QvrpResult<'_>> {
         }
         portable_path(name, &mut exact_paths, &mut folded_paths)?;
         previous_name = Some(name);
-        media_type(member(entry, "mediaType")?)?;
+        validate_entry_media_type(member(entry, "mediaType")?)?;
         typed_reference(member(entry, "digest")?, "representation-entry")?;
         if reader.u64()? != length {
             return fail(M2ErrorCode::FormatInvalid);

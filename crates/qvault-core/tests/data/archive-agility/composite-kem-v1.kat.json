@@ -1,0 +1,18 @@
+{
+  "format": "qv-composite-kem-kat/v1",
+  "suiteId": "QV-CAPSULE-ML-KEM-1024-HQC-5-KMAC256-AES-256-GCM-RECORDS-v1",
+  "fixture": "test-only-seeded-ml-kem-1024-and-synthetic-hqc5-v1",
+  "mlPublicKeySha3_512": "51557ffe635255199247df6ce698ff688c3f56e5def423533d543e34dce39d02930b358c150f4300920df104d85b9f62f3a0f525d11c9bb88162a21d36d5af6f",
+  "mlCiphertextSha3_512": "17905481738d8592ac4eba0c980d6f701ab3a12d5c0a7336675782bf21b9b136527c9b0fd88582ac81d6b9b57650d3066edc96cbc1f9b4488cc2f4281adc6481",
+  "cases": {
+    "base": "99382cc6cfe9897aeea401723bd5d08515e54aff72937cd4ba56ad6026b6bf8d",
+    "ml-secret": "515abaea87d288fb1d3de84ac332e1bbeba6ac5bdfae8c2d22526367cd5c6812",
+    "hqc-secret": "a43bce6bf36014d1babd1ff8e6815a93ce859140a3c416f51004694a0080ec5a",
+    "ml-ciphertext": "9629ceff583be58f8b362cbe29d36856f8deea350511039db6fa1eee4b4b4b59",
+    "hqc-ciphertext": "a6491896ff528b66955dbac978d25818fcd44aab22f621ede404a6ffd561339f",
+    "ml-key": "3f8074bbf4d29e4df2fbc9e9c95cd1316984ac14e8948fb18f2bdfadbb15b5ae",
+    "hqc-key": "f8d97888179bcc93d152089439ac7ebbd1f8c1546e882adf18f49e0635d49df6",
+    "carrier-salt": "2c59ad9aeb94f5ed80bbada5c3780fe575a599ad13ff0f8556310c5c4666646d",
+    "both-ciphertexts": "ada9bf76f2de2d6aefb3bf1f686fd5f318466cffcfa0911404287acf6c8cbd06"
+  }
+}

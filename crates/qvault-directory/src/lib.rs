@@ -63,6 +63,17 @@ pub fn make_file(parent: &File, name: &OsStr) -> io::Result<File> {
 }
 /// Open a regular file through held descriptors, refusing symbolic links at every component.
 pub fn regular_path(path: &std::path::Path) -> io::Result<File> {
+    open_path(path, regular)
+}
+
+pub fn directory_path(path: &std::path::Path) -> io::Result<File> {
+    open_path(path, directory)
+}
+
+fn open_path(
+    path: &std::path::Path,
+    last: fn(&File, &OsStr) -> io::Result<File>,
+) -> io::Result<File> {
     use std::path::Component;
     let absolute = std::path::absolute(path)?;
     let mut parts = absolute.components().peekable();
@@ -72,7 +83,7 @@ pub fn regular_path(path: &std::path::Path) -> io::Result<File> {
     let mut parent = File::open("/")?;
     while let Some(Component::Normal(name)) = parts.next() {
         if parts.peek().is_none() {
-            return regular(&parent, name);
+            return last(&parent, name);
         }
         #[cfg(target_os = "macos")]
         let flags = libc::O_SEARCH;
@@ -255,4 +266,109 @@ pub fn no_extended_acl(file: &File) -> io::Result<()> {
     return Err(io::ErrorKind::Unsupported.into());
     #[allow(unreachable_code)]
     Ok(())
+}
+
+/// Free bytes available to this user on the held directory's filesystem.
+pub fn available_bytes(directory: &File) -> io::Result<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut mount = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        // fstatfs initializes the mount record on success. Check its fixed-size name array.
+        status(unsafe { libc::fstatfs(directory.as_raw_fd(), mount.as_mut_ptr()) })?;
+        let mount = unsafe { mount.assume_init() };
+        if mount.f_flags & libc::MNT_LOCAL as u32 == 0
+            || !mount
+                .f_fstypename
+                .iter()
+                .take(5)
+                .map(|c| *c as u8)
+                .eq(*b"apfs\0")
+        {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut mount = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        // Require a known disk filesystem. Reject network mounts and memory-backed scratch.
+        status(unsafe { libc::fstatfs(directory.as_raw_fd(), mount.as_mut_ptr()) })?;
+        let fs_type = unsafe { mount.assume_init() }.f_type;
+        if !matches!(
+            fs_type,
+            libc::EXT4_SUPER_MAGIC | libc::XFS_SUPER_MAGIC | libc::BTRFS_SUPER_MAGIC
+        ) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    return Err(io::ErrorKind::Unsupported.into());
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // The descriptor is live. On success fstatvfs initializes the complete structure.
+    status(unsafe { libc::fstatvfs(directory.as_raw_fd(), stat.as_mut_ptr()) })?;
+    let stat = unsafe { stat.assume_init() };
+    #[allow(clippy::unnecessary_cast)] // The ABI differs on 32-bit platforms.
+    (stat.f_bavail as u64)
+        .checked_mul(stat.f_frsize as u64)
+        .ok_or(io::ErrorKind::InvalidData.into())
+}
+
+/// Open the user's OS-designated scratch directory, ignoring ambient TMPDIR.
+pub fn user_scratch_directory() -> io::Result<File> {
+    #[cfg(target_os = "macos")]
+    let path = {
+        let mut buffer = [0; libc::PATH_MAX as usize];
+        // confstr writes a NUL-terminated string if the returned size fits this buffer.
+        let size = unsafe {
+            libc::confstr(
+                libc::_CS_DARWIN_USER_TEMP_DIR,
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            )
+        };
+        if size < 2 || size > buffer.len() || buffer[size - 1] != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        std::fs::canonicalize(OsStr::from_bytes(&buffer[..size - 1]))?
+    };
+    #[cfg(not(target_os = "macos"))]
+    let path = std::path::PathBuf::from("/run/user").join(effective_user_id().to_string());
+    directory_path(&path)
+}
+
+pub fn effective_user_id() -> u32 {
+    // geteuid takes no arguments and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// Install a complete private anonymous file under a fresh directory entry on APFS.
+/// No copy-then-rename fallback creates a visible intermediate carrier.
+#[cfg(target_os = "macos")]
+pub fn clone_unlinked_at(source: &File, directory: &File, name: &OsStr) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = source.metadata()?;
+    if !meta.is_file()
+        || meta.nlink() != 0
+        || meta.uid() != effective_user_id()
+        || meta.mode() & 0o7777 != 0o600
+        || meta.dev() != directory.metadata()?.dev()
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    no_extended_acl(source)?;
+    let name = component(name)?;
+    // Darwin <sys/clonefile.h>. fclonefileat fails with EEXIST if the destination exists.
+    const CLONE_NOOWNERCOPY: u32 = 0x0002;
+    status(unsafe {
+        libc::fclonefileat(
+            source.as_raw_fd(),
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            CLONE_NOOWNERCOPY,
+        )
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn clone_unlinked_at(_: &File, _: &File, _: &OsStr) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }

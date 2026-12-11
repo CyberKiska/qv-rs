@@ -9,23 +9,26 @@ mod qvrp;
 mod qvsh;
 mod recovery;
 mod recovery_preflight;
+mod resources;
 mod spool;
 
 pub use qvcl::{
     read_qvcl, verify_qvcl, write_qvcl, QvclEdgeTrace, QvclResult, VerifiedQvclRecord,
     VerifiedQvclResult,
 };
-pub(crate) use qvcs::SliceSource;
 pub use qvcs::{
-    open_qvcs_source, qvsp_padded_size_class_for, read_qvcs_structure, read_qvcs_structure_source,
-    recipient_public_key_digest, reseal_qvcs, seal_qvcs, write_qvsp, QvcsCandidate,
-    QvcsOpenCounters, QvcsResult, QvcsSourceResult, SourceBackedQvcsCapsule,
+    admit_qvcs_open_selector, large_qvsp_class, large_sealed_carrier_bytes, open_qvcs_source,
+    qvsp_padded_size_class_for, read_qvcs_structure, read_qvcs_structure_source,
+    recipient_public_key_digest, reseal_qvcs, seal_qvcs, seal_qvcs_for_suite, write_qvsp,
+    QvcsCandidate, QvcsOpenCounters, QvcsResult, QvcsSourceResult, SourceBackedQvcsCapsule,
     SourceBackedQvcsCapsuleInfo, QVSP_LOCAL_MAXIMUM_BYTES,
 };
+pub(crate) use qvcs::{seal_large_qvic, SliceSource};
 pub use qvct::{
     read_qvct, read_qvct_source, read_qvct_structure, verify_qvct_source, write_qvct, QvctResult,
     QvctSourceResult, VerifiedQvctSource, VerifiedQvctSourceInfo,
 };
+pub(crate) use qvfr::write_large_audit_fragments;
 pub use qvfr::{read_qvfr, write_qvfr_set, QvfrResult};
 pub use qvic::{
     read_qvic, verify_qvic, verify_qvic_for_carrier, write_qvic, QvicCarrier, QvicResult,
@@ -33,13 +36,15 @@ pub use qvic::{
 };
 pub use qvrp::{
     read_qvrp, read_representation_manifest, representation_entry_digest,
-    validate_portable_entry_name, validate_qvrp_read_at, write_qvrp, ExploratoryQvrpReadAt,
-    QvrpReadAtError, QvrpResult, QvrpValidationResult, RepresentationManifestResult,
+    validate_entry_media_type, validate_portable_entry_name, validate_qvrp_read_at, write_qvrp,
+    ExploratoryQvrpReadAt, QvrpReadAtError, QvrpResult, QvrpValidationResult,
+    RepresentationManifestResult,
     ADVERTISED_AGGREGATE_ENTRY_MAXIMUM_BYTES as QVRP_ADVERTISED_AGGREGATE_ENTRY_MAXIMUM_BYTES,
     ADVERTISED_TOTAL_MAXIMUM_BYTES as QVRP_ADVERTISED_TOTAL_MAXIMUM_BYTES,
     READ_MAXIMUM_BYTES as QVRP_READ_MAXIMUM_BYTES, WIRE_MAXIMUM_BYTES as QVRP_WIRE_MAXIMUM_BYTES,
 };
 pub use qvsh::{read_qvsh, write_qvsh_set, QvshResult};
+pub(crate) use recovery::payload_identity_hasher;
 pub use recovery::{
     audit_transparent_capsule, recover_qvcs_sources_to_transactional_publication,
     recover_qvct_sources_to_transactional_publication, AuditedCapsule, RecoveryIntent,
@@ -48,6 +53,7 @@ pub use recovery::{
 };
 pub(crate) use recovery::{reconstruct_qvpl, reconstruct_secret};
 pub use recovery_preflight::RecoveryPreflightCounters;
+pub use resources::{LargeRecoveryAdmission, RecoveryResourceLimits, LARGE_CARRIER_BYTES};
 pub use spool::{
     create_exploratory_encrypted_transactional_spool, encode_local_spool_record_aad,
     EncryptedTransactionalSpool, ExploratoryQvrpStagedPublication, ExploratoryStagedPublication,
@@ -105,11 +111,19 @@ impl M2ErrorCode {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct M2Error(M2ErrorCode);
+pub struct M2Error(M2ErrorCode, Option<&'static str>);
 
 impl M2Error {
     pub const fn new(code: M2ErrorCode) -> Self {
-        Self(code)
+        Self(code, None)
+    }
+
+    pub const fn unsupported_suite(detail: &'static str) -> Self {
+        Self(M2ErrorCode::UnsupportedSuite, Some(detail))
+    }
+
+    pub const fn detail(self) -> Option<&'static str> {
+        self.1
     }
 
     pub const fn code(self) -> M2ErrorCode {

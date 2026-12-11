@@ -24,6 +24,11 @@ use zeroize::{Zeroize, Zeroizing};
 mod ml_dsa;
 mod pkcs8_backup;
 
+pub const SLH_SPKI_PREFIX: [u8; 18] = [
+    0x30, 0x50, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x18, 0x03,
+    0x41, 0x00,
+];
+
 /// Pure SLH-DSA-SHA2-256s verification over the exact input bytes, with an empty context.
 /// The DER wrapper is fixed to id-slh-dsa-sha2-256s with absent parameters.
 pub fn verify_slh_dsa_sha2_256s(
@@ -31,17 +36,45 @@ pub fn verify_slh_dsa_sha2_256s(
     message: &[u8],
     signature: &[u8],
 ) -> Result<bool, openssl::error::ErrorStack> {
-    const SPKI_PREFIX: [u8; 18] = [
-        0x30, 0x50, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x18,
-        0x03, 0x41, 0x00,
-    ];
     let mut spki = [0_u8; 82];
-    spki[..SPKI_PREFIX.len()].copy_from_slice(&SPKI_PREFIX);
-    spki[SPKI_PREFIX.len()..].copy_from_slice(raw_public_key);
+    spki[..SLH_SPKI_PREFIX.len()].copy_from_slice(&SLH_SPKI_PREFIX);
+    spki[SLH_SPKI_PREFIX.len()..].copy_from_slice(raw_public_key);
     let key = PKey::public_key_from_der(&spki)?;
     let mut verifier = Verifier::new_without_digest(&key)?;
     verifier.verify_oneshot(signature, message)
 }
+/// Sign a candidate request with Pure SLH-DSA-SHA2-256s and its empty native context.
+pub fn sign_slh_dsa_sha2_256s(
+    der: &[u8],
+    expected_public_key: &[u8; 64],
+    message: &[u8],
+) -> Result<Vec<u8>, &'static str> {
+    const PREFIX: &[u8] = &[
+        0x30, 0x81, 0x93, 0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65,
+        0x03, 0x04, 0x03, 0x18, 0x04, 0x81, 0x80,
+    ];
+    if der.len() != PREFIX.len() + 128 || !der.starts_with(PREFIX) {
+        return Err("invalid SLH-DSA-SHA2-256s private key");
+    }
+    pkcs8_backup::check_environment(&|name| std::env::var_os(name).is_some())
+        .map_err(|_| "unavailable signing provider")?;
+    let failed = |_| {
+        clear_error_queue();
+        "SLH-DSA-SHA2-256s signing failed"
+    };
+    let key = PKey::private_key_from_pkcs8(der).map_err(failed)?;
+    let spki = key.public_key_to_der().map_err(failed)?;
+    if spki.strip_prefix(SLH_SPKI_PREFIX.as_slice()) != Some(expected_public_key.as_slice()) {
+        return Err("SLH signing key mismatch");
+    }
+    let mut signer = openssl::sign::Signer::new_without_digest(&key).map_err(failed)?;
+    let signature = signer.sign_oneshot_to_vec(message).map_err(failed)?;
+    if signature.len() != 29792 {
+        return Err("unexpected SLH signature size");
+    }
+    Ok(signature)
+}
+
 pub use ml_dsa::{
     verify_ml_dsa_87, MlDsa87SigningKey, MlDsaError, ML_DSA_87_PUBLIC_KEY_BYTES,
     ML_DSA_87_SIGNATURE_BYTES, ML_DSA_87_SPKI_PREFIX,
@@ -136,9 +169,9 @@ pub enum AesKwError {
     ProviderUnavailable,
     /// The fetched cipher did not have AES-256-KW's exact non-padded geometry.
     ProviderIdentityMismatch,
-    /// RFC 3394's integrity check failed or OpenSSL rejected the operation.
+    /// RFC 3394's integrity check failed for a fixed-size unwrap.
     IntegrityCheckFailed,
-    /// OpenSSL rejected a wrap operation.
+    /// OpenSSL rejected the operation or returned unexpected output geometry.
     ProviderOperationFailed,
 }
 
@@ -151,7 +184,7 @@ impl fmt::Display for AesKwError {
                 "OpenSSL provider identity is not non-padded AES-256-KW"
             }
             Self::IntegrityCheckFailed => "AES-256-KW integrity check failed",
-            Self::ProviderOperationFailed => "OpenSSL AES-256-KW wrap failed",
+            Self::ProviderOperationFailed => "OpenSSL AES-256-KW operation failed",
         })
     }
 }
@@ -267,6 +300,19 @@ pub fn aes256_kw_wrap_32(kek: &[u8; 32], dek: &[u8; 32]) -> Result<[u8; 40], Aes
     Ok(wrapped)
 }
 
+// In the pinned default provider, AES-256-WRAP with admitted fixed input lengths can return
+// this pair only from the RFC 3394 inverse transform's integrity check. EVP appends its
+// update error. Empty, mixed or unfamiliar queues are terminal, including on a runtime change.
+fn classify_unwrap_update(errors: impl Iterator<Item = (i32, i32)>) -> AesKwError {
+    const PROVIDER_CIPHER_OPERATION_FAILED: (i32, i32) = (57, 102);
+    const EVP_UPDATE_ERROR: (i32, i32) = (6, 189);
+    if errors.eq([PROVIDER_CIPHER_OPERATION_FAILED, EVP_UPDATE_ERROR]) {
+        AesKwError::IntegrityCheckFailed
+    } else {
+        AesKwError::ProviderOperationFailed
+    }
+}
+
 /// Unwrap exactly one 32-byte DEK under one 32-byte KEK using RFC 3394.
 ///
 /// Any provider error, length mismatch, or integrity failure is fail closed;
@@ -282,16 +328,23 @@ pub fn aes256_kw_unwrap_32(
     let written = operation
         .context
         .cipher_update(wrapped, Some(provider_output.as_mut_slice()))
-        .map_err(|_| AesKwError::IntegrityCheckFailed)?;
+        .map_err(|stack| {
+            classify_unwrap_update(
+                stack
+                    .errors()
+                    .iter()
+                    .map(|error| (error.library_code(), error.reason_code())),
+            )
+        })?;
     if written != 32 {
-        return Err(AesKwError::IntegrityCheckFailed);
+        return Err(AesKwError::ProviderOperationFailed);
     }
     let final_written = operation
         .context
         .cipher_final(&mut provider_output[written..])
-        .map_err(|_| AesKwError::IntegrityCheckFailed)?;
+        .map_err(|_| AesKwError::ProviderOperationFailed)?;
     if final_written != 0 {
-        return Err(AesKwError::IntegrityCheckFailed);
+        return Err(AesKwError::ProviderOperationFailed);
     }
 
     let mut output = Zeroizing::new([0_u8; 32]);
@@ -764,6 +817,23 @@ mod tests {
             aes256_kw_wrap_32(&kek, &expected.try_into().unwrap()).unwrap(),
             wrapped
         );
+    }
+
+    #[test]
+    fn unfamiliar_wrap_update_errors_are_terminal() {
+        for errors in [
+            vec![],
+            vec![(6, 189)],
+            vec![(57, 102)],
+            vec![(57, 106), (6, 189)],
+            vec![(6, 189), (57, 102)],
+            vec![(57, 102), (6, 189), (6, 189)],
+        ] {
+            assert_eq!(
+                classify_unwrap_update(errors.into_iter()),
+                AesKwError::ProviderOperationFailed
+            );
+        }
     }
 
     #[test]

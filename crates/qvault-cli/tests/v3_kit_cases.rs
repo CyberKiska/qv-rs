@@ -140,6 +140,17 @@ fn run(
     pin: &Path,
     output: Option<&Path>,
 ) -> Output {
+    run_with_profile(command, capsules, keys, pin, output, None)
+}
+
+fn run_with_profile(
+    command: &str,
+    capsules: &[&Path],
+    keys: &[&(PathBuf, PathBuf)],
+    pin: &Path,
+    output: Option<&Path>,
+    profile: Option<&str>,
+) -> Output {
     let mut shell = Command::new("/bin/sh");
     shell.args(["-c", r#"exec "$@" 3<&0 </dev/null"#, "sh", cli()]);
     let mut direct = Command::new(cli());
@@ -151,6 +162,9 @@ fn run(
     process.args(["--json", "v3", command, "--capsule"]);
     process.args(capsules);
     process.arg("--intent").arg(pin);
+    if let Some(profile) = profile {
+        process.arg("--resource-profile").arg(profile);
+    }
     if let Some(output) = output {
         process.arg("--output").arg(output);
     }
@@ -223,6 +237,25 @@ fn any_two_capsules_of_the_owner_kit_restore_the_entry() {
         assert!(drill.status.success(), "{name}: {drill:?}");
         assert_eq!(report(&drill)["recoverable"], true);
     }
+}
+
+#[test]
+fn ordinary_sealed_quorum_recovers_with_a_foreign_generation_spare() {
+    let scratch = Scratch::new("foreign-generation");
+    let kit = owner();
+    let keys = [&kit.keys[0]];
+    let foreign = scratch.0.join("foreign.qvcs");
+    let mut bytes = fs::read(&kit.capsules[2]).unwrap();
+    bytes[4..6].copy_from_slice(&4u16.to_be_bytes());
+    fs::write(&foreign, bytes).unwrap();
+    let selected = [foreign.as_path(), &kit.capsules[0], &kit.capsules[1]];
+    let restored = restored(&scratch, "restored", &selected, &keys, &kit.pin);
+    let expected = ["unsupported-generation", "opened", "opened"];
+    assert_eq!(statuses(&restored), expected);
+    let verified = run("verify", &selected, &keys, &kit.pin, None);
+    assert!(verified.status.success(), "{verified:?}");
+    assert_eq!(statuses(&verified), expected);
+    assert_eq!(report(&verified)["recoverable"], true);
 }
 
 #[test]
@@ -734,11 +767,14 @@ fn keyless_audit_groups_authentic_capsules_by_cohort_ordinal_without_naming_them
         "inventory/unlisted-0.qvct",
     ]
     .map(|name| corpus.join(name));
-    let audit = |pin: Option<&Path>| {
+    let audit = |pin: Option<&Path>, large: bool| {
         let mut command = Command::new(cli());
         command
             .args(["--json", "v3", "audit", "--capsule"])
             .args(&files);
+        if large {
+            command.args(["--resource-profile", "large"]);
+        }
         if let Some(pin) = pin {
             command.arg("--intent").arg(pin);
         }
@@ -746,7 +782,9 @@ fn keyless_audit_groups_authentic_capsules_by_cohort_ordinal_without_naming_them
         assert!(output.status.success(), "{output:?}");
         report(&output)
     };
-    let pinned = audit(Some(&corpus.join("inventory/positive-pin.json")));
+    let pin = corpus.join("inventory/positive-pin.json");
+    let pinned = audit(Some(&pin), false);
+    assert_eq!(audit(Some(&pin), true), pinned);
     assert_eq!(
         pinned["inputs"],
         json!([
@@ -767,7 +805,8 @@ fn keyless_audit_groups_authentic_capsules_by_cohort_ordinal_without_naming_them
         ])
     );
     assert_eq!(pinned["pinMatched"], true);
-    let unpinned = audit(None);
+    let unpinned = audit(None, false);
+    assert_eq!(audit(None, true), unpinned);
     assert_eq!(unpinned["pinMatched"], Value::Null);
     assert_eq!(unpinned["cohorts"][0]["pinned"], Value::Null);
     let text = serde_json::to_string(&pinned).unwrap();
@@ -938,4 +977,150 @@ fn personal_reshare_epoch_one_preserves_old_state_and_separates_the_quorums() {
         .success());
         assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
     }
+}
+
+#[test]
+fn explicit_large_profile_restores_and_verifies_sealed_and_transparent_kits() {
+    let scratch = Scratch::new("large-pair");
+    for (index, kit) in [owner(), transparent()].into_iter().enumerate() {
+        let capsules = paths(&kit, &[0, 1]);
+        let keys: Vec<_> = kit.keys.iter().collect();
+        let output = scratch.0.join(format!("restored-{index}"));
+        let verified = run_with_profile("verify", &capsules, &keys, &kit.pin, None, Some("large"));
+        assert!(verified.status.success(), "{verified:?}");
+        assert_eq!(report(&verified)["recoverable"], true);
+        let result = run_with_profile(
+            "restore",
+            &capsules,
+            &keys,
+            &kit.pin,
+            Some(&output),
+            Some("large"),
+        );
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(fs::read(&output).unwrap(), entry());
+        let again = run_with_profile(
+            "restore",
+            &capsules,
+            &keys,
+            &kit.pin,
+            Some(&output),
+            Some("large"),
+        );
+        assert!(!again.status.success());
+        assert_eq!(fs::read(&output).unwrap(), entry());
+    }
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
+}
+
+#[test]
+fn large_keyless_audit_reports_short_inputs_and_rejects_an_oversized_batch() {
+    let scratch = Scratch::new("audit-bounds");
+    let empty = scratch.0.join("empty");
+    let short = scratch.0.join("short");
+    let sealed = scratch.0.join("sealed");
+    let oversized = scratch.0.join("oversized");
+    fs::write(&empty, []).unwrap();
+    fs::write(&short, b"QV").unwrap();
+    fs::write(&sealed, b"QVCS").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&sealed)
+        .unwrap()
+        .set_len(17 * 1024 * 1024 + 1)
+        .unwrap();
+    fs::File::create(&oversized)
+        .unwrap()
+        .set_len(1_073_768_069)
+        .unwrap();
+    let audit = |inputs: &[&Path]| {
+        Command::new(cli())
+            .args([
+                "--json",
+                "v3",
+                "audit",
+                "--resource-profile",
+                "large",
+                "--capsule",
+            ])
+            .args(inputs)
+            .output()
+            .unwrap()
+    };
+    let classified = audit(&[&empty, &short, &sealed, &scratch.0]);
+    assert!(classified.status.success(), "{classified:?}");
+    assert_eq!(
+        report(&classified)["inputs"],
+        serde_json::json!([
+            {"status":"invalid"},{"status":"invalid"},{"status":"sealed"},{"status":"unreadable"}
+        ])
+    );
+    let refused = audit(&[&short, &oversized]);
+    assert!(!refused.status.success());
+    assert!(format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    )
+    .contains("resource-limit"));
+    assert!(report(&refused).get("inputs").is_none());
+}
+
+#[test]
+fn explicit_large_profile_refuses_oversized_spare_before_opening_keys() {
+    let scratch = Scratch::new("large-cap");
+    let kit = owner();
+    let oversized = scratch.0.join("oversized.qvcs");
+    fs::File::create(&oversized)
+        .unwrap()
+        .set_len(1_073_768_069)
+        .unwrap();
+    let output = scratch.0.join("refused");
+    // No backup and no descriptor 3. Public preflight must report the size first.
+    for command in ["verify", "restore"] {
+        let result = run_with_profile(
+            command,
+            &[&kit.capsules[0], &kit.capsules[1], &oversized],
+            &[],
+            &kit.pin,
+            (command == "restore").then_some(output.as_path()),
+            Some("large"),
+        );
+        assert!(!result.status.success());
+        assert!(
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            )
+            .contains("resource-limit"),
+            "{result:?}"
+        );
+    }
+    assert!(!output.exists());
+}
+
+#[test]
+fn ordinary_reader_physically_publishes_maximum_encoded_representation() {
+    let scratch = Scratch::new("maximum-audit");
+    let corpus = cases().with_file_name("v3-maximum-audit");
+    let inputs = [corpus.join("capsule-0.qvct"), corpus.join("capsule-1.qvct")];
+    let output = scratch.0.join("entry");
+    let restored = run(
+        "restore",
+        &[&inputs[0], &inputs[1]],
+        &[],
+        &corpus.join("pin.json"),
+        Some(&output),
+    );
+    assert!(restored.status.success(), "{restored:?}");
+    let report = report(&restored);
+    assert_eq!(report["committed"], true);
+    assert_eq!(report["cleanup"], "complete");
+    const ENTRY_BYTES: usize = 8_388_062;
+    assert_eq!(report["outputBytes"], ENTRY_BYTES);
+    let bytes = fs::read(output).unwrap();
+    assert_eq!(bytes.len() + 546, 8_388_608);
+    assert!(bytes.iter().all(|b| *b == 0x5a));
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
 }

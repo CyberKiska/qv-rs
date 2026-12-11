@@ -41,8 +41,14 @@ Every output is a new file: nothing is replaced. The commands that write capsule
 | `v3 provision-key` | `keyBackupOutput`. Writes a protected key sealed under the fd-3 secret, its `.public-ref.json` and its `.public-key.der`. It reports `keyProvisioned` only when all three read back to the same key. |
 | `v3 create [--custody owner-key\|distinct-custodian\|transparent] [--profile ID]` | Owner key by default, with its secret on fd 3. Distinct custodians need only their public keys. Transparent kits need no key. The threshold and inventory profiles take one directory per capsule and a `threshold`. Sources total at most 2,000,000 bytes. The creator recovers the kit in memory, revalidates the sources, publishes, then recovers every planned subset and the full set again from the delivered files. |
 | `v3 rotate` | `capsule`, `intent`, `keyBackup`, `keyRef`, `newPublicKey`, `output`. Reseals one owner-key or custodian capsule to the new key in the same padding class, with the old key's secret on fd 3. The old carrier is only read. Pins that name an archive-state profile are refused. |
-| `v3 reshare` | `acknowledgeIndependentRetention`, `capsuleDirectories`, `capsules`, `intent`, `ownerPublicKey`, `pinOutputs`, `receiptOutput`, `threshold`. Turns a personal transparent threshold archive into another geometry at share epoch 1. The archive and its payload stay the same. The owner's ML-DSA-87 PKCS#8 DER key, matching `ownerPublicKey`, arrives on fd 3 and signs the continuity receipt. |
+| `v3 reshare` | `acknowledgeIndependentRetention`, `capsuleDirectories`, `capsules`, `intent`, `ownerPublicKey`, `pinOutputs`, `receiptOutput`, `threshold`. Turns a personal transparent threshold archive into another geometry at share epoch 1. The archive and its payload stay the same. The owner's ML-DSA-87 PKCS#8 DER key, matching `ownerPublicKey`, arrives on fd 3 and signs the continuity receipt. A well-formed key belonging to a different owner ends the operation with `reshare-incomplete` and zero outputs. A malformed key or invalid secret channel gives `secret-input-invalid`. |
 | `v3 check-reshare` | `intent`, `ownerPublicKey`, `receipt`, `successorIntent`. Verifies the receipt against both pins and the owner's key, with no secret. |
+
+Keep the successful `keyBackupSha3_512` value on independently retained media. Before using that encrypted backup, compare `openssl dgst -sha3-512 BACKUP` with the retained value. Each fresh encryption of the same key produces its own digest. The public key fingerprint identifies the recipient.
+
+For one source, omit both `logicalName` and `mediaType` to select `recovered.bin` and `application/octet-stream`. When specifying a name, supply `mediaType` as a valid lower-case media type or JSON `null` to omit the hint. Every multi-entry record requires `logicalName`, `mediaType` and `source`.
+
+In owner-key mode the creator releases the held source files and wipes their plaintext buffers after the last source revalidation, before publishing the first capsule. Its delivery checks compare the authenticated name, media type, length and representation-entry digest against a private fingerprint of each captured source. These fingerprints exist only in memory.
 
 Commands that may hold a secret disable core files first. A termination signal stops a transaction before its next output. An interrupted creation can leave a `.qv-v3-create-v1-<32 lowercase hex digits>` stage, which `v3 clean-orphan` removes.
 
@@ -77,6 +83,8 @@ provide_backup_secret | "$QV" --json v3 verify \
 A QVCT transparent kit uses capsule files and the independent pin alone. Its envelope exposes inner metadata. For older archive families, use the [historical readers](README.md#historical-archives).
 
 ## Recover several entries
+
+For a single-entry kit on the qualified local filesystem, pass `--resource-profile large` to `v3 verify` or `v3 restore` to use encrypted disk scratch. Omit the option for the ordinary 8 MiB representation limit. The explicit profile accepts at most 16 carriers, each at most 1,073,768,068 bytes. The reconstructed payload and representation capacity is at most 1,100,000,000 bytes and the entry capacity is at most 1,000,000,000 bytes. Actual limits also depend on the input lengths, available storage and recovery geometry. The decoder retains a 9 MiB live-secret budget. For larger quorums it authenticates complete spool records and retains bounded ranges for the basis rows. Restore uses its private output parent for scratch. Verify uses the operating system's private user scratch directory. On Linux this path is `/run/user/<uid>`. If its filesystem is tmpfs, large verify refuses before opening a key. This command has no alternate scratch argument. The large verify measurements below use macOS with local APFS. Large directory recovery is unsupported.
 
 Use `v3 restore --output-directory --output "$out/new-directory"` with the capsule and intent arguments for a multi-entry kit. The final name must be absent and the parent private. The reader authenticates the representation before staging plaintext, checks each staged file against its length-bound digest, and publishes the whole directory with an exclusive rename. It creates directories with mode 0700 and files with mode 0600. It copies only names and bytes. Timestamps, ownership, xattrs and ACLs from the source are discarded. The local limit is 128 files and 512 directories including the root.
 
@@ -123,3 +131,27 @@ An integrity-only checkpoint takes no responses. Read `signatureRuleSatisfied`
 and the per-family observations in the JSON audit. An unsatisfied signature
 rule exits 1; integrity-only reports a null signature verdict. The command
 has no restore or output-file option.
+
+### Large creator
+
+For single-entry creation on the qualified creator platform, pass `--resource-profile large` to `v3 create`. Owner-key and distinct-custodian delivery seal the private capsules. Transparent, personal-threshold and inventory creation use the existing explicit custody or profile selector. Personal geometry supports 2 ≤ threshold < capsules ≤ 16. Distinct-custodian mode requires a different trusted public key for each delivery. The source cap is 1,000,000,000 bytes. The ordinary creator accepts up to 2,000,000 bytes. Large creation verifies staged carrier commitments and checks the delivered kit using the held source fingerprint. The JSON report includes the visible outputs and their durability and cleanup results. Use `v3 clean-orphan --stage PATH` for each managed stage left by an interrupted run.
+
+### Opening paths and paired CLI errors
+
+The ordinary envelope requires exactly one slot that matches the selected threshold route. Existing ordinary envelopes can contain additional registered slots to the same DEK. Current product creators emit only a threshold slot. The named personal threshold, inventory and multi-entry profiles enforce a sole threshold slot. A claim that every ordinary archive requires a quorum would exceed the reader grammar.
+
+Keep the existing Rust refusal classes and exit values in integrations. The JS and Rust wrappers validate different request shapes; the JS wrapper gives a general nonzero exit for some pre-recovery or destination errors that the Rust CLI maps to a specific class. Both preserve a pre-existing destination. Check the reported visibility, cleanup and durability when an output transaction fails after commit.
+
+## Recognize suite diagnostics
+
+| Case | What to retain or expect |
+| --- | --- |
+| Sealed suite 1 | Keep the original ML-KEM-1024 key backup and the cohort pin. |
+| Reserved sealed suite 2 | Expect `unsupported-suite` / `provider-unavailable` before key or provider work. The public suite code and header length identify the layout. |
+| Ordinary reshare | Keep both old and new pins, together with the independent ML-DSA-87 owner public key. |
+| Composite receipt | Explicitly set `receiptSuiteId` to `QV-QSIG-ML-DSA-87-SLH-DSA-SHA2-256s-PURE-v1` and provide the independently retained SLH SPKI file as `ownerSlhPublicKey`. Verification also requires the ML owner key and both cohort pins. |
+
+The kit creator emits a one-key receipt. Explicitly selecting a composite receipt policy requires both signatures over the same continuity record.
+
+
+For large creation on qualified local APFS, the creator publishes complete capsule files exclusively. A stop before publication drops the anonymous working file. If anonymous-file setup fails before confirming that its temporary directory was removed, the report gives `cleanup: incomplete`. A leftover setup directory can contain an empty file. A stop after publication can leave valid individual capsules without a completed kit. Both cohort pins are written only after the required delivery checks. Owner and transparent modes recover every planned minimum subset and the full set from staging and delivered files. Distinct-custodian mode verifies the disposable-key copies and the exact recipient carrier bytes; custodians still need to confirm their individual keys.

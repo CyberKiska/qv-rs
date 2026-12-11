@@ -2,7 +2,10 @@
 //! and the full set recover the source, and a subset below the threshold, another key or
 //! different source bytes do not.
 use qvault_core::v3::create::{create_personal_kit, CreationEntry, Disclosure, PersonalKit};
-use qvault_core::v3::kit_check::{recovers_entries, self_check_subsets, SeedKey};
+use qvault_core::v3::kit_check::{
+    recovers_entries, recovers_expected_entries, self_check_subsets, EntryFingerprint,
+    ExpectedEntries, SeedKey,
+};
 use qvault_core::v3::m2::{reseal_qvcs, M2ErrorCode, M2Result, RecoveryIntent};
 
 fn random_seed() -> [u8; 64] {
@@ -60,11 +63,77 @@ fn every_subset_recovers(
 }
 
 #[test]
+fn delivered_entries_match_the_original_fingerprints_after_source_wipe() {
+    let good = CreationEntry {
+        logical_name: "a",
+        media_type: None,
+        bytes: b"right",
+    };
+    let key = SeedKey::from_seed(&random_seed()).unwrap();
+    let (kit, pin) = create(
+        qvault_core::v3::archive_objects::archive_state::PROFILE_ID,
+        2,
+        3,
+        &[good],
+        &Disclosure::Sealed {
+            recipients: &[key.public_key(); 3],
+            self_check: None,
+            padding_floor_class_id: 1,
+        },
+    );
+    for (expected, accepted) in [
+        (good, true),
+        (
+            CreationEntry {
+                bytes: b"wrong",
+                ..good
+            },
+            false,
+        ),
+        (CreationEntry { bytes: b"", ..good }, false),
+        (
+            CreationEntry {
+                logical_name: "b",
+                ..good
+            },
+            false,
+        ),
+        (
+            CreationEntry {
+                media_type: Some("text/plain"),
+                ..good
+            },
+            false,
+        ),
+    ] {
+        let fingerprint = {
+            let source = zeroize::Zeroizing::new(expected.bytes.to_vec());
+            EntryFingerprint::capture(&CreationEntry {
+                bytes: &source,
+                ..expected
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            recovers_expected_entries(
+                &pick(&kit.capsules, &[0, 1]),
+                &pin,
+                Some(&key),
+                ExpectedEntries::Fingerprints(&[fingerprint]),
+                || false
+            )
+            .unwrap(),
+            accepted
+        );
+    }
+}
+
+#[test]
 fn a_transparent_threshold_kit_recovers_from_every_planned_subset() {
     let bytes: Vec<u8> = (0..70_000_u32).map(|i| (i * 7 + 3) as u8).collect();
     let entries = [CreationEntry {
         logical_name: "notes.txt",
-        media_type: "text/plain",
+        media_type: Some("text/plain"),
         bytes: &bytes,
     }];
     let (kit, pin) = create(
@@ -88,7 +157,7 @@ fn a_transparent_threshold_kit_recovers_from_every_planned_subset() {
             ..entries[0]
         },
         CreationEntry {
-            media_type: "text/markdown",
+            media_type: Some("text/markdown"),
             ..entries[0]
         },
     ] {
@@ -111,12 +180,12 @@ fn sealed_kits_recover_under_their_own_key_only() {
     let entries = [
         CreationEntry {
             logical_name: "docs/a.txt",
-            media_type: "text/plain",
+            media_type: Some("text/plain"),
             bytes: &a,
         },
         CreationEntry {
             logical_name: "docs/b.bin",
-            media_type: "application/octet-stream",
+            media_type: Some("application/octet-stream"),
             bytes: &b,
         },
     ];
@@ -168,7 +237,7 @@ fn a_reseal_moves_one_carrier_to_another_key_in_the_same_class() {
     let bytes: Vec<u8> = (0..20_000_u32).map(|i| (i % 251) as u8).collect();
     let entries = [CreationEntry {
         logical_name: "recovered.bin",
-        media_type: "application/octet-stream",
+        media_type: Some("application/octet-stream"),
         bytes: &bytes,
     }];
     let owner = SeedKey::from_seed(&random_seed()).unwrap();

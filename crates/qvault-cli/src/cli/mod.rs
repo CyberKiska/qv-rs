@@ -89,6 +89,8 @@ enum V3Command {
 
 #[derive(Parser)]
 struct V3CreateArgs {
+    #[arg(long, value_parser = ["large"], help = "Stream one transparent 2-of-3 kit through private disk scratch")]
+    resource_profile: Option<String>,
     #[arg(
         long,
         value_enum,
@@ -146,6 +148,8 @@ struct V3InspectArgs {
 
 #[derive(Parser)]
 struct V3AuditArgs {
+    #[arg(long, value_parser = ["large"], help = "Authenticate larger transparent capsules using bounded reads")]
+    resource_profile: Option<String>,
     #[arg(
         long = "capsule",
         num_args = 1..,
@@ -164,6 +168,8 @@ struct V3AuditArgs {
 
 #[derive(Parser)]
 struct V3RestoreArgs {
+    #[arg(long, value_parser = ["large"], help = "Opt into larger single-entry recovery with encrypted disk scratch")]
+    resource_profile: Option<String>,
     #[arg(
         long = "capsule",
         num_args = 1..,
@@ -211,6 +217,8 @@ struct V3RestoreArgs {
 /// The recovery drill: the restore inputs without an output.
 #[derive(Parser)]
 struct V3VerifyArgs {
+    #[arg(long, value_parser = ["large"], help = "Opt into larger single-entry recovery with encrypted disk scratch")]
+    resource_profile: Option<String>,
     #[arg(
         long = "capsule",
         num_args = 1..,

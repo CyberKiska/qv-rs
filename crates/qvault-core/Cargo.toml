@@ -6,6 +6,8 @@ version.workspace = true
 
 [features]
 default = []
+# Explicit KAT API; no product registry entry enables it.
+candidate-composite-kem = []
 # Exact seeds and nonce/salt tuples are required only to reproduce pinned
 # interoperability vectors. Release builds must not enable this feature.
 deterministic-test-vectors = []
@@ -29,4 +31,5 @@ subtle.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+fips205 = { version = "=0.4.1", default-features = false, features = ["slh_dsa_sha2_256s"] }
 anyhow.workspace = true

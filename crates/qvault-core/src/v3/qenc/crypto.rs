@@ -16,8 +16,8 @@ use super::framing::{
     PayloadHeader, QencError, QencErrorCode, PAYLOAD_IN_MEMORY_DEVELOPMENT_MAXIMUM_BYTES,
 };
 
-const CRYPTO_SUITE_ID: &str = "QV-ARCHIVE-CRYPTO-SUITE-v3-candidate-1";
-const PAYLOAD_SUITE_ID: &str = "QV-PAYLOAD-AES-256-GCM-CHUNKED-v1";
+const CRYPTO_SUITE_ID: &str = crate::v3::suite_registry::ARCHIVE.id;
+const PAYLOAD_SUITE_ID: &str = crate::v3::suite_registry::PAYLOAD.id;
 const SLOT_SET_PROFILE_ID: &str = "QV-SLOT-SET-KMAC256-v1";
 const MAXIMUM_CANDIDATES: usize = 64;
 type Aes256GcmNonce = Nonce<<Aes256Gcm as AeadCore>::NonceSize>;
@@ -375,6 +375,23 @@ fn slot_set_tag(
     kmac32(tag_key.as_slice(), &tag_input, "QV-v3 slot-set tag")
 }
 
+#[cfg(test)]
+thread_local! {
+    static UNWRAP_FAULT: std::cell::Cell<Option<(usize, AesKwError)>> = const { std::cell::Cell::new(None) };
+}
+
+fn unwrap_slot(kek: &[u8; 32], wrapped: &[u8; 40]) -> Result<Zeroizing<[u8; 32]>, AesKwError> {
+    #[cfg(test)]
+    if let Some((remaining, error)) = UNWRAP_FAULT.get() {
+        if remaining == 1 {
+            UNWRAP_FAULT.set(None);
+            return Err(error);
+        }
+        UNWRAP_FAULT.set(Some((remaining - 1, error)));
+    }
+    aes256_kw_unwrap_32(kek, wrapped)
+}
+
 pub fn recover_authenticated_dek(
     envelope_bytes: &[u8],
     expected: ExpectedQencIdentities,
@@ -454,7 +471,7 @@ pub(crate) fn recover_authenticated_dek_observed(
         let kek = kmac32(secret.as_slice(), &context, "QV-v3 slot KEK")?;
         let wrapped = hex_bytes::<40>(string(slot, "wrappedDEK")?)?;
         provider_work();
-        let dek = match aes256_kw_unwrap_32(&kek, &wrapped) {
+        let dek = match unwrap_slot(&kek, &wrapped) {
             Ok(dek) => dek,
             Err(AesKwError::IntegrityCheckFailed) => continue,
             Err(_) => return fail(RecoveryErrorCode::OperationFailed),
@@ -515,8 +532,37 @@ pub fn encrypt_payload(
     plaintext: &[u8],
     mut cancelled: impl FnMut() -> bool,
 ) -> RecoveryResult<PayloadFrame> {
+    let mut frame = Zeroizing::new(Vec::new());
+    write_payload_records(
+        dek,
+        archive_id,
+        payload_domain,
+        representation_root,
+        plaintext.len() as u64,
+        &mut &plaintext[..],
+        &mut *frame,
+        PAYLOAD_IN_MEMORY_DEVELOPMENT_MAXIMUM_BYTES as u64,
+        &mut cancelled,
+    )?;
+    read_payload_frame(&frame, cancelled).map_err(map_qenc)
+}
+
+/// Encrypt a length-bound stream. The sink sees only public framing and authenticated ciphertext.
+/// Callers retain this provisional output until readback and source revalidation succeed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_payload_records(
+    dek: &[u8; 32],
+    archive_id: &[u8; 32],
+    payload_domain: &[u8; 32],
+    representation_root: &[u8; 64],
+    length: u64,
+    source: &mut impl std::io::Read,
+    output: &mut impl std::io::Write,
+    maximum_frame_bytes: u64,
+    mut cancelled: impl FnMut() -> bool,
+) -> RecoveryResult<u64> {
     check_cancelled(&mut cancelled)?;
-    let chunk_count = plaintext.len().div_ceil(RECORD_PLAINTEXT_BYTES).max(1);
+    let chunk_count = length.div_ceil(RECORD_PLAINTEXT_BYTES as u64).max(1);
     if chunk_count > 16_384 {
         return fail(RecoveryErrorCode::ResourceLimit);
     }
@@ -528,53 +574,64 @@ pub fn encrypt_payload(
         "payloadDomain": hex::encode(payload_domain),
         "payloadHeaderProfileId": "QV-PAYLOAD-HEADER-v1",
         "payloadSuiteId": PAYLOAD_SUITE_ID,
-        "plaintextLength": plaintext.len(),
+        "plaintextLength": length,
         "representationRootRef": typed_reference(representation_root, "representation-manifest"),
         "schema": "quantum-vault-immutable-payload-header/v3",
         "version": 3,
     }))
     .map_err(|_| RecoveryError::new(RecoveryErrorCode::FormatInvalid))?;
     let header = validate_payload_header(&header_bytes).map_err(map_qenc)?;
-    let total = 24 + header_bytes.len() + plaintext.len() + 24 * chunk_count;
-    if total > PAYLOAD_IN_MEMORY_DEVELOPMENT_MAXIMUM_BYTES {
+    let total = 24 + header_bytes.len() as u64 + length + 24 * chunk_count;
+    if total > maximum_frame_bytes {
         return fail(RecoveryErrorCode::ResourceLimit);
     }
     let keys = payload_keys(dek, &header)?;
     let cipher = Aes256Gcm::new_from_slice(keys.encryption.as_slice())
         .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?;
-    // Records are encrypted in place, so the frame holds plaintext until each record is sealed.
-    let mut frame = Zeroizing::new(Vec::with_capacity(total));
-    frame.extend_from_slice(b"QVPL");
-    frame.extend_from_slice(&1_u16.to_be_bytes());
-    frame.extend_from_slice(&0_u16.to_be_bytes());
-    frame.extend_from_slice(&(header_bytes.len() as u32).to_be_bytes());
-    frame.extend_from_slice(&(chunk_count as u32).to_be_bytes());
-    frame.extend_from_slice(&(plaintext.len() as u64).to_be_bytes());
-    frame.extend_from_slice(&header_bytes);
-    for (index, record) in (0_u32..).zip(plaintext.chunks(RECORD_PLAINTEXT_BYTES).chain(
-        // An empty plaintext still has one empty record.
-        plaintext.is_empty().then_some(&[][..]),
-    )) {
+    let io_error = |_| RecoveryError::new(RecoveryErrorCode::OperationFailed);
+    let mut prefix = Vec::with_capacity(24 + header_bytes.len());
+    prefix.extend_from_slice(b"QVPL");
+    prefix.extend_from_slice(&1_u16.to_be_bytes());
+    prefix.extend_from_slice(&0_u16.to_be_bytes());
+    prefix.extend_from_slice(&(header_bytes.len() as u32).to_be_bytes());
+    prefix.extend_from_slice(&(chunk_count as u32).to_be_bytes());
+    prefix.extend_from_slice(&length.to_be_bytes());
+    prefix.extend_from_slice(&header_bytes);
+    output.write_all(&prefix).map_err(io_error)?;
+    let mut record = Zeroizing::new(vec![
+        0_u8;
+        length.min(RECORD_PLAINTEXT_BYTES as u64) as usize
+    ]);
+    let mut left = length;
+    for index in 0..chunk_count as u32 {
         check_cancelled(&mut cancelled)?;
-        frame.extend_from_slice(&index.to_be_bytes());
-        frame.extend_from_slice(&(record.len() as u32).to_be_bytes());
-        let start = frame.len();
-        frame.extend_from_slice(record);
+        let size = left.min(RECORD_PLAINTEXT_BYTES as u64) as usize;
+        let part = &mut record[..size];
+        source.read_exact(part).map_err(io_error)?;
         let mut nonce = [0_u8; 12];
         nonce[..8].copy_from_slice(keys.nonce_prefix.as_slice());
         nonce[8..].copy_from_slice(&index.to_be_bytes());
-        let aad = record_aad(&header, index, record.len())?;
+        let aad = record_aad(&header, index, part.len())?;
         let tag = cipher
             .encrypt_inout_detached(
                 &Nonce::try_from(nonce.as_slice())
                     .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?,
                 &aad,
-                (&mut frame[start..]).into(),
+                (&mut *part).into(),
             )
             .map_err(|_| RecoveryError::new(RecoveryErrorCode::OperationFailed))?;
-        frame.extend_from_slice(&tag);
+        output.write_all(&index.to_be_bytes()).map_err(io_error)?;
+        output
+            .write_all(&(size as u32).to_be_bytes())
+            .map_err(io_error)?;
+        output.write_all(part).map_err(io_error)?;
+        output.write_all(&tag).map_err(io_error)?;
+        left -= size as u64;
     }
-    read_payload_frame(&frame, cancelled).map_err(map_qenc)
+    if source.read(&mut [0; 1]).map_err(io_error)? != 0 {
+        return fail(RecoveryErrorCode::FixityFailed);
+    }
+    Ok(total)
 }
 
 /// Build the one-slot envelope a personal kit carries: a threshold-recovery slot whose KEK is
@@ -916,6 +973,48 @@ mod tests {
                     .unwrap()
             })
             .collect()
+    }
+
+    #[test]
+    fn operational_unwrap_errors_are_terminal_even_after_an_authenticated_candidate() {
+        let kat = corpus();
+        let envelope = hex::decode(kat["expected"]["envelopeFrameHex"].as_str().unwrap()).unwrap();
+        let expected = ExpectedQencIdentities {
+            envelope: fixed("expected", "envelopeId"),
+            payload: fixed("expected", "payloadId"),
+        };
+        let secret = fixed::<32>("inputs", "recoverySecret");
+        let candidate = SlotCandidate {
+            slot_id: kat["inputs"]["slotId"].as_str().unwrap(),
+            slot_secret: &secret,
+        };
+        for (fault, success, calls) in [
+            (Some((1, AesKwError::ProviderOperationFailed)), false, 2),
+            (Some((2, AesKwError::ProviderOperationFailed)), false, 6),
+            (Some((1, AesKwError::IntegrityCheckFailed)), true, 6),
+            (None, true, 8),
+        ] {
+            UNWRAP_FAULT.set(fault);
+            let mut observed = 0;
+            let result = recover_authenticated_dek_observed(
+                &envelope,
+                expected,
+                &[candidate, candidate],
+                || true,
+                || observed += 1,
+                || false,
+            );
+            assert_eq!(observed, calls);
+            assert_eq!(UNWRAP_FAULT.get(), None);
+            if success {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(
+                    result.unwrap_err().code(),
+                    RecoveryErrorCode::OperationFailed
+                );
+            }
+        }
     }
 
     #[test]

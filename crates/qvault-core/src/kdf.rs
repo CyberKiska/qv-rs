@@ -49,7 +49,7 @@ mod tests {
             r#"openssl-sys = { version = "=0.9.118" }"#,
             r#"openssl = { version = "=0.10.82", default-features = false }"#,
             r#"sha3 = { version = "=0.12.0", default-features = false, features = ["zeroize"] }"#,
-            r#"qvault-openssl-provider = { path = "crates/qvault-openssl-provider", version = "=3.1.0-rc.1" }"#,
+            r#"qvault-openssl-provider = { path = "crates/qvault-openssl-provider", version = "=3.1.0-rc.2" }"#,
         ] {
             assert!(
                 manifest.contains(required),

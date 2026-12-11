@@ -30,11 +30,12 @@ use qvault_core::v3::create::{
 };
 use qvault_core::v3::format::{decode_canonical_json, JsonDecoderLimits};
 use qvault_core::v3::kit_check::{
-    recovers_entries, self_check_subsets, SeedKey, SubsetPlan, SELF_CHECK_SUBSET_CAP,
+    recovers_entries, recovers_expected_entries, self_check_subsets, EntryFingerprint,
+    ExpectedEntries, SeedKey, SubsetPlan, SELF_CHECK_SUBSET_CAP,
 };
 use qvault_core::v3::m2::{
-    read_qvcs_structure, read_qvct_structure, recipient_public_key_digest, M2Error, M2ErrorCode,
-    RecoveryIntent,
+    read_qvcs_structure, read_qvct_structure, recipient_public_key_digest,
+    validate_entry_media_type, M2Error, M2ErrorCode, M2Result, RecoveryIntent,
 };
 use qvault_directory::process;
 use qvault_openssl_provider::{
@@ -45,6 +46,7 @@ use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
 mod maintain;
+mod streamed;
 pub(super) use maintain::{run_check_reshare, run_reshare, run_rotate};
 
 use super::super::errors::reported_exit;
@@ -252,6 +254,21 @@ struct Source {
     bytes: Zeroizing<Vec<u8>>,
 }
 
+fn source_entries<'a>(
+    layout: &'a [(&str, Option<&str>, PathBuf)],
+    sources: &'a [Source],
+) -> Vec<CreationEntry<'a>> {
+    layout
+        .iter()
+        .zip(sources)
+        .map(|((name, media, _), source)| CreationEntry {
+            logical_name: name,
+            media_type: *media,
+            bytes: &source.bytes,
+        })
+        .collect()
+}
+
 fn capture_sources(paths: &[&Path]) -> Result<Vec<Source>> {
     let mut sources: Vec<Source> = Vec::with_capacity(paths.len());
     let mut total = 0_u64;
@@ -345,7 +362,19 @@ impl Outputs {
         if cancelled() {
             return Err(anyhow!("cancelled"));
         }
-        let published = publish_new_file(parent, name, bytes);
+        let published = if kind == "capsule" {
+            super::v3_fs::publish_stream(parent, name, |file| {
+                file.write_all_at(bytes, 0)?;
+                let mut copy = Zeroizing::new(vec![0; bytes.len()]);
+                file.read_exact_at(&mut copy, 0)?;
+                if *copy != bytes {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                Ok(())
+            })
+        } else {
+            publish_new_file(parent, name, bytes)
+        };
         let mut report = published.report(kind);
         if let Some(Value::Object(details)) = details {
             report.as_object_mut().expect("an object").extend(details);
@@ -428,7 +457,7 @@ fn recover_files(
     positions: &[usize],
     intent: &RecoveryIntent,
     key: Option<&SeedKey>,
-    entries: &[CreationEntry<'_>],
+    entries: ExpectedEntries<'_>,
 ) -> Result<bool> {
     let mut capsules = Vec::with_capacity(positions.len());
     for &position in positions {
@@ -439,7 +468,9 @@ fn recover_files(
         )?);
     }
     let views: Vec<&[u8]> = capsules.iter().map(|bytes| bytes.as_slice()).collect();
-    Ok(recovers_entries(&views, intent, key, entries, cancelled)?)
+    Ok(recovers_expected_entries(
+        &views, intent, key, entries, cancelled,
+    )?)
 }
 
 fn recover_copies(
@@ -546,10 +577,12 @@ pub(super) fn run_provision_key(config: &Path, ctx: CliContext) -> Result<()> {
             CONTROL_MAXIMUM_BYTES,
         )?)?;
         let (_, derived) = custodian_key(&key_path)?;
-        let reopened = SeedKey::from_seed(&*open_ml_kem_1024_seed_backup(
-            &read_bounded_control(&backup_path, "protected-key", PKCS8_BACKUP_BYTES as u64)?,
-            &secret,
-        )?)?;
+        let readback =
+            read_bounded_control(&backup_path, "protected-key", PKCS8_BACKUP_BYTES as u64)?;
+        if readback.as_slice() != backup.as_slice() {
+            return Err(anyhow!("protected key readback mismatch"));
+        }
+        let reopened = SeedKey::from_seed(&*open_ml_kem_1024_seed_backup(&readback, &secret)?)?;
         if claimed != reference || derived != reference || reopened.reference() != reference {
             return Err(anyhow!("readback mismatch"));
         }
@@ -560,6 +593,10 @@ pub(super) fn run_provision_key(config: &Path, ctx: CliContext) -> Result<()> {
     report.insert("keyProvisioned".into(), json!(provisioned));
     if provisioned {
         report.insert("fingerprint".into(), json!(fingerprint(&reference)));
+        report.insert(
+            "keyBackupSha3_512".into(),
+            json!(to_hex(&sha3_512(&backup))),
+        );
     }
     report.insert("outputs".into(), json!(outputs.0));
     finish("v3 provision-key", report, provisioned, ctx)
@@ -630,6 +667,12 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
     harden()?;
     let (mode, profile) = resolve(&args)?;
     let multiple = profile == MULTI_ENTRY_PROFILE_ID;
+    let large = args.resource_profile.is_some();
+    if large && multiple {
+        return Err(refuse(
+            "resource-limit: large creation supports single-entry kits",
+        ));
+    }
     let (mut required, mut optional): (Vec<&str>, Vec<&str>) = match mode {
         Mode::OwnerKey => (
             vec!["capsuleDirectory", "keyBackup", "keyBackupOutput", "keyRef"],
@@ -689,7 +732,11 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
         return Err(invalid_configuration());
     }
     // Entries: (logical name, media type, source path), multi-entry sources in name order.
-    let mut layout: Vec<(String, String, PathBuf)> = Vec::new();
+    fn chosen_media(value: &Value) -> Result<Option<&str>> {
+        validate_entry_media_type(value).map_err(|_| invalid_configuration())?;
+        Ok(value.as_str())
+    }
+    let mut layout: Vec<(&str, Option<&str>, PathBuf)> = Vec::new();
     if multiple {
         let sources = config["sources"]
             .as_array()
@@ -699,28 +746,30 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
         }
         for entry in sources {
             let object = entry.as_object().ok_or_else(invalid_configuration)?;
-            let text = |key: &str| object.get(key).and_then(Value::as_str).map(str::to_owned);
-            match (text("logicalName"), text("mediaType")) {
-                (Some(name), Some(media)) if object.len() == 3 => {
-                    layout.push((name, media, path(&object["source"])?));
-                }
-                _ => return Err(invalid_configuration()),
+            if object.len() != 3 {
+                return Err(invalid_configuration());
             }
+            let name = object
+                .get("logicalName")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid_configuration)?;
+            let media = chosen_media(object.get("mediaType").ok_or_else(invalid_configuration)?)?;
+            layout.push((
+                name,
+                media,
+                path(object.get("source").ok_or_else(invalid_configuration)?)?,
+            ));
         }
         layout.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
     } else {
-        let text = |key: &str, default: &str| {
-            config
-                .get(key)
-                .map(|value| value.as_str().map(str::to_owned))
-                .unwrap_or(Some(default.to_owned()))
-                .ok_or_else(invalid_configuration)
+        let (name, media) = match config.get("logicalName") {
+            Some(name) => (
+                name.as_str().ok_or_else(invalid_configuration)?,
+                chosen_media(&config["mediaType"])?,
+            ),
+            None => (DEFAULT_ENTRY.0, Some(DEFAULT_ENTRY.1)),
         };
-        layout.push((
-            text("logicalName", DEFAULT_ENTRY.0)?,
-            text("mediaType", DEFAULT_ENTRY.1)?,
-            path(&config["source"])?,
-        ));
+        layout.push((name, media, path(&config["source"])?));
     }
     let capsule_directories = match mode {
         Mode::OwnerKey | Mode::Transparent => vec![path(&config["capsuleDirectory"])?],
@@ -758,16 +807,11 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
     ];
 
     let source_paths: Vec<&Path> = layout.iter().map(|(_, _, path)| path.as_path()).collect();
-    let sources = capture_sources(&source_paths)?;
-    let entries: Vec<CreationEntry<'_>> = layout
-        .iter()
-        .zip(&sources)
-        .map(|((name, media, _), source)| CreationEntry {
-            logical_name: name,
-            media_type: media,
-            bytes: &source.bytes,
-        })
-        .collect();
+    let sources = if large {
+        Vec::new()
+    } else {
+        capture_sources(&source_paths)?
+    };
     let plan = self_check_subsets(usize::from(geometry.1), usize::from(geometry.0))?;
     let mut checks = Checks::new(&plan, usize::from(geometry.1));
     let mut outputs = Outputs::default();
@@ -786,30 +830,65 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
                 "keyRef",
                 CONTROL_MAXIMUM_BYTES,
             )?)?;
+            let key_parent = &parents[parents.len() - 1];
+            let key_name = &key_output.as_ref().expect("owner-key output").1;
+            let admitted = if large {
+                report.insert("resourceProfile".into(), json!("large"));
+                Some(streamed::preflight(
+                    &layout[0].2,
+                    mode,
+                    &capsule_parents,
+                    &pin_parents,
+                    Some((key_parent, key_name)),
+                    floor,
+                    geometry,
+                )?)
+            } else {
+                None
+            };
             let secret = read_backup_secrets(1)?.remove(0);
-            let (key_parent, key_name) = (
-                &parents[parents.len() - 1],
-                &key_output.as_ref().expect("owner-key output").1,
-            );
-            let result = owner_key(
-                OwnerKey {
-                    backup: &key_backup,
-                    reference: &key_ref,
-                    secret: &secret,
-                    parent: key_parent,
-                    name: key_name,
-                },
-                profile,
-                geometry,
-                floor,
-                &entries,
-                &sources,
-                &capsule_parents,
-                &pin_parents,
-                &mut outputs,
-                &mut checks,
-            );
+            let key = OwnerKey {
+                backup: &key_backup,
+                reference: &key_ref,
+                secret: &secret,
+                parent: key_parent,
+                name: key_name,
+            };
+            let result = match admitted {
+                Some(admitted) => streamed::create(
+                    admitted,
+                    profile,
+                    mode,
+                    &layout[0],
+                    &capsule_parents,
+                    &pin_parents,
+                    &mut checks,
+                    &mut outputs,
+                    &mut readback,
+                    streamed::Keys::Owner(&key, floor),
+                ),
+                None => owner_key(
+                    key,
+                    profile,
+                    geometry,
+                    floor,
+                    &layout,
+                    sources,
+                    &capsule_parents,
+                    &pin_parents,
+                    &mut outputs,
+                    &mut checks,
+                ),
+            };
             report.insert("deliveryCheck".into(), checks.report());
+            if result.is_ok() {
+                if let Some(output) = outputs.0.iter().find(|v| v["kind"] == "protected-key") {
+                    report.insert(
+                        "keyBackupSha3_512".into(),
+                        output["keyBackupSha3_512"].clone(),
+                    );
+                }
+            }
             report.insert("custodyMode".into(), json!("owner-key"));
             report.insert(
                 "openingKeyConcentration".into(),
@@ -827,48 +906,78 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
                     return Err(refuse("publicKeys: a custodian key is repeated"));
                 }
             }
-            let throwaway = SeedKey::from_seed(&*random_seed()?)?;
-            let result = (|| -> Result<()> {
-                let recipients: Vec<&[u8]> = keys.iter().map(|(key, _)| key.as_slice()).collect();
-                let (kit, intent) = create_kit(
-                    profile,
-                    geometry,
-                    &entries,
-                    &Disclosure::Sealed {
-                        recipients: &recipients,
-                        self_check: Some(throwaway.public_key()),
-                        padding_floor_class_id: floor,
-                    },
-                )?;
-                if !checks.run(|positions| {
-                    recover_copies(
-                        &kit.self_check_capsules,
-                        positions,
-                        &intent,
-                        Some(&throwaway),
-                        &entries,
-                    )
-                })? {
-                    return Err(anyhow!("creator self-check failed"));
-                }
-                if !sources_unchanged(&sources) {
-                    return Err(anyhow!("source changed"));
-                }
-                publish_capsules(
-                    &mut outputs,
-                    &kit,
+            let result = if large {
+                report.insert("resourceProfile".into(), json!("large"));
+                streamed::preflight(
+                    &layout[0].2,
+                    mode,
                     &capsule_parents,
-                    true,
-                    |index| {
-                        Some(json!({
-                            "custodianKeyRef": keys[index].1.digest_value,
-                            "custodianKeyFingerprint": fingerprint(&keys[index].1),
-                        }))
-                    },
-                    &mut readback,
-                )?;
-                outputs.pins(&pin_parents, &kit.recovery_intent)
-            })();
+                    &pin_parents,
+                    None,
+                    floor,
+                    geometry,
+                )
+                .and_then(|admitted| {
+                    streamed::create(
+                        admitted,
+                        profile,
+                        mode,
+                        &layout[0],
+                        &capsule_parents,
+                        &pin_parents,
+                        &mut checks,
+                        &mut outputs,
+                        &mut readback,
+                        streamed::Keys::Custodians(&keys, floor),
+                    )
+                })
+            } else {
+                (|| -> Result<()> {
+                    let entries = source_entries(&layout, &sources);
+                    let throwaway = SeedKey::from_seed(&*random_seed()?)?;
+
+                    let recipients: Vec<&[u8]> =
+                        keys.iter().map(|(key, _)| key.as_slice()).collect();
+                    let (kit, intent) = create_kit(
+                        profile,
+                        geometry,
+                        &entries,
+                        &Disclosure::Sealed {
+                            recipients: &recipients,
+                            self_check: Some(throwaway.public_key()),
+                            padding_floor_class_id: floor,
+                        },
+                    )?;
+                    if !checks.run(|positions| {
+                        recover_copies(
+                            &kit.self_check_capsules,
+                            positions,
+                            &intent,
+                            Some(&throwaway),
+                            &entries,
+                        )
+                    })? {
+                        return Err(anyhow!("creator self-check failed"));
+                    }
+                    if !sources_unchanged(&sources) {
+                        return Err(anyhow!("source changed"));
+                    }
+                    publish_capsules(
+                        &mut outputs,
+                        &kit,
+                        &capsule_parents,
+                        true,
+                        |index| {
+                            Some(json!({
+                                "custodianKeyRef": keys[index].1.digest_value,
+                                "custodianKeyFingerprint": fingerprint(&keys[index].1),
+                            }))
+                        },
+                        &mut readback,
+                    )?;
+                    outputs.pins(&pin_parents, &kit.recovery_intent)
+                })()
+            };
             report.insert("custodyMode".into(), json!("custodian-keys"));
             report.insert(
                 "openingKeyConcentration".into(),
@@ -885,40 +994,78 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
             result.is_ok()
         }
         Mode::Transparent | Mode::Threshold => {
-            let result = (|| -> Result<()> {
-                let (kit, intent) =
-                    create_kit(profile, geometry, &entries, &Disclosure::Transparent)?;
-                if mode == Mode::Threshold {
-                    for subset in &plan.subsets {
-                        if !recover_copies(&kit.capsules, subset, &intent, None, &entries)? {
-                            return Err(anyhow!("creator subset check failed"));
-                        }
-                    }
-                }
-                let all: Vec<usize> = (0..kit.capsules.len()).collect();
-                if !recover_copies(&kit.capsules, &all, &intent, None, &entries)? {
-                    return Err(anyhow!("creator self-check failed"));
-                }
-                if !sources_unchanged(&sources) {
-                    return Err(anyhow!("source changed"));
-                }
-                publish_capsules(
-                    &mut outputs,
-                    &kit,
+            let result = if large {
+                report.insert("resourceProfile".into(), json!("large"));
+                streamed::preflight(
+                    &layout[0].2,
+                    mode,
                     &capsule_parents,
-                    false,
-                    |_| None,
-                    &mut readback,
-                )?;
-                outputs.pins(&pin_parents, &kit.recovery_intent)?;
-                let delivered = outputs.capsule_paths();
-                if !checks.run(|positions| {
-                    recover_files(&delivered, positions, &intent, None, &entries)
-                })? {
-                    return Err(anyhow!("delivery readback mismatch"));
-                }
-                Ok(())
-            })();
+                    &pin_parents,
+                    None,
+                    floor,
+                    geometry,
+                )
+                .and_then(|admitted| {
+                    streamed::create(
+                        admitted,
+                        profile,
+                        mode,
+                        &layout[0],
+                        &capsule_parents,
+                        &pin_parents,
+                        &mut checks,
+                        &mut outputs,
+                        &mut readback,
+                        streamed::Keys::Transparent,
+                    )
+                })
+            } else {
+                (|| -> Result<()> {
+                    let entries = source_entries(&layout, &sources);
+                    let (kit, intent) =
+                        create_kit(profile, geometry, &entries, &Disclosure::Transparent)?;
+                    if !Checks::new(&plan, kit.capsules.len()).run(|subset| {
+                        recover_copies(&kit.capsules, subset, &intent, None, &entries)
+                    })? {
+                        return Err(anyhow!("creator subset check failed"));
+                    }
+                    if !sources_unchanged(&sources) {
+                        return Err(anyhow!("source changed"));
+                    }
+                    publish_capsules(
+                        &mut outputs,
+                        &kit,
+                        &capsule_parents,
+                        false,
+                        |_| None,
+                        &mut readback,
+                    )?;
+                    let delivered = outputs.capsule_paths();
+                    if !checks.run(|positions| {
+                        recover_files(
+                            &delivered,
+                            positions,
+                            &intent,
+                            None,
+                            ExpectedEntries::Bytes(&entries),
+                        )
+                    })? {
+                        return Err(anyhow!("delivery readback mismatch"));
+                    }
+                    if !sources_unchanged(&sources) {
+                        return Err(anyhow!("source changed"));
+                    }
+                    outputs.pins(&pin_parents, &kit.recovery_intent)
+                })()
+            };
+            if let Some(reason) = result
+                .as_ref()
+                .err()
+                .map(ToString::to_string)
+                .filter(|reason| large && reason.starts_with("resource-limit:"))
+            {
+                report.insert("resourceError".into(), json!(reason));
+            }
             report.insert("deliveryCheck".into(), checks.report());
             report.insert("custodyMode".into(), json!("transparent"));
             report.insert("disclosure".into(), json!("complete-inner-capsule-public"));
@@ -995,93 +1142,118 @@ struct OwnerKey<'a> {
     name: &'a OsString,
 }
 
-/// Owner-key mode: every capsule sealed to the owner's key. The creator recovers the whole kit
-/// with that key before writing; it delivers the capsules, the key re-sealed under the same
-/// secret with its public reference, and the pins; then it reopens the delivered key and
-/// recovers every planned subset and the full set from the delivered files.
+impl OwnerKey<'_> {
+    fn unlock(&self) -> Result<SeedKey> {
+        let owner = SeedKey::from_seed(&*open_ml_kem_1024_seed_backup(self.backup, self.secret)?)?;
+        if owner.reference() != *self.reference {
+            return Err(anyhow!("key reference mismatch"));
+        }
+        Ok(owner)
+    }
+    fn reopen(&self, backup_path: &Path, expected: &[u8]) -> Result<SeedKey> {
+        let bytes = read_bounded_control(backup_path, "protected-key", PKCS8_BACKUP_BYTES as u64)?;
+        if bytes.as_slice() != expected {
+            return Err(anyhow!("protected key bytes changed"));
+        }
+        let reopened = SeedKey::from_seed(&*open_ml_kem_1024_seed_backup(&bytes, self.secret)?)?;
+        if reopened.reference() != *self.reference {
+            return Err(anyhow!("protected key readback mismatch"));
+        }
+        Ok(reopened)
+    }
+    fn publish(&self, outputs: &mut Outputs, protected: &[u8]) -> Result<PathBuf> {
+        let backup_path = outputs.publish(
+            "protected-key",
+            self.parent,
+            self.name,
+            protected,
+            Some(json!({"keyBackupSha3_512":to_hex(&sha3_512(protected))})),
+        )?;
+        drop(self.reopen(&backup_path, protected)?);
+        let mut reference_name = self.name.clone();
+        reference_name.push(".public-ref.json");
+        let reference_path = outputs.publish(
+            "public-key-reference",
+            self.parent,
+            &reference_name,
+            &reference_bytes(self.reference)?,
+            None,
+        )?;
+        let readback = public_key_reference(&read_bounded_control(
+            &reference_path,
+            "public-key-reference",
+            CONTROL_MAXIMUM_BYTES,
+        )?)?;
+        if readback != *self.reference {
+            return Err(anyhow!("public reference readback mismatch"));
+        }
+        Ok(backup_path)
+    }
+}
+
+/// Verify the planned subsets and full set with the original owner key before writing and
+/// again with the delivered key backup before publishing either cohort pin.
 #[allow(clippy::too_many_arguments)]
 fn owner_key(
     key: OwnerKey<'_>,
     profile: &str,
     geometry: (u8, u8),
     floor: u16,
-    entries: &[CreationEntry<'_>],
-    sources: &[Source],
+    layout: &[(&str, Option<&str>, PathBuf)],
+    sources: Vec<Source>,
     capsule_parents: &[&OutputParent],
     pins: &[(&OutputParent, OsString)],
     outputs: &mut Outputs,
     checks: &mut Checks<'_>,
 ) -> Result<()> {
-    let owner = SeedKey::from_seed(&*open_ml_kem_1024_seed_backup(key.backup, key.secret)?)?;
-    if owner.reference() != *key.reference {
-        return Err(anyhow!("key reference mismatch"));
-    }
+    let entries = source_entries(layout, &sources);
+    let owner = key.unlock()?;
     let recipients = vec![owner.public_key(); usize::from(geometry.1)];
     let (kit, intent) = create_kit(
         profile,
         geometry,
-        entries,
+        &entries,
         &Disclosure::Sealed {
             recipients: &recipients,
             self_check: None,
             padding_floor_class_id: floor,
         },
     )?;
-    let all: Vec<usize> = (0..kit.capsules.len()).collect();
-    if !recover_copies(&kit.capsules, &all, &intent, Some(&owner), entries)? {
+    if !Checks::new(checks.plan, kit.capsules.len())
+        .run(|subset| recover_copies(&kit.capsules, subset, &intent, Some(&owner), &entries))?
+    {
         return Err(anyhow!("creator self-check failed"));
     }
     let protected = Zeroizing::new(seal_ml_kem_1024_seed_backup(owner.seed(), key.secret)?);
     drop(owner);
-    if !sources_unchanged(sources) {
+    let fingerprints = entries
+        .iter()
+        .map(EntryFingerprint::capture)
+        .collect::<M2Result<Vec<_>>>()?;
+    if !sources_unchanged(&sources) {
         return Err(anyhow!("source changed"));
     }
+    drop(sources);
     publish_capsules(outputs, &kit, capsule_parents, true, |_| None, &mut [0; 2])?;
-    let backup_path = outputs.publish("protected-key", key.parent, key.name, &protected, None)?;
-    let reopen = || -> Result<SeedKey> {
-        let bytes = read_bounded_control(&backup_path, "protected-key", PKCS8_BACKUP_BYTES as u64)?;
-        let reopened = SeedKey::from_seed(&*open_ml_kem_1024_seed_backup(&bytes, key.secret)?)?;
-        if reopened.reference() != *key.reference {
-            return Err(anyhow!("protected key readback mismatch"));
-        }
-        Ok(reopened)
-    };
-    drop(reopen()?);
-    let mut reference_name = key.name.clone();
-    reference_name.push(".public-ref.json");
-    let reference_path = outputs.publish(
-        "public-key-reference",
-        key.parent,
-        &reference_name,
-        &reference_bytes(key.reference)?,
-        None,
-    )?;
-    let readback = public_key_reference(&read_bounded_control(
-        &reference_path,
-        "public-key-reference",
-        CONTROL_MAXIMUM_BYTES,
-    )?)?;
-    if readback != *key.reference {
-        return Err(anyhow!("public reference readback mismatch"));
-    }
-    outputs.pins(pins, &kit.recovery_intent)?;
+    let backup_path = key.publish(outputs, &protected)?;
+    let pin_bytes = kit.recovery_intent.clone();
     let delivered = outputs.capsule_paths();
     if delivered.len() != kit.capsules.len() {
         return Err(anyhow!("delivered capsule count differs"));
     }
     drop(kit);
     // Every check reads the delivered files again, with the delivered key.
-    let delivered_key = reopen()?;
+    let delivered_key = key.reopen(&backup_path, &protected)?;
     if !checks.run(|positions| {
         recover_files(
             &delivered,
             positions,
             &intent,
             Some(&delivered_key),
-            entries,
+            ExpectedEntries::Fingerprints(&fingerprints),
         )
     })? {
         return Err(anyhow!("delivery readback mismatch"));
     }
-    Ok(())
+    outputs.pins(pins, &pin_bytes)
 }

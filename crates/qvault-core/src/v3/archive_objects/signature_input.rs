@@ -14,6 +14,7 @@ pub const SCHEMA: &str = "quantum-vault-signature-input/v3";
 pub const VERSION: u64 = 3;
 pub const SIGNATURE_SUITE_ID: &str = "ML-DSA-87-FIPS204-PURE-v1";
 pub const SLH_DSA_SIGNATURE_SUITE_ID: &str = "SLH-DSA-SHA2-256s-FIPS205-PURE-v1";
+pub const COMPOSITE_SIGNATURE_SUITE_ID: &str = "QV-QSIG-ML-DSA-87-SLH-DSA-SHA2-256s-PURE-v1";
 pub const REQUEST_PROFILE_ID: &str = "QV-SIGNATURE-REQUEST-v1";
 
 const REQUIRED_FIELDS: &[&str] = &[
@@ -282,16 +283,31 @@ fn resolve_purpose_row(
 }
 
 pub fn read_signature_input(bytes: &[u8]) -> ArchiveObjectResult<SignatureInput> {
+    read_selected_signature_input(bytes, None)
+}
+
+pub(crate) fn read_selected_signature_input(
+    bytes: &[u8],
+    selector: Option<&str>,
+) -> ArchiveObjectResult<SignatureInput> {
+    let composite = selector == Some(COMPOSITE_SIGNATURE_SUITE_ID);
+    let mut required = REQUIRED_FIELDS.to_vec();
+    if selector.is_some() {
+        required.push("continuityRecord");
+    }
+    if composite {
+        required.push("componentSignerKeyRefs");
+    }
     let decoded = decode_archive_object(
         bytes,
         ArchiveObjectLimits {
-            maximum_array_items: 0,
+            maximum_array_items: if composite { 2 } else { 0 },
             maximum_bytes: 16_384,
-            maximum_depth: 3,
-            maximum_object_members: REQUIRED_FIELDS.len(),
+            maximum_depth: if selector.is_some() { 5 } else { 3 },
+            maximum_object_members: required.len(),
             maximum_string_utf8_bytes: 128,
         },
-        REQUIRED_FIELDS,
+        &required,
     )?;
     let input = &decoded.value;
     require_exact_string(
@@ -302,8 +318,21 @@ pub fn read_signature_input(bytes: &[u8]) -> ArchiveObjectResult<SignatureInput>
     )?;
     require_exact_u64(input, "version", VERSION)?;
     require_exact_u64(input, "formatGeneration", VERSION)?;
-    match string_member(input, "signatureSuite")? {
-        SIGNATURE_SUITE_ID | SLH_DSA_SIGNATURE_SUITE_ID => {}
+    let suite_id = string_member(input, "signatureSuite")?;
+    if selector.is_some_and(|expected| expected != suite_id) {
+        return fail(ArchiveObjectErrorCode::UnsupportedSuite);
+    }
+    match suite_id {
+        SIGNATURE_SUITE_ID | SLH_DSA_SIGNATURE_SUITE_ID if !composite => {}
+        COMPOSITE_SIGNATURE_SUITE_ID if composite => {
+            let refs = input["componentSignerKeyRefs"]
+                .as_array()
+                .filter(|r| r.len() == 2)
+                .ok_or_else(|| ArchiveObjectError::new(ArchiveObjectErrorCode::FormatInvalid))?;
+            for reference in refs {
+                typed_reference(reference, "public-key", false)?;
+            }
+        }
         _ => return fail(ArchiveObjectErrorCode::UnsupportedSuite),
     }
     let purpose = string_member(input, "purpose")?;
@@ -319,7 +348,34 @@ pub fn read_signature_input(bytes: &[u8]) -> ArchiveObjectResult<SignatureInput>
     let action = any_typed_reference(member(context, "actionContextRef")?, true)?;
     let governance = any_typed_reference(member(context, "governanceRootRef")?, true)?;
     let policy = any_typed_reference(member(context, "policyRef")?, true)?;
-    let row = resolve_purpose_row(purpose, &target, &action, &policy, &governance)?;
+    let row = if selector.is_some() {
+        let record = &input["continuityRecord"];
+        crate::v3::reshare::validate_record(
+            record,
+            crate::v3::reshare::RESHARE_QSIG_RECORD_PROFILE,
+        )
+        .map_err(|_| ArchiveObjectError::new(ArchiveObjectErrorCode::FormatInvalid))?;
+        if purpose != "personal-reshare-continuity"
+            || target.object_type != "custody-cohort"
+            || input["target"] != record["successor"]["cohortRef"]
+            || action.is_some()
+            || policy.is_some()
+            || governance.is_some()
+        {
+            return fail(ArchiveObjectErrorCode::RelationshipInvalid);
+        }
+        PurposeRow {
+            purpose: "personal-reshare-continuity",
+            context_mode: "independently-retained-owner",
+            target_object_type: "custody-cohort",
+            action: ContextExpectation::Null,
+            policy: ContextExpectation::Null,
+            governance: ContextExpectation::Null,
+            eligibility: "reserved-disabled",
+        }
+    } else {
+        resolve_purpose_row(purpose, &target, &action, &policy, &governance)?
+    };
 
     let fields = [
         HashField {

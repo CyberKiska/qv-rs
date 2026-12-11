@@ -1,7 +1,9 @@
 mod crypto;
 mod framing;
 
-pub(crate) use crypto::{begin_payload_record_authentication, recover_authenticated_dek_observed};
+pub(crate) use crypto::{
+    begin_payload_record_authentication, recover_authenticated_dek_observed, write_payload_records,
+};
 pub use crypto::{
     build_threshold_envelope, encrypt_payload, recover_authenticated_dek,
     with_authenticated_payload, AuthenticatedDek, AuthenticatedPayloadInfo, ExpectedQencIdentities,

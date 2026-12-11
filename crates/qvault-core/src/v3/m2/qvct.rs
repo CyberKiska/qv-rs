@@ -87,6 +87,19 @@ impl Zeroize for VerifiedQvctSource {
 }
 
 impl VerifiedQvctSource {
+    /// The authenticated membership and optional pin comparison, with no fragment reconstruction.
+    pub fn audited_membership(
+        &self,
+        intent: Option<&super::RecoveryIntent>,
+        cancel: impl FnMut() -> bool,
+    ) -> M2Result<super::AuditedCapsule> {
+        self.control.with_reverified(
+            super::QvicCarrier::Transparent,
+            |verified| super::recovery::audited_membership(verified, intent),
+            cancel,
+        )
+    }
+
     pub fn info(&self) -> VerifiedQvctSourceInfo {
         VerifiedQvctSourceInfo {
             disclosure: "complete-inner-capsule-public",
@@ -279,10 +292,11 @@ pub(crate) fn with_revalidated_qvct_inner_source<
     S: ExploratoryImmutableByteSource + ?Sized,
 >(
     source: &mut S,
+    maximum_carrier_bytes: u64,
     consume: impl FnOnce(&mut dyn ExploratoryImmutableByteSource) -> M2Result<T>,
     mut cancel: impl FnMut() -> bool,
 ) -> M2Result<T> {
-    if source.total_byte_length() > LOCAL_MAXIMUM_BYTES as u64 {
+    if source.total_byte_length() > maximum_carrier_bytes {
         return fail(M2ErrorCode::ResourceLimit);
     }
     let structure = read_qvct_source(source, &mut cancel)?;
@@ -318,9 +332,11 @@ pub(crate) fn with_revalidated_qvct_inner_source<
 
 pub fn verify_qvct_source<S: ExploratoryImmutableByteSource + ?Sized>(
     source: &mut S,
-    maximum_authenticated_qvfr_bytes: u64,
+    resources: impl Into<super::RecoveryResourceLimits>,
     cancel: impl FnMut() -> bool,
 ) -> M2Result<VerifiedQvctSource> {
+    let resources = resources.into();
+    let maximum_authenticated_qvfr_bytes = resources.fragment;
     if maximum_authenticated_qvfr_bytes == 0
         || maximum_authenticated_qvfr_bytes > super::qvfr::WIRE_MAXIMUM_BYTES
         || maximum_authenticated_qvfr_bytes > usize::MAX as u64
@@ -332,11 +348,13 @@ pub fn verify_qvct_source<S: ExploratoryImmutableByteSource + ?Sized>(
     let cancel = RefCell::new(cancel);
     with_revalidated_qvct_inner_source(
         source,
+        resources.carrier(),
         |inner| {
             Ok(VerifiedQvctSource {
                 control: verify_transparent_qvic_source(
                     inner,
                     maximum_fragment_bytes,
+                    resources.carrier(),
                     &mut || (cancel.borrow_mut())(),
                 )?,
             })
@@ -351,15 +369,17 @@ pub(crate) fn open_qvct_source_to_authenticated_qvfr_spool<
     S: ExploratoryTransactionalStore,
 >(
     source: &mut R,
-    maximum_authenticated_qvfr_bytes: u64,
+    resources: impl Into<super::RecoveryResourceLimits>,
     create_store: impl FnOnce() -> SpoolOperationResult<S>,
     random_bytes: impl FnOnce(&mut [u8]) -> SpoolOperationResult<()>,
     mut cancel: impl FnMut() -> bool,
 ) -> M2Result<SourceBackedQvctCapsule<S>> {
+    let resources = resources.into();
+    let maximum_authenticated_qvfr_bytes = resources.fragment;
     if maximum_authenticated_qvfr_bytes == 0
         || maximum_authenticated_qvfr_bytes > super::qvfr::WIRE_MAXIMUM_BYTES
         || maximum_authenticated_qvfr_bytes > usize::MAX as u64
-        || source.total_byte_length() > LOCAL_MAXIMUM_BYTES as u64
+        || source.total_byte_length() > resources.carrier()
     {
         return fail(M2ErrorCode::ResourceLimit);
     }
@@ -405,6 +425,7 @@ pub(crate) fn open_qvct_source_to_authenticated_qvfr_spool<
             admit_transparent_qvic_source_with_fragment_route(
                 &mut inner,
                 maximum_fragment_bytes,
+                resources.carrier(),
                 &mut stage_fragment,
                 &mut cancel,
             )?
@@ -635,6 +656,7 @@ mod tests {
         let mut source = TestSource::new(b"QVIC");
         with_revalidated_qvct_inner_source(
             &mut source,
+            LOCAL_MAXIMUM_BYTES as u64,
             |inner| {
                 let mut magic = [0_u8; 4];
                 inner
@@ -651,6 +673,7 @@ mod tests {
         let flip_enabled = source.flip_enabled.clone();
         let error = with_revalidated_qvct_inner_source(
             &mut source,
+            LOCAL_MAXIMUM_BYTES as u64,
             |inner| {
                 flip_enabled.set(true);
                 let mut bytes = [0_u8; 4];
@@ -672,6 +695,7 @@ mod tests {
         let declared_length = source.declared_length.clone();
         let error = with_revalidated_qvct_inner_source(
             &mut source,
+            LOCAL_MAXIMUM_BYTES as u64,
             |_| {
                 declared_length.set(declared_length.get() - 1);
                 Ok(())
@@ -683,8 +707,13 @@ mod tests {
 
         source.declared_length.set(LOCAL_MAXIMUM_BYTES as u64 + 1);
         let reads = source.reads.get();
-        let error =
-            with_revalidated_qvct_inner_source(&mut source, |_| Ok(()), || false).unwrap_err();
+        let error = with_revalidated_qvct_inner_source(
+            &mut source,
+            LOCAL_MAXIMUM_BYTES as u64,
+            |_| Ok(()),
+            || false,
+        )
+        .unwrap_err();
         assert_eq!(error.code(), M2ErrorCode::ResourceLimit);
         assert_eq!(source.reads.get(), reads);
     }
