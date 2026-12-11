@@ -978,6 +978,10 @@ fn personal_reshare_epoch_one_preserves_old_state_and_separates_the_quorums() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "Linux large-profile scratch is /run/user, which is memory-backed and refused"
+)]
 fn explicit_large_profile_restores_and_verifies_sealed_and_transparent_kits() {
     let scratch = Scratch::new("large-pair");
     for (index, kit) in [owner(), transparent()].into_iter().enumerate() {
