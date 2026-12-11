@@ -135,9 +135,6 @@ pub(super) mod unix {
                 "command": "v3 inspect",
                 "ok": true,
                 "cliSchemaVersion": 1,
-                "status": "exploratory-disabled",
-                "conformingBytesEnabled": false,
-                "productionEligible": false,
                 "artifacts": artifacts,
             });
             println!("{}", serde_json::to_string_pretty(&report)?);

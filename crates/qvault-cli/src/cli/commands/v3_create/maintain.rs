@@ -131,7 +131,7 @@ pub(crate) fn run_rotate(config: &Path, ctx: CliContext) -> Result<()> {
         .as_object_mut()
         .expect("an object")
         .remove("kind");
-    let mut report = disabled();
+    let mut report = report_base();
     report.insert("publication".into(), publication);
     // A refused publication, such as an existing output, is an outcome rather than an error.
     if !published.complete() {
@@ -250,7 +250,7 @@ pub(crate) fn run_check_reshare(config: &Path, ctx: CliContext) -> Result<()> {
         &successor,
     )
     .map_err(|error| refuse(format!("receipt: {error}")))?;
-    let mut report = disabled();
+    let mut report = report_base();
     report.insert("continuityVerified".into(), json!(true));
     finish("v3 check-reshare", report, true, ctx)
 }
@@ -389,7 +389,7 @@ pub(crate) fn run_reshare(config: &Path, ctx: CliContext) -> Result<()> {
 }
 
 fn finish_reshare(ctx: CliContext, outputs: Outputs, checked: Option<usize>) -> Result<()> {
-    let mut report = disabled();
+    let mut report = report_base();
     report.insert("reshared".into(), json!(checked.is_some()));
     if let Some(subsets_checked) = checked {
         report.insert("subsetsChecked".into(), json!(subsets_checked));

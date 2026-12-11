@@ -219,9 +219,9 @@ fn every_two_of_three_subset_and_the_full_set_restore_the_corpus_output() {
         assert!(result.status.success(), "{name}: {result:?}");
         let value = report(&result);
         assert_eq!(value["ok"], true);
-        assert_eq!(value["status"], "exploratory-disabled");
-        assert_eq!(value["conformingBytesEnabled"], false);
-        assert_eq!(value["productionEligible"], false);
+        for label in ["status", "conformingBytesEnabled", "productionEligible"] {
+            assert!(value.get(label).is_none(), "{label}");
+        }
         assert_eq!(value["capsuleKind"], "transparent");
         assert_eq!(value["keyInput"], "none");
         assert_eq!(value["capsulesSupplied"], indexes.len());
@@ -921,9 +921,9 @@ fn drill_report(output: &Output, recoverable: bool) -> Value {
     let value = report(output);
     assert_eq!(value["command"], "v3 verify");
     assert_eq!(value["cliSchemaVersion"], 1);
-    assert_eq!(value["status"], "exploratory-disabled");
-    assert_eq!(value["conformingBytesEnabled"], false);
-    assert_eq!(value["productionEligible"], false);
+    for label in ["status", "conformingBytesEnabled", "productionEligible"] {
+        assert!(value.get(label).is_none(), "{label}");
+    }
     assert_eq!(value["ok"], recoverable);
     assert_eq!(value["recoverable"], recoverable);
     assert_eq!(output.status.success(), recoverable, "{output:?}");
@@ -942,7 +942,7 @@ fn verify_runs_the_whole_restore_and_writes_nothing() {
         assert!(value.get("error").is_none());
         assert_eq!(statuses(&result), vec!["opened"; picks.len()]);
         // The report names no output, plaintext, size or origin.
-        assert_eq!(value.as_object().expect("report").len(), 8);
+        assert_eq!(value.as_object().expect("report").len(), 5);
     }
     assert_eq!(tree(&scratch.0), before, "nothing was created anywhere");
     assert!(scratch.leftovers().is_empty());

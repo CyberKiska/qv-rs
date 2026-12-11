@@ -73,9 +73,9 @@ fn artifacts(output: &Output) -> Vec<Value> {
     assert_eq!(report["command"], "v3 inspect");
     assert_eq!(report["ok"], true);
     assert_eq!(report["cliSchemaVersion"], 1);
-    assert_eq!(report["status"], "exploratory-disabled");
-    assert_eq!(report["conformingBytesEnabled"], false);
-    assert_eq!(report["productionEligible"], false);
+    for label in ["status", "conformingBytesEnabled", "productionEligible"] {
+        assert!(report.get(label).is_none(), "{label}");
+    }
     report["artifacts"].as_array().expect("artifacts").clone()
 }
 

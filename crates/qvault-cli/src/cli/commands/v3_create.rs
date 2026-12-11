@@ -583,7 +583,7 @@ pub(super) fn run_provision_key(config: &Path, ctx: CliContext) -> Result<()> {
         Ok(())
     })()
     .is_ok();
-    let mut report = disabled();
+    let mut report = report_base();
     report.insert("keyProvisioned".into(), json!(provisioned));
     if provisioned {
         report.insert("fingerprint".into(), json!(fingerprint(&reference)));
@@ -596,12 +596,8 @@ pub(super) fn run_provision_key(config: &Path, ctx: CliContext) -> Result<()> {
     finish("v3 provision-key", report, provisioned, ctx)
 }
 
-fn disabled() -> Map<String, Value> {
+fn report_base() -> Map<String, Value> {
     let Value::Object(map) = json!({
-        "status": "exploratory-disabled",
-        "conformingBytesEnabled": false,
-        "productionEligible": false,
-        "releaseEligible": false,
         "environment": "qualified",
     }) else {
         unreachable!()
@@ -810,7 +806,7 @@ pub(super) fn run_create(args: V3CreateArgs, ctx: CliContext) -> Result<()> {
     let mut checks = Checks::new(&plan, usize::from(geometry.1));
     let mut outputs = Outputs::default();
     let mut readback = [0_u64; 2];
-    let mut report = disabled();
+    let mut report = report_base();
 
     let complete = match mode {
         Mode::OwnerKey => {
