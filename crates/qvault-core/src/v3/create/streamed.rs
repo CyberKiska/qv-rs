@@ -16,7 +16,7 @@ pub struct StreamedTransparentKit {
     pub prefixes: Vec<Zeroizing<Vec<u8>>>,
     pub fragment_length: u64,
     pub recovery_intent: Vec<u8>,
-    pub entry_digest: [u8; 64],
+    pub entry_digest: Zeroizing<[u8; 64]>,
 }
 
 struct HashedEntry<'a, R> {
@@ -81,7 +81,7 @@ pub fn create_streamed_transparent_cohort(
 
 pub struct StreamedSealedKit {
     pub recovery_intent: Vec<u8>,
-    pub entry_digest: [u8; 64],
+    pub entry_digest: Zeroizing<[u8; 64]>,
     pub padded_size_class: u16,
 }
 
@@ -306,7 +306,7 @@ fn prepare_controls(
             break;
         }
     }
-    let entry_digest = entry.hash.finalize().map_err(|_| fixity())?;
+    let entry_digest = Zeroizing::new(entry.hash.finalize().map_err(|_| fixity())?);
     let archive_id = draw(&mut random)?;
     let distribution_nonce = hex::encode(draw(&mut random)?);
     let secret = draw(&mut random)?;
@@ -344,7 +344,7 @@ fn prepare_controls(
         &mut cancel,
     )
     .map_err(qenc_error)?;
-    if entry.hash.finalize().map_err(|_| fixity())? != entry_digest {
+    if entry.hash.finalize().map_err(|_| fixity())? != *entry_digest {
         return Err(fixity());
     }
     payload.flush().map_err(io_failure)?;
@@ -522,7 +522,7 @@ mod tests {
             .unwrap();
             assert_eq!(kit.recovery_intent, ordinary.recovery_intent);
             assert_eq!(
-                kit.entry_digest,
+                *kit.entry_digest,
                 representation_entry_digest(&bytes).unwrap()
             );
             for ((mut prefix, fragment), expected) in kit

@@ -229,12 +229,17 @@ pub struct EntryFingerprint {
 }
 
 impl EntryFingerprint {
-    pub fn from_digest(name: &str, media: Option<&str>, length: u64, digest: [u8; 64]) -> Self {
+    pub fn from_digest(
+        name: &str,
+        media: Option<&str>,
+        length: u64,
+        digest: Zeroizing<[u8; 64]>,
+    ) -> Self {
         Self {
             name: Zeroizing::new(name.to_owned()),
             media: media.map(|m| Zeroizing::new(m.to_owned())),
             length,
-            digest: Zeroizing::new(digest),
+            digest,
         }
     }
     pub fn capture(entry: &CreationEntry<'_>) -> M2Result<Self> {
@@ -242,7 +247,7 @@ impl EntryFingerprint {
             entry.logical_name,
             entry.media_type,
             entry.bytes.len() as u64,
-            representation_entry_digest(entry.bytes)?,
+            Zeroizing::new(representation_entry_digest(entry.bytes)?),
         ))
     }
 }

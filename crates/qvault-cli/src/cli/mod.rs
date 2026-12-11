@@ -89,7 +89,7 @@ enum V3Command {
 
 #[derive(Parser)]
 struct V3CreateArgs {
-    #[arg(long, value_parser = ["large"], help = "Stream one transparent 2-of-3 kit through private disk scratch")]
+    #[arg(long, value_parser = ["large"], help = "Stream one large entry through private disk scratch")]
     resource_profile: Option<String>,
     #[arg(
         long,

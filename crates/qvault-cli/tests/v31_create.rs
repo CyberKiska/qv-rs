@@ -1046,3 +1046,50 @@ fn large_threshold_covers_nondefault_geometries_and_rejects_oversized_threshold_
         assert_eq!(fs::read(out).unwrap(), expected);
     }
 }
+
+#[test]
+#[ignore = "about 17 minutes in a debug build; run with --ignored"]
+fn large_seven_of_eight_restores_through_partial_record_windows() {
+    if !qualified() {
+        return;
+    }
+    // Seven 1 MiB fragment records plus the fixed buffers exceed the 9 MiB recovery ceiling,
+    // so the creator's subset checks and both restores below read each record in windows.
+    let scratch = Scratch::new("large-windows");
+    let (source, expected) = source(&scratch, "source", 10 * 1024 * 1024 + 12_345);
+    let args = [
+        "--resource-profile",
+        "large",
+        "--profile",
+        "QV-PERSONAL-TRANSPARENT-THRESHOLD-v1",
+    ];
+    let dirs: Vec<_> = (0..8).map(|i| scratch.dir(&format!("share-{i}"))).collect();
+    let targets = pins(&scratch, "windows");
+    let config = scratch.config(
+        "7-of-8.json",
+        &json!({"threshold":7,"capsuleDirectories":dirs,
+        "source":source,"pinOutputs":targets,"acknowledgeIndependentRetention":true}),
+    );
+    let (report, ok) = create(&args, &config, None);
+    assert!(ok && report["kitComplete"] == true, "{report:#}");
+    assert_eq!(report["deliveryCheck"]["fullSet"], true);
+    let files = capsules(&report);
+    for (name, chosen) in [("seven", &files[1..]), ("eight", &files[..])] {
+        let out = scratch.0.join(format!("restored-{name}"));
+        let mut command = vec![
+            "v3",
+            "restore",
+            "--resource-profile",
+            "large",
+            "--intent",
+            text(&targets[1]),
+            "--output",
+            text(&out),
+            "--capsule",
+        ];
+        command.extend(chosen.iter().map(String::as_str));
+        let (restored, ok) = qv(&command, None);
+        assert!(ok, "{restored}");
+        assert_eq!(fs::read(out).unwrap(), expected);
+    }
+}

@@ -1309,7 +1309,7 @@ fn reconstruct_source_qvpl_spool<S: ExploratoryTransactionalStore, C: SourceReco
         ]);
         let mut tail_mismatch = 0_u8;
         let mut extra_mismatch = 0_u8;
-        // A window divides a full local record. A smaller single record is consumed in one read.
+        // Windows step through each local record; a short final record ends in a shorter window.
         for input_offset in (0..first_fragment.total_length).step_by(window) {
             cancelled(cancel)?;
             let source_record_index = u32::try_from(input_offset / RECORD_MAXIMUM_BYTES as u64)
