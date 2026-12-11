@@ -1,0 +1,41 @@
+{
+  "corpus": "quantum-vault-v3-m2-qvic-ordered-joins/v1",
+  "implementationScope": "transparent-qvic-stage-9-ordered-joins",
+  "networkResolutionCount": 0,
+  "status": "exploratory-disabled",
+  "vectors": [
+    {
+      "allocationCeilingBytes": 17825792,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 30,
+      "file": "personal-three-leaf.qvic",
+      "firstFailingStage": null,
+      "outcome": "positive",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": null,
+      "sha3_512": "6f9d48b63fd7feb9ce27880fb72550ccd5786ca513ccc003f81a693296cf69edd59b787a14a6d00338b3087f294af52e61606a469b69b39c41b117a26fe656ec"
+    },
+    {
+      "allocationCeilingBytes": 17825792,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 5,
+      "file": "cohort-join.qvic",
+      "firstFailingStage": 9,
+      "outcome": "negative",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": "context-mismatch",
+      "sha3_512": "19960123233bea466785e3c064a56516a72e11f483803e00b37626f7904b5990f46766c773263fd1a12d05c5d1dba3f0a014439f04c53b6da06a7346da0b552e"
+    },
+    {
+      "allocationCeilingBytes": 17825792,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 28,
+      "file": "share-commitment.qvic",
+      "firstFailingStage": 9,
+      "outcome": "negative",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": "fixity-failed",
+      "sha3_512": "19a3480d435c4019c0750fb0c2915bfa83c9f3bae00cb431239027f90a68241679d1ee8a7e3b15bcc579ac1c28893b8b895a63128b0f4b1939f1fcab0614f7c4"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "qv-oqs-kem-experiment"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[features]
+default = []
+oqs-0-17 = []
+
+[[bin]]
+name = "qv-oqs-kem-experiment"
+path = "src/main.rs"
+required-features = ["oqs-0-17"]

@@ -1,0 +1,179 @@
+{
+  "format": "quantum-vault-v3-format-decoder-corpus/v1",
+  "status": "proposed-disabled-public-test-data",
+  "frameProfile": {
+    "generationWidthBytes": 2,
+    "lengthWidthBytes": 8,
+    "magicHex": "51563346",
+    "payloadPolicy": "bounded-view-no-trailing-bytes",
+    "supportedGeneration": 3
+  },
+  "cases": [
+    {
+      "id": "json-empty-object",
+      "kind": "canonical-json",
+      "inputHex": "7b7d",
+      "options": {},
+      "expected": "accept"
+    },
+    {
+      "id": "json-safe-integer-boundary",
+      "kind": "canonical-json",
+      "inputHex": "7b2261223a5b302c393030373139393235343734303939312c747275652c6e756c6c5d7d",
+      "options": {},
+      "expected": "accept"
+    },
+    {
+      "id": "json-closed-generation",
+      "kind": "canonical-generation",
+      "inputHex": "7b22736368656d61223a226578616d706c652f7633222c2276657273696f6e223a337d",
+      "options": {},
+      "expected": "accept"
+    },
+    {
+      "id": "json-duplicate-key",
+      "kind": "canonical-json",
+      "inputHex": "7b2261223a312c2261223a327d",
+      "options": {},
+      "expected": "format-invalid"
+    },
+    {
+      "id": "json-invalid-utf8",
+      "kind": "canonical-json",
+      "inputHex": "7b2261223aff7d",
+      "options": {},
+      "expected": "format-invalid"
+    },
+    {
+      "id": "json-noncanonical-whitespace",
+      "kind": "canonical-json",
+      "inputHex": "7b202261223a317d",
+      "options": {},
+      "expected": "format-invalid"
+    },
+    {
+      "id": "json-float",
+      "kind": "canonical-json",
+      "inputHex": "7b2261223a312e307d",
+      "options": {},
+      "expected": "format-invalid"
+    },
+    {
+      "id": "json-unsafe-integer",
+      "kind": "canonical-json",
+      "inputHex": "7b2261223a393030373139393235343734303939327d",
+      "options": {},
+      "expected": "format-invalid"
+    },
+    {
+      "id": "json-depth-at-limit",
+      "kind": "canonical-json",
+      "inputHex": "5b5b5b5d5d5d",
+      "options": { "maximumDepth": 3 },
+      "expected": "accept"
+    },
+    {
+      "id": "json-depth-over-limit",
+      "kind": "canonical-json",
+      "inputHex": "5b5b5b5d5d5d",
+      "options": { "maximumDepth": 2 },
+      "expected": "resource-limit"
+    },
+    {
+      "id": "json-member-over-limit",
+      "kind": "canonical-json",
+      "inputHex": "7b2261223a312c2262223a327d",
+      "options": { "maximumObjectMembers": 1 },
+      "expected": "resource-limit"
+    },
+    {
+      "id": "json-array-over-limit",
+      "kind": "canonical-json",
+      "inputHex": "5b312c325d",
+      "options": { "maximumArrayItems": 1 },
+      "expected": "resource-limit"
+    },
+    {
+      "id": "json-string-utf8-over-limit",
+      "kind": "canonical-json",
+      "inputHex": "7b2261223a22c3a9227d",
+      "options": { "maximumStringUtf8Bytes": 1 },
+      "expected": "resource-limit"
+    },
+    {
+      "id": "json-unknown-critical-field",
+      "kind": "canonical-generation",
+      "inputHex": "7b226578747261223a302c22736368656d61223a226578616d706c652f7633222c2276657273696f6e223a337d",
+      "options": {},
+      "expected": "format-invalid"
+    },
+    {
+      "id": "json-unsupported-generation",
+      "kind": "canonical-generation",
+      "inputHex": "7b22736368656d61223a226578616d706c652f7633222c2276657273696f6e223a347d",
+      "options": {},
+      "expected": "unsupported-generation"
+    },
+    {
+      "id": "frame-empty-payload",
+      "kind": "binary-frame",
+      "inputHex": "5156334600030000000000000000",
+      "options": { "maximumPayloadBytes": 2 },
+      "expected": "accept"
+    },
+    {
+      "id": "frame-payload-at-limit",
+      "kind": "binary-frame",
+      "inputHex": "5156334600030000000000000002aabb",
+      "options": { "maximumPayloadBytes": 2 },
+      "expected": "accept"
+    },
+    {
+      "id": "frame-payload-over-limit",
+      "kind": "binary-frame",
+      "inputHex": "5156334600030000000000000003aabbcc",
+      "options": { "maximumPayloadBytes": 2 },
+      "expected": "resource-limit"
+    },
+    {
+      "id": "frame-host-integer-overflow",
+      "kind": "binary-frame",
+      "inputHex": "5156334600030020000000000000",
+      "options": { "maximumPayloadBytes": "18446744073709551615" },
+      "expected": "resource-limit"
+    },
+    {
+      "id": "frame-truncated-payload",
+      "kind": "binary-frame",
+      "inputHex": "5156334600030000000000000002aa",
+      "options": { "maximumPayloadBytes": 2 },
+      "expected": "format-invalid"
+    },
+    {
+      "id": "frame-trailing-byte",
+      "kind": "binary-frame",
+      "inputHex": "5156334600030000000000000001aabb",
+      "options": { "maximumPayloadBytes": 2 },
+      "expected": "format-invalid"
+    },
+    {
+      "id": "frame-unsupported-generation",
+      "kind": "binary-frame",
+      "inputHex": "5156334600040000000000000000",
+      "options": { "maximumPayloadBytes": 2 },
+      "expected": "unsupported-generation"
+    },
+    {
+      "id": "frame-wrong-magic",
+      "kind": "binary-frame",
+      "inputHex": "5156334700030000000000000000",
+      "options": { "maximumPayloadBytes": 2 },
+      "expected": "format-invalid"
+    }
+  ],
+  "claimLimits": [
+    "the corpus is public deterministic proposed-disabled parser test data and is not a conforming v3 artifact",
+    "agreement demonstrates only the named decoding and normalized-rejection cases",
+    "the binary frame is a decoder harness profile and does not assign production wire magic"
+  ]
+}

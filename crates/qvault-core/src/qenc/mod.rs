@@ -1,16 +1,17 @@
-pub mod crypto;
-pub mod header;
-pub mod metadata;
-pub mod payload;
+mod crypto;
+mod framing;
 
-pub use crypto::{
-    current_iso8601_utc_millis, decrypt_qenc, encrypt_qenc, DecryptedQenc, EncryptQencOptions,
-    CHUNK_SIZE, MAX_FILE_SIZE, MAX_QENC_CONTAINER_SIZE,
+pub(crate) use crypto::{
+    begin_payload_record_authentication, recover_authenticated_dek_observed, write_payload_records,
 };
-#[cfg(feature = "deterministic-test-vectors")]
-pub use crypto::{encrypt_qenc_deterministic, DeterministicQencTestVectorOptions};
-pub use header::{build_qenc_header, parse_qenc_header, QencHeader};
-pub use metadata::{
-    build_qenc_metadata, parse_qenc_metadata_bytes, serialize_qenc_metadata, DomainStrings,
-    QencMetadata,
+pub use crypto::{
+    build_threshold_envelope, encrypt_payload, recover_authenticated_dek,
+    with_authenticated_payload, AuthenticatedDek, AuthenticatedPayloadInfo, ExpectedQencIdentities,
+    RecoveryError, RecoveryErrorCode, SlotCandidate,
+};
+pub(crate) use framing::validate_payload_header;
+pub use framing::{
+    read_envelope_frame, read_payload_frame, EnvelopeFrame, PayloadFrame, PayloadHeader,
+    PayloadRecord, QencError, QencErrorCode, TypedIdentity, ENVELOPE_FRAME_PROFILE_ID,
+    PAYLOAD_FRAME_PROFILE_ID, PAYLOAD_IN_MEMORY_DEVELOPMENT_MAXIMUM_BYTES, STATUS,
 };

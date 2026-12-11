@@ -19,6 +19,30 @@ multiple-versions = "warn"
 wildcards = "deny"
 highlight = "all"
 
+# Classical public-key cryptography is not supported: no RSA, ECC (Ed25519/X25519 included), or
+# finite-field DH/DSA crate may enter the dependency graph.
+deny = [
+    { crate = "rsa" },
+    { crate = "dsa" },
+    { crate = "ecdsa" },
+    { crate = "elliptic-curve" },
+    { crate = "p256" },
+    { crate = "p384" },
+    { crate = "p521" },
+    { crate = "k256" },
+    { crate = "primeorder" },
+    { crate = "ed25519" },
+    { crate = "ed25519-dalek" },
+    { crate = "ed25519-compact" },
+    { crate = "x25519-dalek" },
+    { crate = "curve25519-dalek" },
+    { crate = "ed448-goldilocks" },
+    { crate = "secp256k1" },
+    { crate = "libsecp256k1" },
+    { crate = "sm2" },
+    { crate = "ring" },
+]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"

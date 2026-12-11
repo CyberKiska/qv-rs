@@ -1,0 +1,364 @@
+{
+  "format": "quantum-vault-v31-creation-kat/v1",
+  "status": "exploratory-disabled",
+  "randomness": "SHA3-512(seed || uint64be(counter)) for counter 0, 1, ..., concatenated; draw i takes the next drawBytes[i] bytes",
+  "source": "byte i of the concatenated entries is (197 i + 29 floor(i / 256) + sourceSalt) mod 256",
+  "cases": [
+    {
+      "caseId": "default-2-of-3",
+      "archiveStateProfileId": "QV-ARCHIVE-STATE-v1",
+      "threshold": 2,
+      "capsules": 3,
+      "seedHex": "66d9a4cafb22bd9cc50652bf1d3fc2ee63e2065e38ded1383a2477efc299bd94",
+      "sourceSalt": 0,
+      "entries": [
+        {
+          "logicalName": "recovered.bin",
+          "mediaType": "application/octet-stream",
+          "length": 5000
+        }
+      ],
+      "sourceSha3_512": "b0eb29008707135479975bad464f806ac8bbcf4a8d3dac6126d6aff1dd8528292f7bb14331478ed7688216566bc7afe43905e4380581113ecb083f5d1bfb121b",
+      "drawBytes": [
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32
+      ],
+      "pin": "{\"expectedCohortRef\":{\"digestAlgorithm\":\"QV-DIGEST-SHA3-512-v1\",\"digestValue\":\"1717f8f2e4b57dd33551588bd07e85cd0839204726566b15a1c5e243fe57563f2e868b6d08a93c98f397b4ceff2bc4d2eda8c8abe0dfadac38ce9a7208c8a19f\",\"objectType\":\"custody-cohort\"}}",
+      "capsuleSha3_512": [
+        "bef66bd60eacd590792fa6bcbd7394b35ef1b1bf15d141193a4d4e79d3b166548ebde7b30a286055c126b8f57249753eb8c153cb7c1d2603b58e64c86aa7c10f",
+        "194111fd42ef9581f552c96fedc71ce23d16306615612b89bbe0623db4ecf5341b85ecd5bd4ef2ff9c816fcdd33e4ba0dccb0d20bde77573d753fc15d8f746db",
+        "5b82252e05fb65067d72c179a4e3904c05bd74a2c64316ac03bdbecb84e9dc8155cb61fc6eac14d6987807e5e99702229aca98597e49ece22e4e60efd6e113f3"
+      ],
+      "capsuleBytes": [
+        15280,
+        15280,
+        15152
+      ]
+    },
+    {
+      "caseId": "default-4-of-7-two-records",
+      "archiveStateProfileId": "QV-ARCHIVE-STATE-v1",
+      "threshold": 4,
+      "capsules": 7,
+      "seedHex": "7a13edfe3ff4375b3dfb6cf879c6f9163b39e721d944034b5ea994fa432213b8",
+      "sourceSalt": 1,
+      "entries": [
+        {
+          "logicalName": "recovered.bin",
+          "mediaType": "application/octet-stream",
+          "length": 1500000
+        }
+      ],
+      "sourceSha3_512": "083a17b3f1b42bcdbd693fade08b34674ed5a86bb32a9d25430ad35d719798b90eb7ce0c4480a8561ea1518665309955967babaf73d8cf717d616f711e405203",
+      "drawBytes": [
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        96
+      ],
+      "pin": "{\"expectedCohortRef\":{\"digestAlgorithm\":\"QV-DIGEST-SHA3-512-v1\",\"digestValue\":\"9d3cbd31962c5d4824d924ca6bcd9f5f2b63a8a5d3d8d381ad1d3e6c35fb245bbdb202e189d7a6a36c263cd3e56838a113b3d98ca5f77e46244542fa20d21153\",\"objectType\":\"custody-cohort\"}}",
+      "capsuleSha3_512": [
+        "caf24a0df6e80cda13a1ccf142a7d81b6d998e02a41672a63d173224d0dfb215a1a90be1990895d3f06b502c01d6e1e8f44beaf275d5961e22c0241852c42e64",
+        "2c30532a4f8e06b463e6ada5f19898476fb178e3d28cea25e402f0c80e75fc72c68ce9ef9cabd18a2429d3bf3af72650a99c3136c2d33de948514e7ea0881b94",
+        "27eb31ef39b04e6490a7fce2e9ca2acbfe15fa078504b2b0ce6627559c26fb81c05caf6f38cc9dfafaa4ce1bd5a36f0fe484e644aa61d9ecbb6059182841fa42",
+        "68977b88a5b30dbd0f63bf68576bbeb1e426f8c482d42bb906f01d1c07e1b17bbfabe94144c34192344e9d9f513ecd3da211d7519692e4440e70e1c65d5df5ea",
+        "d0b5eca8bb7a02bcad6efe295fbbebf7f8db29f6596e8e61504ef65aa2849a90f5a1f35e4e92823f209b2fc6edd12f8e212a40cf119b69a9ffad7eb8d4811052",
+        "bf75e2e24f65a203a5e43af10b6eff6da1dd5341d7845fb75ca336b12199ef5272a270d8ac6f3b5e9f3d2dbd339756db26a00dd1a606b9346490620845c608ca",
+        "4c0e2d2636b7554e656e5d105c2f79b559534a7307b272716e7f31a64f36c5344be39ead684f68ae45182f1e0013c6915a5d0a9556d6e7db64b270f96c464ca3"
+      ],
+      "capsuleBytes": [
+        388146,
+        388146,
+        388146,
+        388146,
+        388146,
+        388146,
+        388018
+      ]
+    },
+    {
+      "caseId": "personal-threshold-3-of-5",
+      "archiveStateProfileId": "QV-PERSONAL-TRANSPARENT-THRESHOLD-v1",
+      "threshold": 3,
+      "capsules": 5,
+      "seedHex": "012f9e52e423270982d03d993383ed1dc95bcfc2f2a7fc22f97ad1e85e13b3ae",
+      "sourceSalt": 2,
+      "entries": [
+        {
+          "logicalName": "recovered.bin",
+          "mediaType": "application/octet-stream",
+          "length": 20000
+        }
+      ],
+      "sourceSha3_512": "ae6dd0397f1ec96bf0b1420fc9327094a976f1579f0e8fdefa77f7538a9fa8409d578ff32a5d71e27dd5504b9f9f62a98e657253538cd83a630d6af9b3c3efc8",
+      "drawBytes": [
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        64
+      ],
+      "pin": "{\"expectedArchiveStateProfileId\":\"QV-PERSONAL-TRANSPARENT-THRESHOLD-v1\",\"expectedCohortRef\":{\"digestAlgorithm\":\"QV-DIGEST-SHA3-512-v1\",\"digestValue\":\"863673acd25e1262560503368da876965150313be3293aea9ec8a7ac65b4ba5b060aa68321652fb3c61c115af9bcf6c3791bd4f555f4606d825c05ff3eb2c78f\",\"objectType\":\"custody-cohort\"}}",
+      "capsuleSha3_512": [
+        "8fc0e6c75e0f909c681cb80bb168e40c35e66a2b22ead70b75e8be83cc97e99cf31830f41d5700d1fd93db7bfe74e6bcad04a019663b27db2315ea39d04f5e11",
+        "c129b31e7ec1e7e013960e54730826f7567495f2516db2fd1d1e3aefa113c3a1ade17ddc7779cc84da71abbb54233eec5783fb5d12838698d8142c93dc94e5db",
+        "e02ed3d2f69f70796b79696f524dd9074d219b632c49d03735ed5f13f2bb0e1ddc35dbe7e5d2e2268129f98cab7c50b11382af2e0ad1e4705cd445ae4c76fe1e",
+        "974d3915acebc7c2e4c8f8d714809525d053a43e851f096c6eee8b30a8778d77802771f004e5ce82a5ebce0279fb80adb685e826c2ab9414ea58e2e6bbd5c2b9",
+        "5f5adff0faa9b2c8182446196ab43a263e3b84c425db7ded6f9144bdacd8687089727cfbf7c44ae1ea0546a282c191168939ec6e071359b87fdcfcbba08b7f7e"
+      ],
+      "capsuleBytes": [
+        19521,
+        19521,
+        19521,
+        19521,
+        19265
+      ]
+    },
+    {
+      "caseId": "inventory-3-of-5",
+      "archiveStateProfileId": "QV-PERSONAL-TRANSPARENT-INVENTORY-v1",
+      "threshold": 3,
+      "capsules": 5,
+      "seedHex": "0faa53f95f5282c9ee920139b62624236cd9fdcc56ccf41611c5e76aa50c99bf",
+      "sourceSalt": 3,
+      "entries": [
+        {
+          "logicalName": "recovered.bin",
+          "mediaType": "application/octet-stream",
+          "length": 20000
+        }
+      ],
+      "sourceSha3_512": "e1beb09d041cd12603101a298750f3c6906f186566f5944da71a85c7f87533da08fcb0aa430203f7ae09b4180ce71bdb243ce2e38bd683d63bda777b95f660a4",
+      "drawBytes": [
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        64
+      ],
+      "pin": "{\"expectedArchiveStateProfileId\":\"QV-PERSONAL-TRANSPARENT-INVENTORY-v1\",\"expectedCohortRef\":{\"digestAlgorithm\":\"QV-DIGEST-SHA3-512-v1\",\"digestValue\":\"25d8c0d69583971dac562a02b62956c1e123ff4484254b3ff6ad473d17a097431e23c639d138eccba61011b4a8a96241dd628dd52c285f3679caa871f5329ef2\",\"objectType\":\"custody-cohort\"}}",
+      "capsuleSha3_512": [
+        "74768d6b8bb06f029b4d30bd884f890837ce8e97dbae09675ac2f0e10da4be412421e5218ceeee78e8f48c8f0694df49c6b1f7c39fbb0c75353b9be203da6e05",
+        "af99c8d65ebb7871051ee97e8f4f9f761153c4cf9740975e35b2c8a3e4a696c1dc7d5d5d072edb54077cdadf96eba7fc7121ad8d087654a2dc4ffb3c2962281b",
+        "4a24193730be91ac0aa36ebf13cb262b58cbf5f515adcc1faeec2031399400128790793dfdde85e8eb224c03d871b42a8e1c5919cf0bcb9ac6ce6e3ed49a6fb7",
+        "6f41c42e2485c561f2f0bef1812ada9414ac27e0022c64059382e444eaa65661b11a885c6f64b8e110adb0ad3eb7d358fb548459b0110bf2f60e7f5a800fb30e",
+        "c82cd400dc199a4815b07c681edb87a9e4af3b5b1366d11bb5cfaefdfb68e35e914fd1c4c9e86622c2196d0c0cca23929ba41d76e6ae8218b0e7653bc029bb82"
+      ],
+      "capsuleBytes": [
+        20210,
+        20210,
+        20210,
+        20210,
+        19954
+      ]
+    },
+    {
+      "caseId": "multi-entry-2-of-4",
+      "archiveStateProfileId": "QV-PERSONAL-MULTI-ENTRY-v1",
+      "threshold": 2,
+      "capsules": 4,
+      "seedHex": "3c3b8ba1dfa3906e42496c81782d3698feb27a126a8b4813c6670ca3fe03068a",
+      "sourceSalt": 4,
+      "entries": [
+        {
+          "logicalName": "a/empty.txt",
+          "mediaType": "text/plain",
+          "length": 0
+        },
+        {
+          "logicalName": "a/notes.txt",
+          "mediaType": "text/plain",
+          "length": 1234
+        },
+        {
+          "logicalName": "z.bin",
+          "mediaType": "application/octet-stream",
+          "length": 9000
+        }
+      ],
+      "sourceSha3_512": "5db337b73b925d6a46dd1e789cf4ac2798d001497fd4abdc38f521b3d509689be1b168dcad0e5668661061bec421a90f1758c1e14d38c8e85cb9b85a51ad966c",
+      "drawBytes": [
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32
+      ],
+      "pin": "{\"expectedArchiveStateProfileId\":\"QV-PERSONAL-MULTI-ENTRY-v1\",\"expectedCohortRef\":{\"digestAlgorithm\":\"QV-DIGEST-SHA3-512-v1\",\"digestValue\":\"923e29c97a577c6305d0c5fbe420b0e15606c0b938d36244cd46c1bf23bfee0a6e291b4491698df55265b5ca1d7f78a448acb63c70f766a33d4a62b4f2d3f7ce\",\"objectType\":\"custody-cohort\"}}",
+      "capsuleSha3_512": [
+        "5e862c4b7e09a6737412bf13427ca38f67efd6e03fd1e502bbdbefeeb8a5bda2a0e33089eaa3d95e5941e7f0b2b696608174cf781bd1c37b47ba53d063fc4ab9",
+        "97032e8d49223a426bb77ed1364aafad45b99df8c89cb1f29b6fa920fb3a05f27e06b17883518394b30332d602b8a1fa92a879bf49165d5c061bab066c4e346e",
+        "0cc18f1284224555fba22fd0dc5cfcc41dca1217b083dab71ee17c5915f8f297c76299ca867bafc3615c2d082b1378e23c8c54af66a23206f472e15889e0e165",
+        "7fdb0fd00bcb7630e7416b2bdc7f01977ae9637dfd4f4690c8e8ccc44f388da8dcaf9eddf5b513401e447513258eff3d2805ac0208a95def294f367e4b7081d0"
+      ],
+      "capsuleBytes": [
+        19383,
+        19383,
+        19383,
+        19383
+      ]
+    }
+  ],
+  "sealedCases": [
+    {
+      "caseId": "sealed-default-2-of-3-self-check",
+      "archiveStateProfileId": "QV-ARCHIVE-STATE-v1",
+      "threshold": 2,
+      "capsules": 3,
+      "seedHex": "9545de2688f69ebc047112aa5156cd0b92e49bfc615210f0a73dffd52486e300",
+      "sourceSalt": 5,
+      "entries": [
+        {
+          "logicalName": "recovered.bin",
+          "mediaType": "application/octet-stream",
+          "length": 5000
+        }
+      ],
+      "sourceSha3_512": "3b52c740249e62dec3427a15ee8d787ada7e58d9d84a3ce9345724a66241d84c53ced622050c7b0bd9e7365edc953771e7429c4505626565a5a4b92dcdbce611",
+      "drawBytes": [
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32
+      ],
+      "recipientSeedsHex": [
+        "d1571e71e09dbb09fc475f5b743baa02fbc6740c262121e77646bd91a966520a8aad30367a347b609d1d8e6be6e125f4b5eec03fed6641ae5484d8560e8e4c2f",
+        "eec7c6e33c161e289b976ab080f16553dde7e62afe5b1f73fb33f0e47ecd81c57e73e7c0476354c21ed11f1d727e20c518bc6bb89daf3f9efd728fa1831a3184",
+        "df1cb3c69201490dc179782daff46f64acbe1b4c14814c439b431937d95802a2b13028d3b90cda1205b4a0cd79223bebca5b5350ee863c74be5e975069a4319e"
+      ],
+      "recipientOfCapsule": [
+        0,
+        1,
+        2
+      ],
+      "recipientPublicKeyDigests": [
+        "d9d220b1d5d5dd43737805184a36007c6945c6d2c714802e6e4fbcd6be643a073814fac4071b514a46e318e431067eaaca073afede0c5735615f3d3e46122658",
+        "79bc59f243ea80ce89673a4f8ea1d2917319204b396263ed187bbcfd0c27e350ca40e4e867392e4a75e544d9c79163508983eb336a258992b0ee79e00cc1a1eb",
+        "d7d10188414e08808eece9fe481bf4854467b1ce47cc1dd21dfeec69a3d4663cc7f0a4060c732eace1dc9c588fb68101b55331f6bfa4a0f38b57c7aa5f579755"
+      ],
+      "selfCheckSeedHex": "e6b3d4ad45a48d967b40c482c850b6d5f9abf89126e85e42d2b0a6a38fe68519edf620f77c3cf3aa90755b7b70401244f7e19100a2138310f1af63197ee1aa34",
+      "selfCheckPublicKeyDigest": "e121ceb3cac34086c57b215d2682e513d393837beaabbf4bed3c788a6395b902e56308fe0cdb0cbab7a1da4e11e1990ed1aea1377f3c936fa19c0e79d651a55e",
+      "paddingFloorClassId": 1,
+      "paddedSizeClassId": 1,
+      "pin": "{\"expectedCohortRef\":{\"digestAlgorithm\":\"QV-DIGEST-SHA3-512-v1\",\"digestValue\":\"3c585ade211c97fa856ca29b8b1e3873d48103f8221f187ec5ec8434a3bf5ac5bf29a895e95c3e463d716222481a86c177914d7e69c107c8dcef9ba0ad082282\",\"objectType\":\"custody-cohort\"}}",
+      "capsuleQvspSha3_512": [
+        "12d55aec4ae975d6ea27cca57b8eb1f2c028c641a79667a0dd45d9272ac209a8856dbb30fc46234bfc0b95655f6c97a6731c9b28d54b979d9afdad50a603a53d",
+        "bb68ebe025ae7eb79acec7edd6a141b702dbb7e24f958fe104e24eaf8678e41e57dc1d08e6fffac0ce74c0c3c6ffdbd16dec9dfb5e9e5d0fdffc1e059bd78483",
+        "f4cc52ec1fdac8a18d3b9c8bb532d2b66be0ce596fb281338330c2cb7198a184a3bba534aa6ae212dd9031e1e535ccf2b1fbe5e2298c4fef96acc0c4fa42dc5c"
+      ],
+      "selfCheckQvspSha3_512": [
+        "7eda8f39b60a7c17db812a9cc5f24a41954be385963f817d9845894c50ffabb91f19941087d23141f1b7e080b44d1e269b7fc3b709913e56ce7f8c3f7fe6d16a",
+        "00d51de799b15b4c92ef0276861985098c88aea342090267041343ddf20e3cc94024c4254e33760d3280365a7a4674ad3037df4390678b5118396313021cbe33",
+        "5628d28c91f2a94cae8a61938c17f17e7023d49bd5cb39f955ff52b2141d0b8415bfd88274784e1a7ff45767a3289dfe6305c7c83b4524f18c33840d8d6c85c2"
+      ],
+      "carrierBytes": [
+        67228,
+        67228,
+        67228
+      ]
+    },
+    {
+      "caseId": "sealed-multi-entry-3-of-5-owner-floor-3",
+      "archiveStateProfileId": "QV-PERSONAL-MULTI-ENTRY-v1",
+      "threshold": 3,
+      "capsules": 5,
+      "seedHex": "56a336505e9bad3b0acf1910be1802f90320bd1c7b6b3e4731e557b80f0a4699",
+      "sourceSalt": 6,
+      "entries": [
+        {
+          "logicalName": "docs/a.txt",
+          "mediaType": "text/plain",
+          "length": 100
+        },
+        {
+          "logicalName": "docs/b.bin",
+          "mediaType": "application/octet-stream",
+          "length": 7000
+        }
+      ],
+      "sourceSha3_512": "2b9503e3d391e2833ab2e25763971ddfb8d0fec16320a1746236773ba4ef9466869c36e99d52181718b074998388542838362afa8dc85088eabfedcda220bb36",
+      "drawBytes": [
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        32,
+        64,
+        32,
+        32,
+        32,
+        32,
+        32
+      ],
+      "recipientSeedsHex": [
+        "ae3ce44cb111fab0155f032bff51dd558e0f8620a816406cfae2d44c659822aba85a9ac04ba501592e20b7992730a31b1cf77249eaa2fd42b32e9f40fa39d818"
+      ],
+      "recipientOfCapsule": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "recipientPublicKeyDigests": [
+        "ad818de7f8e905872abf9418565400a5973743378103f70f2f6b5382d6ce7e603e57d29c9f12796fb5fb29ba7a57f24c929e587e2b2c5133d172eb42ca2b3ea3"
+      ],
+      "paddingFloorClassId": 3,
+      "paddedSizeClassId": 3,
+      "pin": "{\"expectedArchiveStateProfileId\":\"QV-PERSONAL-MULTI-ENTRY-v1\",\"expectedCohortRef\":{\"digestAlgorithm\":\"QV-DIGEST-SHA3-512-v1\",\"digestValue\":\"d5b0b12bb57c0d296814c5ebbe85a7c8b6b9c78879781662735960f75179420d2e3d505c007d737961f3a1f702a002e53649e7bc3e2bb119972fe3ef294ee417\",\"objectType\":\"custody-cohort\"}}",
+      "capsuleQvspSha3_512": [
+        "11e483407d1c9bc89f1d6b15b932de2ca22c3f67acea34413a88bf594245e4b5ebdb522813af66a3ae1d04947793e23a34c95be3a8157e425b9c0cb1b8575a35",
+        "34ee90f329aae8b24f26ae03f2ce4b2555a432c015363ddc72c3b73b9d1d09a9a0350de3bb51e9a1ed5691f61798b1e6160705fbbe4c88f573e66a7adef2ebe3",
+        "de6f3952f6e4279c5c57c85f04d4472e820106082ca272ec25dbc1c0682f731568bce427137640b60857858dc7bbad53ccf62a5852483679cee4536ba0fa563a",
+        "b82977313691b692454ea3d3ea5dcd4846c2ec9d9766733f8160ba5913c1d2721344d3825124c7db95b40c6b7c511d0cd813e36673a13bd684e26e997326f699",
+        "876ce2003b77085e486786cc36ab5b3e0a90d6b9c035f765c0896d1fdf3c10a708db17c3cc744d8ad067d0fef065f93611a36897dc7417b63ae6909693670c76"
+      ],
+      "selfCheckQvspSha3_512": [],
+      "carrierBytes": [
+        1050268,
+        1050268,
+        1050268,
+        1050268,
+        1050268
+      ]
+    }
+  ]
+}

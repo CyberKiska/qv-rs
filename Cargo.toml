@@ -1,36 +1,40 @@
 [workspace]
-members = ["crates/qvault-core", "crates/qvault-cli"]
+members = [
+    "crates/qvault-core",
+    "crates/qvault-cli",
+    "crates/qvault-directory",
+    "crates/qvault-openssl-provider",
+]
 resolver = "2"
 
 [workspace.package]
 edition = "2021"
 license = "GPL-3.0-only"
-version = "0.3.0"
+version = "3.1.0-rc.2"
 
 [workspace.dependencies]
-aes = { version = "0.9.2", default-features = false, features = ["zeroize"] }
-aes-gcm = { version = "0.11.0", default-features = false, features = ["aes", "alloc", "zeroize"] }
-anyhow = "1.0.104"
+aes = { version = "=0.9.4", default-features = false, features = ["zeroize"] }
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+anyhow = "1.0.105"
 base64 = "0.23.1"
-clap = { version = "4.6.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
-crc32fast = "1.5.0"
-ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize"] }
-fips203 = { version = "0.4.3", default-features = false, features = ["ml-kem-1024"] }
-fips204 = { version = "0.4.6", default-features = false, features = ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"] }
-fips205 = { version = "0.4.1", default-features = false, features = ["slh_dsa_shake_128s", "slh_dsa_shake_192s", "slh_dsa_shake_256s", "slh_dsa_shake_256f"] }
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+fips203 = { version = "=0.5.0", default-features = false, features = ["ml-kem-1024"] }
+fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"] }
 getrandom = "0.4.3"
-ghash = { version = "0.6.0", default-features = false, features = ["zeroize"] }
+ghash = { version = "=0.6.0", default-features = false, features = ["zeroize"] }
 hex = "0.4.3"
+# openssl-sys links the reviewed upstream OpenSSL release statically from the install that
+# third_party/openssl/build.sh makes; .cargo/config.toml names it, and the provider's build
+# script and runtime check refuse any other OpenSSL.
+openssl-sys = { version = "=0.9.118" }
+openssl = { version = "=0.10.82", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-sha2 = "0.11.0"
+serde_json = "=1.0.157"
+sha3 = { version = "=0.12.0", default-features = false, features = ["zeroize"] }
 subtle = { version = "2.6.1", default-features = false }
-thiserror = "2.0.20"
-time = { version = "0.3.55", default-features = false, features = ["std", "parsing"] }
-tiny-keccak = { version = "2.0.2", features = ["sha3", "kmac"] }
-zeroize = { version = "1.9.0", features = ["zeroize_derive"] }
-proptest = { version = "=1.11.0", default-features = false, features = ["std"] }
-qvault-core = { path = "crates/qvault-core", version = "=0.3.0" }
+zeroize = { version = "1.9.2", features = ["zeroize_derive"] }
+qvault-core = { path = "crates/qvault-core", version = "=3.1.0-rc.2" }
+qvault-openssl-provider = { path = "crates/qvault-openssl-provider", version = "=3.1.0-rc.2" }
 
 [profile.release]
 opt-level = 3

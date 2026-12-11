@@ -1,892 +1,700 @@
-use fips204::traits::{SerDes as MlDsaSerDes, Verifier as MlDsaVerifier};
-use fips205::traits::{SerDes as SlhDsaSerDes, Verifier as SlhDsaVerifier};
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use std::fmt::{Display, Formatter};
 
-pub use crate::auth::pqkey::{
-    unpack_pqpk, ParsedPqpk, SUITE_ID_ML_DSA_44, SUITE_ID_ML_DSA_65, SUITE_ID_ML_DSA_87,
-    SUITE_ID_SLH_DSA_SHAKE_128S, SUITE_ID_SLH_DSA_SHAKE_192S, SUITE_ID_SLH_DSA_SHAKE_256F,
-    SUITE_ID_SLH_DSA_SHAKE_256S,
+use fips204::traits::{SerDes, Verifier};
+use subtle::ConstantTimeEq;
+
+use crate::archive_objects::signature_input::{
+    read_selected_signature_input, SignatureInput, COMPOSITE_SIGNATURE_SUITE_ID,
+    SIGNATURE_SUITE_ID, SLH_DSA_SIGNATURE_SUITE_ID,
 };
-use crate::auth::{get_signature_suite_info, SignatureCheckResult};
-use crate::bytes::timing_safe_equal;
-use crate::error::{err, Result};
-use crate::hash::{sha3_256, sha3_512};
+use crate::archive_objects::TypedReference;
 
-pub(crate) const MAGIC_QSIG: &[u8; 4] = b"PQSG";
-const MAGIC_TBS: &[u8; 4] = b"QSTB";
-pub(crate) const FILE_HASH_LEN: usize = 64;
-pub(crate) const AUTH_META_DIGEST_LEN: usize = 32;
-pub(crate) const MAX_CONTEXT_BYTES: usize = 255;
-pub(crate) const MAX_SIGNATURE_BYTES: usize = 64 * 1024;
-pub(crate) const MAX_AUTH_METADATA_BYTES: usize = 8 * 1024;
-pub(crate) const MAX_DISPLAY_METADATA_BYTES: usize = 4 * 1024;
-pub(crate) const MAX_SIGNATURE_FILE_BYTES: usize = 128 * 1024;
-pub(crate) const SIG_HASH_ALG_ID_SHA3_512: u8 = 0x01;
-pub(crate) const AUTH_DIGEST_ALG_ID_SHA3_256: u8 = 0x01;
-pub(crate) const SIGNATURE_PROFILE_ID_PQ_DETACHED_PURE_CONTEXT_V2: u8 = 0x01;
-pub(crate) const QSIG_FORMAT_VERSION_MAJOR: u8 = 0x02;
-pub(crate) const QSIG_FORMAT_VERSION_MINOR: u8 = 0x00;
-pub(crate) const QSIG_TBS_VERSION_MAJOR: u8 = 0x02;
-pub(crate) const QSIG_TBS_VERSION_MINOR: u8 = 0x00;
-pub(crate) const SUPPORTED_QSIG_CONTEXT: &[u8] = b"quantum-signer/v2";
-pub(crate) const FP_ALG_ID_SHA3_256: u8 = 0x01;
-const FP_RECORD_LEN: usize = 33;
-pub(crate) const QSIG_FLAG_CTX_PRESENT: u16 = 0x0001;
-pub(crate) const QSIG_FLAG_FILENAME_PRESENT: u16 = 0x0002;
-pub(crate) const QSIG_FLAG_FILESIZE_PRESENT: u16 = 0x0004;
-pub(crate) const QSIG_FLAG_CREATED_AT_PRESENT: u16 = 0x0008;
-const QSIG_KNOWN_FLAGS: u16 = 0x000f;
-pub(crate) const DISPLAY_TAG_FILENAME: u8 = 0x01;
-pub(crate) const DISPLAY_TAG_FILESIZE: u8 = 0x02;
-pub(crate) const DISPLAY_TAG_CREATED_AT: u8 = 0x03;
-pub(crate) const META_TAG_SIGNER_PUBLIC_KEY: u8 = 0x10;
-pub(crate) const META_TAG_SIGNER_FINGERPRINT: u8 = 0x11;
+use super::ml_dsa_87_key::{
+    derive_public_key_reference as derive_ml_dsa_reference,
+    validate_raw_public_key as validate_ml_dsa_public_key,
+    PUBLIC_KEY_BYTES as ML_DSA_PUBLIC_KEY_BYTES,
+};
+use super::slh_dsa_sha2_256s_key::{
+    derive_public_key_reference as derive_slh_dsa_reference,
+    validate_raw_public_key as validate_slh_dsa_public_key,
+    PUBLIC_KEY_BYTES as SLH_DSA_PUBLIC_KEY_BYTES,
+};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QsigMetadata {
-    pub signer_public_key: Option<Vec<u8>>,
-    pub signer_fingerprint_record: Option<Vec<u8>>,
+pub const MAGIC: [u8; 4] = *b"QVSG";
+pub const WRAPPER_VERSION: u16 = 1;
+pub const FORMAT_GENERATION: u16 = 3;
+pub const SUITE_CODE_ML_DSA_87_PURE: u16 = 1;
+pub const SUITE_CODE_SLH_DSA_SHA2_256S_PURE: u16 = 2;
+pub const HEADER_BYTES: usize = 24;
+pub const SIGNATURE_INPUT_MAXIMUM_BYTES: usize = 16_384;
+pub const ML_DSA_87_SIGNATURE_BYTES: usize = 4_627;
+pub const SLH_DSA_SHA2_256S_SIGNATURE_BYTES: usize = 29_792;
+pub const MAXIMUM_BYTES: usize = HEADER_BYTES
+    + SIGNATURE_INPUT_MAXIMUM_BYTES
+    + SLH_DSA_SHA2_256S_SIGNATURE_BYTES
+    + SLH_DSA_PUBLIC_KEY_BYTES;
+pub const SUITE_CODE_COMPOSITE: u16 = 3;
+const COMPOSITE_SIGNATURE_BYTES: usize =
+    ML_DSA_87_SIGNATURE_BYTES + SLH_DSA_SHA2_256S_SIGNATURE_BYTES;
+const COMPOSITE_PUBLIC_KEY_BYTES: usize = ML_DSA_PUBLIC_KEY_BYTES + SLH_DSA_PUBLIC_KEY_BYTES;
+const COMPOSITE_MAXIMUM: usize = HEADER_BYTES
+    + SIGNATURE_INPUT_MAXIMUM_BYTES
+    + COMPOSITE_SIGNATURE_BYTES
+    + COMPOSITE_PUBLIC_KEY_BYTES;
+pub const NATIVE_CONTEXT: &[u8] = &[];
+
+#[derive(Clone, Copy)]
+struct Suite {
+    id: &'static str,
+    public_key_bytes: usize,
+    signature_bytes: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignerFingerprint {
-    pub alg_id: u8,
-    pub digest: [u8; 32],
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedQsig {
-    pub version_major: u8,
-    pub version_minor: u8,
-    pub suite_id: u8,
-    pub hash_alg_id: u8,
-    pub flags: u16,
-    pub file_hash: [u8; 64],
-    pub ctx_bytes: Vec<u8>,
-    pub signature: Vec<u8>,
-    pub metadata: QsigMetadata,
-    pub signer_fingerprint: Option<SignerFingerprint>,
-    pub tbs: Vec<u8>,
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct DisplayMetadataPresence {
-    filename: bool,
-    filesize: bool,
-    created_at: bool,
-}
-
-struct Reader<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
+fn suite_for_code(code: u16) -> Option<Suite> {
+    match code {
+        SUITE_CODE_ML_DSA_87_PURE => Some(Suite {
+            id: SIGNATURE_SUITE_ID,
+            public_key_bytes: ML_DSA_PUBLIC_KEY_BYTES,
+            signature_bytes: ML_DSA_87_SIGNATURE_BYTES,
+        }),
+        SUITE_CODE_SLH_DSA_SHA2_256S_PURE => Some(Suite {
+            id: SLH_DSA_SIGNATURE_SUITE_ID,
+            public_key_bytes: SLH_DSA_PUBLIC_KEY_BYTES,
+            signature_bytes: SLH_DSA_SHA2_256S_SIGNATURE_BYTES,
+        }),
+        SUITE_CODE_COMPOSITE => Some(Suite {
+            id: COMPOSITE_SIGNATURE_SUITE_ID,
+            public_key_bytes: COMPOSITE_PUBLIC_KEY_BYTES,
+            signature_bytes: COMPOSITE_SIGNATURE_BYTES,
+        }),
+        _ => None,
     }
+}
 
-    fn remaining(&self) -> usize {
-        self.bytes.len().saturating_sub(self.offset)
-    }
-
-    fn take(&mut self, len: usize, field: &str) -> Result<&'a [u8]> {
-        let end = self
-            .offset
-            .checked_add(len)
-            .ok_or_else(|| err(format!("Truncated {field}")))?;
-        if end > self.bytes.len() {
-            return Err(err(format!("Truncated {field}")));
+fn key_reference(suite_code: u16, key: &[u8]) -> QsigResult<TypedReference> {
+    let reference = match suite_code {
+        SUITE_CODE_ML_DSA_87_PURE => derive_ml_dsa_reference(key).map(|value| value.reference),
+        SUITE_CODE_SLH_DSA_SHA2_256S_PURE => {
+            derive_slh_dsa_reference(key).map(|value| value.reference)
         }
-        let out = &self.bytes[self.offset..end];
-        self.offset = end;
-        Ok(out)
-    }
-
-    fn u8(&mut self, field: &str) -> Result<u8> {
-        Ok(self.take(1, field)?[0])
-    }
-
-    fn u16le(&mut self, field: &str) -> Result<u16> {
-        let raw = self.take(2, field)?;
-        Ok(u16::from_le_bytes([raw[0], raw[1]]))
-    }
-
-    fn u32le(&mut self, field: &str) -> Result<u32> {
-        let raw = self.take(4, field)?;
-        Ok(u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
-    }
+        _ => return fail(QsigErrorCode::UnsupportedSuite),
+    };
+    reference.map_err(|_| QsigError::new(QsigErrorCode::KeyReferenceMismatch))
 }
 
-pub(crate) fn qsig_suite_name(suite_id: u8) -> Result<&'static str> {
-    Ok(match suite_id {
-        SUITE_ID_ML_DSA_44 => "mldsa-44",
-        SUITE_ID_ML_DSA_65 => "mldsa-65",
-        SUITE_ID_ML_DSA_87 => "mldsa-87",
-        SUITE_ID_SLH_DSA_SHAKE_128S => "slhdsa-shake-128s",
-        SUITE_ID_SLH_DSA_SHAKE_192S => "slhdsa-shake-192s",
-        SUITE_ID_SLH_DSA_SHAKE_256S => "slhdsa-shake-256s",
-        SUITE_ID_SLH_DSA_SHAKE_256F => "slhdsa-shake-256f",
-        _ => {
-            return Err(err(format!(
-                "Unsupported detached PQ signature suiteId: {suite_id}"
-            )))
-        }
-    })
+fn composite_ref(raw: &[u8]) -> QsigResult<TypedReference> {
+    use crate::digest::{
+        digest_hash_frame, HashField,
+        HashFieldValue::{AsciiId, Octets},
+        PUBLIC_KEY_REFERENCE,
+    };
+    if raw.len() != COMPOSITE_PUBLIC_KEY_BYTES {
+        return fail(QsigErrorCode::KeyReferenceMismatch);
+    }
+    let digest = digest_hash_frame(
+        PUBLIC_KEY_REFERENCE,
+        &[
+            HashField {
+                id: 1,
+                value: AsciiId("QV-KEY-OBJECT-GENERATION-1"),
+            },
+            HashField {
+                id: 2,
+                value: AsciiId(COMPOSITE_SIGNATURE_SUITE_ID),
+            },
+            HashField {
+                id: 3,
+                value: AsciiId("ML-DSA-87-SLH-DSA-SHA2-256s-RAW-PK-v1"),
+            },
+            HashField {
+                id: 4,
+                value: Octets(raw),
+            },
+        ],
+    )
+    .map_err(|_| QsigError::new(QsigErrorCode::KeyReferenceMismatch))?;
+    Ok(TypedReference::from_digest("public-key", &digest))
 }
 
-fn decode_metadata_tlv(bytes: &[u8]) -> Result<QsigMetadata> {
-    let mut reader = Reader::new(bytes);
-    let mut signer_public_key = None;
-    let mut signer_fingerprint_record = None;
-    let mut last_tag = 0i32 - 1;
-
-    while reader.remaining() > 0 {
-        let tag = reader.u8("meta.tag")?;
-        let len = usize::from(reader.u16le("meta.len")?);
-        let value = reader.take(len, &format!("meta.tag.{tag}"))?.to_vec();
-
-        if tag == 0 {
-            return Err(err("Invalid zero tag in authMeta"));
+fn checked_key(code: u16, raw: &[u8], input: &SignatureInput) -> QsigResult<()> {
+    if code == SUITE_CODE_COMPOSITE {
+        if composite_ref(raw)? != input.signer_key_ref {
+            return fail(QsigErrorCode::KeyReferenceMismatch);
         }
-        if i32::from(tag) <= last_tag {
-            return Err(err("Non-canonical metadata TLV order"));
-        }
-        last_tag = i32::from(tag);
-
-        match tag {
-            META_TAG_SIGNER_PUBLIC_KEY => signer_public_key = Some(value),
-            META_TAG_SIGNER_FINGERPRINT => signer_fingerprint_record = Some(value),
-            other if other >= 0x80 => {
-                return Err(err(format!("Unknown critical metadata TLV tag: {other}")))
-            }
-            other => return Err(err(format!("Unexpected authMeta tag: {other}"))),
-        }
-    }
-
-    Ok(QsigMetadata {
-        signer_public_key,
-        signer_fingerprint_record,
-    })
-}
-
-fn decode_display_metadata_tlv(bytes: &[u8]) -> Result<DisplayMetadataPresence> {
-    let mut reader = Reader::new(bytes);
-    let mut last_tag = 0i32 - 1;
-    let mut presence = DisplayMetadataPresence::default();
-
-    while reader.remaining() > 0 {
-        let tag = reader.u8("displayMeta.tag")?;
-        let len = usize::from(reader.u16le("displayMeta.len")?);
-        let value = reader.take(len, &format!("displayMeta.tag.{tag}"))?;
-
-        if tag == 0 {
-            return Err(err("Invalid zero tag in displayMeta"));
-        }
-        if i32::from(tag) <= last_tag {
-            return Err(err("Non-canonical displayMeta TLV order"));
-        }
-        last_tag = i32::from(tag);
-
-        match tag {
-            DISPLAY_TAG_FILENAME => {
-                std::str::from_utf8(value).map_err(|error| {
-                    err(format!("Invalid UTF-8 in displayMeta.filename: {error}"))
-                })?;
-                presence.filename = true;
-            }
-            DISPLAY_TAG_FILESIZE => {
-                if value.len() != 8 {
-                    return Err(err("Invalid displayMeta.filesize length"));
-                }
-                presence.filesize = true;
-            }
-            DISPLAY_TAG_CREATED_AT => {
-                validate_display_created_at(value)?;
-                presence.created_at = true;
-            }
-            other if other >= 0x80 => {
-                return Err(err(format!(
-                    "Unknown critical displayMeta TLV tag: {other}"
-                )))
-            }
-            other => return Err(err(format!("Unexpected displayMeta tag: {other}"))),
-        }
-    }
-    Ok(presence)
-}
-
-fn validate_display_created_at(value: &[u8]) -> Result<()> {
-    if value.len() == 8 {
-        return Ok(());
-    }
-    let text = std::str::from_utf8(value)
-        .map_err(|error| err(format!("Invalid UTF-8 in displayMeta.createdAt: {error}")))?;
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Err(err("createdAt is empty"));
-    }
-    OffsetDateTime::parse(trimmed, &Rfc3339).map_err(|_| err("createdAt is not valid ISO-8601"))?;
-    Ok(())
-}
-
-fn validate_display_flags(flags: u16, presence: DisplayMetadataPresence) -> Result<()> {
-    if ((flags & QSIG_FLAG_FILENAME_PRESENT) != 0) != presence.filename {
-        return Err(err("Detached PQ signature filename flag mismatch"));
-    }
-    if ((flags & QSIG_FLAG_FILESIZE_PRESENT) != 0) != presence.filesize {
-        return Err(err("Detached PQ signature filesize flag mismatch"));
-    }
-    if ((flags & QSIG_FLAG_CREATED_AT_PRESENT) != 0) != presence.created_at {
-        return Err(err("Detached PQ signature createdAt flag mismatch"));
-    }
-    Ok(())
-}
-
-fn unpack_signer_fingerprint(record: &[u8]) -> Result<SignerFingerprint> {
-    if record.len() != FP_RECORD_LEN {
-        return Err(err("Invalid signer fingerprint record length"));
-    }
-    let alg_id = record[0];
-    if alg_id != FP_ALG_ID_SHA3_256 {
-        return Err(err(format!(
-            "Unsupported signer fingerprint algorithm: {alg_id}"
-        )));
-    }
-    let mut digest = [0u8; 32];
-    digest.copy_from_slice(&record[1..]);
-    Ok(SignerFingerprint { alg_id, digest })
-}
-
-pub(crate) struct QsigTbsFields<'a> {
-    pub(crate) version_major: u8,
-    pub(crate) version_minor: u8,
-    pub(crate) suite_id: u8,
-    pub(crate) hash_alg_id: u8,
-    pub(crate) signature_profile_id: u8,
-    pub(crate) auth_digest_alg_id: u8,
-    pub(crate) file_hash: &'a [u8; FILE_HASH_LEN],
-    pub(crate) auth_meta_digest: &'a [u8; AUTH_META_DIGEST_LEN],
-}
-
-pub(crate) fn build_qsig_tbs(fields: QsigTbsFields<'_>) -> Vec<u8> {
-    let mut out = Vec::with_capacity(
-        MAGIC_TBS.len() + 8 + fields.file_hash.len() + fields.auth_meta_digest.len(),
-    );
-    out.extend_from_slice(MAGIC_TBS);
-    out.extend_from_slice(&[
-        QSIG_TBS_VERSION_MAJOR,
-        QSIG_TBS_VERSION_MINOR,
-        fields.version_major,
-        fields.version_minor,
-        fields.suite_id,
-        fields.signature_profile_id,
-        fields.hash_alg_id,
-        fields.auth_digest_alg_id,
-    ]);
-    out.extend_from_slice(fields.file_hash);
-    out.extend_from_slice(fields.auth_meta_digest);
-    out
-}
-
-pub fn unpack_qsig(sig_bytes: &[u8]) -> Result<ParsedQsig> {
-    if sig_bytes.len() > MAX_SIGNATURE_FILE_BYTES {
-        return Err(err(format!(
-            "Detached PQ signature exceeds maximum size ({MAX_SIGNATURE_FILE_BYTES} bytes)"
-        )));
-    }
-
-    let mut reader = Reader::new(sig_bytes);
-    if reader.take(4, "magic")? != MAGIC_QSIG {
-        return Err(err("Invalid .qsig magic"));
-    }
-
-    let version_major = reader.u8("versionMajor")?;
-    let version_minor = reader.u8("versionMinor")?;
-    if version_major != QSIG_FORMAT_VERSION_MAJOR {
-        return Err(err(format!(
-            "Unsupported detached PQ signature major version: {version_major}"
-        )));
-    }
-
-    let suite_id = reader.u8("suiteId")?;
-    qsig_suite_name(suite_id)?;
-
-    let signature_profile_id = reader.u8("signatureProfileId")?;
-    if signature_profile_id != SIGNATURE_PROFILE_ID_PQ_DETACHED_PURE_CONTEXT_V2 {
-        return Err(err(format!(
-            "Unsupported detached PQ signature profile: {signature_profile_id}"
-        )));
-    }
-
-    let hash_alg_id = reader.u8("payloadDigestAlgId")?;
-    if hash_alg_id != SIG_HASH_ALG_ID_SHA3_512 {
-        return Err(err(format!(
-            "Unsupported detached PQ signature hashAlgId: {hash_alg_id}"
-        )));
-    }
-
-    let auth_digest_alg_id = reader.u8("authDigestAlgId")?;
-    if auth_digest_alg_id != AUTH_DIGEST_ALG_ID_SHA3_256 {
-        return Err(err(format!(
-            "Unsupported detached PQ signature authDigestAlgId: {auth_digest_alg_id}"
-        )));
-    }
-
-    let flags = reader.u16le("flags")?;
-    if flags & !QSIG_KNOWN_FLAGS != 0 {
-        return Err(err(format!(
-            "Unsupported detached PQ signature flags: {flags}"
-        )));
-    }
-
-    let mut file_hash = [0u8; FILE_HASH_LEN];
-    file_hash.copy_from_slice(reader.take(FILE_HASH_LEN, "payloadDigest")?);
-    let mut auth_meta_digest = [0u8; AUTH_META_DIGEST_LEN];
-    auth_meta_digest.copy_from_slice(reader.take(AUTH_META_DIGEST_LEN, "authMetaDigest")?);
-    let ctx_len = usize::from(reader.u8("ctxLen")?);
-    let reserved = reader.u8("reserved")?;
-    if reserved != 0 {
-        return Err(err("Invalid detached PQ signature reserved field"));
-    }
-    let auth_meta_len = usize::from(reader.u16le("authMetaLen")?);
-    let display_meta_len = usize::from(reader.u16le("displayMetaLen")?);
-    let sig_len = reader.u32le("sigLen")? as usize;
-    if auth_meta_len > MAX_AUTH_METADATA_BYTES {
-        return Err(err(format!(
-            "Detached PQ signature authMetaLen exceeds maximum size ({MAX_AUTH_METADATA_BYTES} bytes)"
-        )));
-    }
-    if display_meta_len > MAX_DISPLAY_METADATA_BYTES {
-        return Err(err(format!(
-            "Detached PQ signature displayMetaLen exceeds maximum size ({MAX_DISPLAY_METADATA_BYTES} bytes)"
-        )));
-    }
-    if sig_len > MAX_SIGNATURE_BYTES {
-        return Err(err(format!(
-            "Detached PQ signature sigLen exceeds maximum size ({MAX_SIGNATURE_BYTES} bytes)"
-        )));
-    }
-
-    let expected_remaining = ctx_len + auth_meta_len + display_meta_len + sig_len;
-    if reader.remaining() != expected_remaining {
-        return Err(err("Invalid detached PQ signature length framing"));
-    }
-
-    let ctx_bytes = reader.take(ctx_len, "ctxBytes")?.to_vec();
-    if ctx_bytes.is_empty() {
-        return Err(err("Detached PQ signature context is required"));
-    }
-    if flags & QSIG_FLAG_CTX_PRESENT == 0 {
-        return Err(err("Detached PQ signature context flag is missing"));
-    }
-    if ctx_bytes != SUPPORTED_QSIG_CONTEXT {
-        return Err(err(format!(
-            "Unsupported detached PQ signature context: {}",
-            String::from_utf8_lossy(&ctx_bytes)
-        )));
-    }
-
-    let auth_meta_bytes = reader.take(auth_meta_len, "authMetaBytes")?;
-    let display_meta_bytes = reader.take(display_meta_len, "displayMetaBytes")?;
-    let signature = reader.take(sig_len, "signature")?.to_vec();
-
-    let recomputed_auth_meta_digest = sha3_256(auth_meta_bytes);
-    if !timing_safe_equal(&recomputed_auth_meta_digest, &auth_meta_digest) {
-        return Err(err("Detached PQ signature authMetaDigest mismatch"));
-    }
-    let metadata = decode_metadata_tlv(auth_meta_bytes)?;
-    if metadata.signer_public_key.is_none() || metadata.signer_fingerprint_record.is_none() {
-        return Err(err(
-            "Detached PQ signature authMeta is missing signer binding",
-        ));
-    }
-    let signer_fingerprint = metadata
-        .signer_fingerprint_record
-        .as_deref()
-        .map(unpack_signer_fingerprint)
-        .transpose()?;
-    if let (Some(public_key), Some(fingerprint)) =
-        (&metadata.signer_public_key, &signer_fingerprint)
-    {
-        if !timing_safe_equal(&sha3_256(public_key), &fingerprint.digest) {
-            return Err(err(
-                "Signer fingerprint does not match signer public key in authMeta",
-            ));
-        }
-    }
-
-    let display_metadata = decode_display_metadata_tlv(display_meta_bytes)?;
-    validate_display_flags(flags, display_metadata)?;
-
-    let tbs = build_qsig_tbs(QsigTbsFields {
-        version_major,
-        version_minor,
-        suite_id,
-        hash_alg_id,
-        signature_profile_id,
-        auth_digest_alg_id,
-        file_hash: &file_hash,
-        auth_meta_digest: &auth_meta_digest,
-    });
-
-    Ok(ParsedQsig {
-        version_major,
-        version_minor,
-        suite_id,
-        hash_alg_id,
-        flags,
-        file_hash,
-        ctx_bytes,
-        signature,
-        metadata,
-        signer_fingerprint,
-        tbs,
-    })
-}
-
-fn verify_by_suite(
-    suite_id: u8,
-    signature: &[u8],
-    message: &[u8],
-    public_key: &[u8],
-    context: &[u8],
-) -> bool {
-    match suite_id {
-        SUITE_ID_ML_DSA_44 => verify_ml_dsa_44(signature, message, public_key, context),
-        SUITE_ID_ML_DSA_65 => verify_ml_dsa_65(signature, message, public_key, context),
-        SUITE_ID_ML_DSA_87 => verify_ml_dsa_87(signature, message, public_key, context),
-        SUITE_ID_SLH_DSA_SHAKE_128S => {
-            verify_slh_dsa_shake_128s(signature, message, public_key, context)
-        }
-        SUITE_ID_SLH_DSA_SHAKE_192S => {
-            verify_slh_dsa_shake_192s(signature, message, public_key, context)
-        }
-        SUITE_ID_SLH_DSA_SHAKE_256S => {
-            verify_slh_dsa_shake_256s(signature, message, public_key, context)
-        }
-        SUITE_ID_SLH_DSA_SHAKE_256F => {
-            verify_slh_dsa_shake_256f(signature, message, public_key, context)
-        }
-        _ => false,
-    }
-}
-
-fn fail_result(error: impl Into<String>, warnings: Vec<String>) -> SignatureCheckResult {
-    SignatureCheckResult {
-        ok: false,
-        family: "archive-approval".to_string(),
-        self_signed: false,
-        bundle_pinned: false,
-        user_pinned: false,
-        signer_pinned: false,
-        name: String::new(),
-        source: String::new(),
-        format: "qsig".to_string(),
-        suite: None,
-        suite_display: None,
-        strong_pq: false,
-        key_source: None,
-        signer_fingerprint_hex: None,
-        signer_label: None,
-        signer: None,
-        error: Some(error.into()),
-        warnings,
-        artifact_id: String::new(),
-        target_type: None,
-        target_ref: None,
-        target_digest: None,
-        transition_index: None,
-        maintenance_purpose_labels: Vec::new(),
-        signature_content_digest_alg: None,
-        signature_content_digest_hex: None,
-        ots_stamped_digest_alg: None,
-        ots_stamped_digest_hex: None,
-        proof_identity_digest_alg: None,
-        proof_identity_digest_hex: None,
-        counted_for_policy: false,
-        signature_bytes: None,
-    }
-}
-
-pub fn verify_qsig_against_bytes(
-    message_bytes: &[u8],
-    qsig_bytes: &[u8],
-    bundle_pq_public_key_file_bytes: Option<&[u8]>,
-    pinned_pq_public_key_file_bytes: Option<&[u8]>,
-) -> Result<SignatureCheckResult> {
-    let parsed = unpack_qsig(qsig_bytes)?;
-    let mut warnings = Vec::new();
-
-    let computed_file_hash = sha3_512(message_bytes);
-    if !timing_safe_equal(&computed_file_hash, &parsed.file_hash) {
-        return Ok(fail_result(
-            "Signed SHA3-512 hash does not match manifest bytes",
-            warnings,
-        ));
-    }
-
-    let mut candidates = Vec::<(Vec<u8>, &'static str)>::new();
-    let mut seen_keys = Vec::<Vec<u8>>::new();
-    let mut add_candidate = |public_key: Option<Vec<u8>>, source: &'static str| {
-        let Some(public_key) = public_key else {
-            return;
-        };
-        if seen_keys
+        let (ml, slh) = raw.split_at(ML_DSA_PUBLIC_KEY_BYTES);
+        for (i, reference) in [key_reference(1, ml)?, key_reference(2, slh)?]
             .iter()
-            .any(|seen| timing_safe_equal(seen, &public_key))
+            .enumerate()
         {
-            return;
-        }
-        seen_keys.push(public_key.clone());
-        candidates.push((public_key, source));
-    };
-
-    let unpack_candidate_key = |pqpk_bytes: Option<&[u8]>,
-                                label: &str,
-                                optional: bool,
-                                warnings: &mut Vec<String>|
-     -> Result<Option<Vec<u8>>> {
-        let Some(pqpk_bytes) = pqpk_bytes else {
-            return Ok(None);
-        };
-        let unpacked = match unpack_pqpk(pqpk_bytes) {
-            Ok(value) => value,
-            Err(error) if optional => {
-                warnings.push(format!(
-                    "{label} could not be parsed as .pqpk and was ignored: {error}"
-                ));
-                return Ok(None);
+            if input.value["componentSignerKeyRefs"][i]["digestValue"] != reference.digest_value {
+                return fail(QsigErrorCode::KeyReferenceMismatch);
             }
-            Err(error) => return Err(error),
-        };
-        if unpacked.suite_id != parsed.suite_id {
-            if !optional {
-                return Err(err(format!("{label} suite does not match this .qsig.")));
-            }
-            warnings.push(format!(
-                "{label} suite does not match this .qsig and was ignored."
-            ));
-            return Ok(None);
         }
-        Ok(Some(unpacked.key_bytes))
-    };
+    } else if key_reference(code, raw)? != input.signer_key_ref {
+        return fail(QsigErrorCode::KeyReferenceMismatch);
+    }
+    Ok(())
+}
 
-    let bundled_key = unpack_candidate_key(
-        bundle_pq_public_key_file_bytes,
-        "Bundled PQ public key",
-        false,
-        &mut warnings,
+const FLAG_EMBEDDED_RAW_PUBLIC_KEY: u16 = 1;
+const KNOWN_FLAGS: u16 = FLAG_EMBEDDED_RAW_PUBLIC_KEY;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QsigErrorCode {
+    FormatInvalid,
+    KeyReferenceMismatch,
+    PurposeContextInvalid,
+    RequestResponseMismatch,
+    ResourceLimit,
+    UnsupportedGeneration,
+    UnsupportedSuite,
+}
+
+impl QsigErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FormatInvalid => "format-invalid",
+            Self::KeyReferenceMismatch => "key-reference-mismatch",
+            Self::PurposeContextInvalid => "purpose-context-invalid",
+            Self::RequestResponseMismatch => "request-response-mismatch",
+            Self::ResourceLimit => "resource-limit",
+            Self::UnsupportedGeneration => "unsupported-generation",
+            Self::UnsupportedSuite => "unsupported-suite",
+        }
+    }
+
+    const fn message(self) -> &'static str {
+        match self {
+            Self::FormatInvalid => "QSIG format is invalid",
+            Self::KeyReferenceMismatch => "QSIG public-key reference does not match",
+            Self::PurposeContextInvalid => "QSIG purpose or authorization context is invalid",
+            Self::RequestResponseMismatch => "QSIG response does not match the outstanding request",
+            Self::ResourceLimit => "QSIG resource limit exceeded",
+            Self::UnsupportedGeneration => "QSIG generation is unsupported",
+            Self::UnsupportedSuite => "QSIG suite is unsupported",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct QsigError {
+    code: QsigErrorCode,
+}
+
+impl QsigError {
+    pub const fn new(code: QsigErrorCode) -> Self {
+        Self { code }
+    }
+
+    pub const fn code(self) -> QsigErrorCode {
+        self.code
+    }
+}
+
+impl Display for QsigError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.code.message())
+    }
+}
+
+impl std::error::Error for QsigError {}
+
+pub type QsigResult<T> = Result<T, QsigError>;
+
+fn fail<T>(code: QsigErrorCode) -> QsigResult<T> {
+    Err(QsigError::new(code))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InspectedQsig {
+    pub authorization: &'static str,
+    pub carrier_bytes: Vec<u8>,
+    pub conforming_bytes_enabled: bool,
+    pub context_mode: &'static str,
+    pub embedded_public_key: Option<Vec<u8>>,
+    pub flags: u16,
+    pub format_generation: u16,
+    pub production_eligible: bool,
+    pub purpose_eligibility: &'static str,
+    pub release_eligible: bool,
+    pub signature: Vec<u8>,
+    pub signature_input: SignatureInput,
+    pub signature_math: &'static str,
+    pub signature_suite: &'static str,
+    pub status: &'static str,
+    pub suite_accepted: bool,
+    pub suite_code: u16,
+    pub wrapper_version: u16,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerificationReport {
+    pub authorization: &'static str,
+    pub conforming_bytes_enabled: bool,
+    pub evidence_time: &'static str,
+    pub mathematical_inspection_performed: bool,
+    pub operationally_enabled: bool,
+    pub production_eligible: bool,
+    pub purpose_eligibility: &'static str,
+    pub release_eligible: bool,
+    pub signature_math: &'static str,
+    pub algorithm_eligibility: &'static str,
+    pub signer_trust: &'static str,
+    pub authorization_decision: &'static str,
+    pub signer_identity: &'static str,
+    pub status: &'static str,
+    pub valid: bool,
+    pub valid_signature_can_authorize: bool,
+    pub verifier_id: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MatchedVerificationReport {
+    pub import_operationally_enabled: bool,
+    pub request_matched: bool,
+    pub request_matching_reference: TypedReference,
+    pub signature_input_bytes_signed_exactly: bool,
+    pub transport_matching_digest_signed_instead: bool,
+    pub verification: VerificationReport,
+}
+
+fn u16be(bytes: &[u8], offset: usize) -> QsigResult<u16> {
+    let value = bytes
+        .get(offset..offset + 2)
+        .ok_or_else(|| QsigError::new(QsigErrorCode::FormatInvalid))?;
+    Ok(u16::from_be_bytes([value[0], value[1]]))
+}
+
+fn u32be(bytes: &[u8], offset: usize) -> QsigResult<usize> {
+    let value = bytes
+        .get(offset..offset + 4)
+        .ok_or_else(|| QsigError::new(QsigErrorCode::FormatInvalid))?;
+    usize::try_from(u32::from_be_bytes([value[0], value[1], value[2], value[3]]))
+        .map_err(|_| QsigError::new(QsigErrorCode::ResourceLimit))
+}
+
+pub fn inspect_qsig(bytes: &[u8]) -> QsigResult<InspectedQsig> {
+    inspect_selected(bytes, None)
+}
+
+fn inspect_selected(bytes: &[u8], selector: Option<&str>) -> QsigResult<InspectedQsig> {
+    let composite = selector == Some(COMPOSITE_SIGNATURE_SUITE_ID);
+    let maximum = if composite {
+        COMPOSITE_MAXIMUM
+    } else {
+        MAXIMUM_BYTES
+    };
+    if bytes.len() > maximum {
+        return fail(QsigErrorCode::ResourceLimit);
+    }
+    if bytes.len() < HEADER_BYTES {
+        return fail(QsigErrorCode::FormatInvalid);
+    }
+    if bytes.get(..MAGIC.len()) != Some(MAGIC.as_slice()) {
+        return fail(QsigErrorCode::UnsupportedGeneration);
+    }
+    let wrapper_version = u16be(bytes, 4)?;
+    let format_generation = u16be(bytes, 6)?;
+    if wrapper_version != WRAPPER_VERSION || format_generation != FORMAT_GENERATION {
+        return fail(QsigErrorCode::UnsupportedGeneration);
+    }
+    let flags = u16be(bytes, 8)?;
+    if flags & !KNOWN_FLAGS != 0 {
+        return fail(QsigErrorCode::FormatInvalid);
+    }
+    let suite_code = u16be(bytes, 10)?;
+    crate::suite_registry::admit(
+        "signature",
+        crate::suite_registry::Selector::Code(suite_code),
+        "verify",
+        selector,
+    )
+    .map_err(|_| QsigError::new(QsigErrorCode::UnsupportedSuite))?;
+    if (suite_code == SUITE_CODE_COMPOSITE) != composite {
+        return fail(QsigErrorCode::UnsupportedSuite);
+    }
+    let suite = suite_for_code(suite_code)
+        .ok_or_else(|| QsigError::new(QsigErrorCode::UnsupportedSuite))?;
+    let signature_input_length = u32be(bytes, 12)?;
+    let signature_length = u32be(bytes, 16)?;
+    let public_key_length = u32be(bytes, 20)?;
+    let has_embedded_key = flags & FLAG_EMBEDDED_RAW_PUBLIC_KEY != 0;
+    if signature_input_length == 0 || signature_input_length > SIGNATURE_INPUT_MAXIMUM_BYTES {
+        return fail(QsigErrorCode::ResourceLimit);
+    }
+    if signature_length != suite.signature_bytes
+        || (has_embedded_key && public_key_length != suite.public_key_bytes)
+        || (!has_embedded_key && public_key_length != 0)
+    {
+        return fail(QsigErrorCode::FormatInvalid);
+    }
+    let expected_length = HEADER_BYTES
+        .checked_add(signature_input_length)
+        .and_then(|length| length.checked_add(signature_length))
+        .and_then(|length| length.checked_add(public_key_length))
+        .ok_or_else(|| QsigError::new(QsigErrorCode::ResourceLimit))?;
+    if expected_length > maximum {
+        return fail(QsigErrorCode::ResourceLimit);
+    }
+    if bytes.len() != expected_length {
+        return fail(QsigErrorCode::FormatInvalid);
+    }
+    let input_end = HEADER_BYTES + signature_input_length;
+    let signature_end = input_end + signature_length;
+    let signature_input = read_selected_signature_input(&bytes[HEADER_BYTES..input_end], selector)
+        .map_err(|error| {
+            QsigError::new(match error.code() {
+                crate::archive_objects::ArchiveObjectErrorCode::ResourceLimit => {
+                    QsigErrorCode::ResourceLimit
+                }
+                crate::archive_objects::ArchiveObjectErrorCode::UnsupportedSuite => {
+                    QsigErrorCode::UnsupportedSuite
+                }
+                _ => QsigErrorCode::PurposeContextInvalid,
+            })
+        })?;
+    if signature_input
+        .value
+        .get("signatureSuite")
+        .and_then(serde_json::Value::as_str)
+        != Some(suite.id)
+    {
+        return fail(QsigErrorCode::UnsupportedSuite);
+    }
+    let signature = bytes[input_end..signature_end].to_vec();
+    let embedded_public_key = if has_embedded_key {
+        let key = bytes[signature_end..].to_vec();
+        checked_key(suite_code, &key, &signature_input)?;
+        Some(key)
+    } else {
+        None
+    };
+    Ok(InspectedQsig {
+        authorization: signature_input.authorization,
+        carrier_bytes: bytes.to_vec(),
+        conforming_bytes_enabled: false,
+        context_mode: signature_input.context_mode,
+        embedded_public_key,
+        flags,
+        format_generation,
+        production_eligible: false,
+        purpose_eligibility: signature_input.purpose_eligibility,
+        release_eligible: false,
+        signature,
+        signature_input,
+        signature_math: "not-evaluated",
+        signature_suite: suite.id,
+        status: "exploratory-disabled",
+        suite_accepted: false,
+        suite_code,
+        wrapper_version,
+    })
+}
+
+pub fn verify_qsig(
+    bytes: &[u8],
+    local_public_key: Option<&[u8]>,
+) -> QsigResult<VerificationReport> {
+    verify_selected(inspect_qsig(bytes)?, local_public_key)
+}
+
+pub fn verify_candidate_composite_qsig(
+    suite_id: &str,
+    bytes: &[u8],
+    local_public_key: Option<&[u8]>,
+) -> QsigResult<VerificationReport> {
+    if suite_id != COMPOSITE_SIGNATURE_SUITE_ID {
+        return fail(QsigErrorCode::UnsupportedSuite);
+    }
+    verify_selected(
+        inspect_selected(bytes, Some(COMPOSITE_SIGNATURE_SUITE_ID))?,
+        local_public_key,
+    )
+}
+
+pub fn inspect_reshare_qsig(suite_id: &str, bytes: &[u8]) -> QsigResult<InspectedQsig> {
+    if !matches!(suite_id, SIGNATURE_SUITE_ID | COMPOSITE_SIGNATURE_SUITE_ID) {
+        return fail(QsigErrorCode::UnsupportedSuite);
+    }
+    inspect_selected(bytes, Some(suite_id))
+}
+
+pub fn verify_reshare_qsig(
+    suite_id: &str,
+    bytes: &[u8],
+    keys: &[u8],
+) -> QsigResult<VerificationReport> {
+    verify_selected(inspect_reshare_qsig(suite_id, bytes)?, Some(keys))
+}
+
+/// Experimental signing requires the exact selector, independently pinned keys, and the canonical request.
+pub fn sign_candidate_composite_qsig(
+    suite_id: &str,
+    message: &[u8],
+    expected_keys: &[u8],
+    ml_key: &qvault_openssl_provider::MlDsa87SigningKey,
+    slh_pkcs8: &[u8],
+) -> QsigResult<Vec<u8>> {
+    if suite_id != COMPOSITE_SIGNATURE_SUITE_ID {
+        return fail(QsigErrorCode::UnsupportedSuite);
+    }
+    let input = read_selected_signature_input(message, Some(COMPOSITE_SIGNATURE_SUITE_ID))
+        .map_err(|_| QsigError::new(QsigErrorCode::PurposeContextInvalid))?;
+    checked_key(SUITE_CODE_COMPOSITE, expected_keys, &input)?;
+    let (ml, slh) = expected_keys.split_at(ML_DSA_PUBLIC_KEY_BYTES);
+    if ml_key.raw_public_key().as_slice() != ml {
+        return fail(QsigErrorCode::KeyReferenceMismatch);
+    }
+    // Verify the exact SLH key against the independently expected key before signing with ML-DSA.
+    let slh_sig = qvault_openssl_provider::sign_slh_dsa_sha2_256s(
+        slh_pkcs8,
+        slh.try_into()
+            .map_err(|_| QsigError::new(QsigErrorCode::KeyReferenceMismatch))?,
+        message,
+    )
+    .map_err(|_| QsigError::new(QsigErrorCode::UnsupportedSuite))?;
+    let ml_sig = ml_key
+        .sign(NATIVE_CONTEXT, message)
+        .map_err(|_| QsigError::new(QsigErrorCode::UnsupportedSuite))?;
+    let signature = [ml_sig, slh_sig].concat();
+    let carrier = encode_signed(SUITE_CODE_COMPOSITE, message, &signature, expected_keys);
+    if !verify_candidate_composite_qsig(suite_id, &carrier, Some(expected_keys))?.valid {
+        return fail(QsigErrorCode::KeyReferenceMismatch);
+    }
+    Ok(carrier)
+}
+
+fn encode_signed(code: u16, message: &[u8], signature: &[u8], raw: &[u8]) -> Vec<u8> {
+    let mut carrier =
+        Vec::with_capacity(HEADER_BYTES + message.len() + signature.len() + raw.len());
+    carrier.extend_from_slice(&MAGIC);
+    for value in [
+        WRAPPER_VERSION,
+        FORMAT_GENERATION,
+        FLAG_EMBEDDED_RAW_PUBLIC_KEY,
+        code,
+    ] {
+        carrier.extend_from_slice(&value.to_be_bytes());
+    }
+    for value in [message.len(), signature.len(), raw.len()] {
+        carrier.extend_from_slice(&(value as u32).to_be_bytes());
+    }
+    for part in [message, signature, raw] {
+        carrier.extend_from_slice(part);
+    }
+    carrier
+}
+
+pub fn sign_reshare_qsig(
+    suite_id: &str,
+    record: &[u8],
+    expected_keys: &[u8],
+    ml: &qvault_openssl_provider::MlDsa87SigningKey,
+    slh_pkcs8: Option<&[u8]>,
+) -> QsigResult<Vec<u8>> {
+    use crate::reshare::{
+        reference_value, validate_record, RESHARE_CONTINUITY_PROFILE_ID,
+        RESHARE_QSIG_RECORD_PROFILE,
+    };
+    use serde_json::{json, Value};
+    if record.len() > SIGNATURE_INPUT_MAXIMUM_BYTES {
+        return fail(QsigErrorCode::ResourceLimit);
+    }
+    let mut record: Value = crate::format::decode_canonical_json(
+        record,
+        crate::format::JsonDecoderLimits {
+            maximum_bytes: SIGNATURE_INPUT_MAXIMUM_BYTES,
+            maximum_depth: 4,
+            maximum_object_members: 8,
+            maximum_array_items: 0,
+            maximum_string_utf8_bytes: 128,
+        },
+    )
+    .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?
+    .value;
+    validate_record(&record, RESHARE_CONTINUITY_PROFILE_ID)
+        .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
+    record["profile"] = RESHARE_QSIG_RECORD_PROFILE.into();
+    let reference = match suite_id {
+        SIGNATURE_SUITE_ID if slh_pkcs8.is_none() && expected_keys == ml.raw_public_key() => {
+            key_reference(1, expected_keys)?
+        }
+        COMPOSITE_SIGNATURE_SUITE_ID if slh_pkcs8.is_some() => composite_ref(expected_keys)?,
+        _ => return fail(QsigErrorCode::UnsupportedSuite),
+    };
+    let mut input = json!({"authorizationContext":{"actionContextRef":null,"policyRef":null,"governanceRootRef":null},
+        "continuityRecord":record, "formatGeneration":3, "purpose":"personal-reshare-continuity","schema":"quantum-vault-signature-input/v3",
+        "signatureSuite":suite_id,"signerKeyRef":reference_value(&reference), "target":record["successor"]["cohortRef"],"version":3});
+    if slh_pkcs8.is_some() {
+        let (m, s) = expected_keys.split_at(ML_DSA_PUBLIC_KEY_BYTES);
+        input["componentSignerKeyRefs"] = json!([
+            reference_value(&key_reference(1, m)?),
+            reference_value(&key_reference(2, s)?)
+        ]);
+    }
+    let message = crate::manifest::jcs::canonicalize_json_to_bytes(&input)
+        .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
+    if let Some(slh) = slh_pkcs8 {
+        return sign_candidate_composite_qsig(suite_id, &message, expected_keys, ml, slh);
+    }
+    read_selected_signature_input(&message, Some(suite_id))
+        .map_err(|_| QsigError::new(QsigErrorCode::PurposeContextInvalid))?;
+    let sig = ml
+        .sign(NATIVE_CONTEXT, &message)
+        .map_err(|_| QsigError::new(QsigErrorCode::UnsupportedSuite))?;
+    Ok(encode_signed(1, &message, &sig, expected_keys))
+}
+
+fn verify_selected(
+    inspected: InspectedQsig,
+    local_public_key: Option<&[u8]>,
+) -> QsigResult<VerificationReport> {
+    let public_key = match (local_public_key, inspected.embedded_public_key.as_deref()) {
+        (None, Some(embedded)) => embedded.to_vec(),
+        (None, None) => return fail(QsigErrorCode::KeyReferenceMismatch),
+        (Some(local), embedded) => {
+            if local.len()
+                != suite_for_code(inspected.suite_code)
+                    .expect("inspected suite")
+                    .public_key_bytes
+            {
+                return fail(QsigErrorCode::KeyReferenceMismatch);
+            }
+            if embedded.is_some_and(|value| value != local) {
+                return fail(QsigErrorCode::KeyReferenceMismatch);
+            }
+            local.to_vec()
+        }
+    };
+    checked_key(
+        inspected.suite_code,
+        &public_key,
+        &inspected.signature_input,
     )?;
-    add_candidate(
-        parsed.metadata.signer_public_key.clone(),
-        "embedded-signature-key",
-    );
-    let pinned_key = unpack_candidate_key(
-        pinned_pq_public_key_file_bytes,
-        "Pinned PQ signer key",
-        true,
-        &mut warnings,
-    )?;
-    add_candidate(pinned_key.clone(), "user-pqpk");
-
-    let suite = qsig_suite_name(parsed.suite_id)?;
-    let suite_info = get_signature_suite_info(suite)?;
-    if let Some(bundled_key) = bundled_key {
-        if !verify_by_suite(
-            parsed.suite_id,
-            &parsed.signature,
-            &parsed.tbs,
-            &bundled_key,
-            &parsed.ctx_bytes,
-        ) {
-            return Ok(fail_result(
-                "PQ signature did not verify with bundled public key",
-                warnings,
-            ));
+    let message = &inspected.signature_input.canonical_bytes;
+    let (valid, verifier_id) = match inspected.suite_code {
+        SUITE_CODE_ML_DSA_87_PURE => (
+            verify_ml(&public_key, message, &inspected.signature)?,
+            "rust-fips204-0.5.0-ml-dsa-87-pure-empty-context",
+        ),
+        SUITE_CODE_SLH_DSA_SHA2_256S_PURE => (
+            verify_slh(&public_key, message, &inspected.signature)?,
+            "rust-openssl-3.5.10-slh-dsa-sha2-256s-pure-empty-context",
+        ),
+        SUITE_CODE_COMPOSITE => {
+            let (ml, slh) = public_key.split_at(ML_DSA_PUBLIC_KEY_BYTES);
+            let (ml_sig, slh_sig) = inspected.signature.split_at(ML_DSA_87_SIGNATURE_BYTES);
+            let first = verify_ml(ml, message, ml_sig);
+            let second = verify_slh(slh, message, slh_sig);
+            (first? & second?, "rust-fips204-openssl-slh-dsa-composite")
         }
-
-        let user_pinned = pinned_key
-            .as_ref()
-            .map(|key| timing_safe_equal(key, &bundled_key))
-            .unwrap_or(false);
-        if pinned_key.is_some() && !user_pinned {
-            warnings.push("Pinned PQ signer key did not match the bundled signer key.".to_string());
-        }
-
-        let computed_fp = sha3_256(&bundled_key);
-        if let Some(parsed_fp) = &parsed.signer_fingerprint {
-            if !timing_safe_equal(&parsed_fp.digest, &computed_fp) {
-                warnings.push(
-                    "Signer fingerprint in .qsig metadata does not match the bundled verification key."
-                        .to_string(),
-                );
-            }
-        }
-        let computed_fp_hex = hex::encode(computed_fp);
-        return Ok(SignatureCheckResult {
-            ok: true,
-            family: "archive-approval".to_string(),
-            self_signed: false,
-            bundle_pinned: true,
-            user_pinned,
-            signer_pinned: true,
-            name: String::new(),
-            source: String::new(),
-            format: "qsig".to_string(),
-            suite: Some(suite.to_string()),
-            suite_display: Some(suite_info.display_name.to_string()),
-            strong_pq: suite_info.strong_pq,
-            key_source: Some("bundle-pqpk".to_string()),
-            signer_fingerprint_hex: Some(computed_fp_hex.clone()),
-            signer_label: Some(computed_fp_hex),
-            signer: None,
-            error: None,
-            warnings,
-            artifact_id: String::new(),
-            target_type: None,
-            target_ref: None,
-            target_digest: None,
-            transition_index: None,
-            maintenance_purpose_labels: Vec::new(),
-            signature_content_digest_alg: None,
-            signature_content_digest_hex: None,
-            ots_stamped_digest_alg: None,
-            ots_stamped_digest_hex: None,
-            proof_identity_digest_alg: None,
-            proof_identity_digest_hex: None,
-            counted_for_policy: false,
-            signature_bytes: Some(qsig_bytes.to_vec()),
-        });
-    }
-
-    if candidates.is_empty() {
-        return Ok(fail_result(
-            "No verification key available (.pqpk not provided and no embedded signer key)",
-            warnings,
-        ));
-    }
-
-    let verified_candidate = candidates
-        .iter()
-        .find(|(public_key, _)| {
-            verify_by_suite(
-                parsed.suite_id,
-                &parsed.signature,
-                &parsed.tbs,
-                public_key,
-                &parsed.ctx_bytes,
-            )
-        })
-        .cloned();
-
-    let Some((verified_key, key_source)) = verified_candidate else {
-        return Ok(fail_result("PQ signature verification failed", warnings));
+        _ => return fail(QsigErrorCode::UnsupportedSuite),
     };
+    Ok(VerificationReport {
+        authorization: inspected.authorization,
+        conforming_bytes_enabled: false,
+        evidence_time: "not-evaluated",
+        mathematical_inspection_performed: true,
+        operationally_enabled: false,
+        production_eligible: false,
+        purpose_eligibility: inspected.purpose_eligibility,
+        release_eligible: false,
+        signature_math: if valid { "valid" } else { "invalid" },
+        algorithm_eligibility: "not-evaluated",
+        signer_trust: "not-evaluated",
+        authorization_decision: "not-evaluated",
+        signer_identity: "unanchored",
+        status: "exploratory-disabled",
+        valid,
+        valid_signature_can_authorize: false,
+        verifier_id,
+    })
+}
 
-    let user_pinned = pinned_key
-        .as_ref()
-        .map(|key| timing_safe_equal(key, &verified_key))
-        .unwrap_or(false);
-    if pinned_key.is_some() && !user_pinned {
-        warnings.push("Pinned PQ signer key did not match this verified signature.".to_string());
+fn verify_ml(raw: &[u8], message: &[u8], signature: &[u8]) -> QsigResult<bool> {
+    let key = validate_ml_dsa_public_key(raw)
+        .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
+    let key = fips204::ml_dsa_87::PublicKey::try_from_bytes(key)
+        .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
+    let signature = signature
+        .try_into()
+        .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
+    Ok(key.verify(message, signature, NATIVE_CONTEXT))
+}
+
+fn verify_slh(raw: &[u8], message: &[u8], signature: &[u8]) -> QsigResult<bool> {
+    let key = validate_slh_dsa_public_key(raw)
+        .map_err(|_| QsigError::new(QsigErrorCode::FormatInvalid))?;
+    qvault_openssl_provider::verify_slh_dsa_sha2_256s(&key, message, signature)
+        .map_err(|_| QsigError::new(QsigErrorCode::UnsupportedSuite))
+}
+
+pub fn verify_matched_qsig_response(
+    bytes: &[u8],
+    outstanding_signature_input: &[u8],
+    local_public_key: Option<&[u8]>,
+) -> QsigResult<MatchedVerificationReport> {
+    if outstanding_signature_input.len() > SIGNATURE_INPUT_MAXIMUM_BYTES {
+        return fail(QsigErrorCode::ResourceLimit);
     }
-    if key_source == "embedded-signature-key" && !user_pinned {
-        warnings.push(
-            "Using signer public key embedded in .qsig; verification succeeded but signer identity is not pinned."
-                .to_string(),
+    if outstanding_signature_input.is_empty() {
+        return fail(QsigErrorCode::PurposeContextInvalid);
+    }
+    let inspected = inspect_qsig(bytes)?;
+    if outstanding_signature_input.len() != inspected.signature_input.canonical_bytes.len()
+        || !bool::from(
+            outstanding_signature_input.ct_eq(inspected.signature_input.canonical_bytes.as_slice()),
+        )
+    {
+        return fail(QsigErrorCode::RequestResponseMismatch);
+    }
+    let request_matching_reference = inspected.signature_input.request_matching_reference.clone();
+    let verification = verify_qsig(&inspected.carrier_bytes, local_public_key)?;
+    Ok(MatchedVerificationReport {
+        import_operationally_enabled: false,
+        request_matched: true,
+        request_matching_reference,
+        signature_input_bytes_signed_exactly: true,
+        transport_matching_digest_signed_instead: false,
+        verification,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn framing_constants_are_exact_and_nonprototype() {
+        assert_eq!(MAGIC, *b"QVSG");
+        assert_ne!(MAGIC, *b"PQSG");
+        assert_eq!(WRAPPER_VERSION, 1);
+        assert_eq!(FORMAT_GENERATION, 3);
+        assert_eq!(SUITE_CODE_ML_DSA_87_PURE, 1);
+        assert_eq!(SUITE_CODE_SLH_DSA_SHA2_256S_PURE, 2);
+        assert!(NATIVE_CONTEXT.is_empty());
+        assert_eq!(MAXIMUM_BYTES, 46_264);
+    }
+
+    #[test]
+    fn short_oversize_and_wrong_generation_fail_before_body_use() {
+        assert_eq!(
+            inspect_qsig(&[0_u8; HEADER_BYTES - 1])
+                .expect_err("short")
+                .code(),
+            QsigErrorCode::FormatInvalid
+        );
+        assert_eq!(
+            inspect_qsig(&vec![0_u8; MAXIMUM_BYTES + 1])
+                .expect_err("oversize")
+                .code(),
+            QsigErrorCode::ResourceLimit
+        );
+        let mut header = [0_u8; HEADER_BYTES];
+        header[..4].copy_from_slice(b"PQSG");
+        assert_eq!(
+            inspect_qsig(&header).expect_err("prototype").code(),
+            QsigErrorCode::UnsupportedGeneration
         );
     }
-
-    let computed_fp = sha3_256(&verified_key);
-    if let Some(parsed_fp) = &parsed.signer_fingerprint {
-        if !timing_safe_equal(&parsed_fp.digest, &computed_fp) {
-            warnings.push(
-                "Signer fingerprint in .qsig metadata does not match the verification key."
-                    .to_string(),
-            );
-        }
-    }
-    let computed_fp_hex = hex::encode(computed_fp);
-    let self_signed = key_source == "embedded-signature-key" && !user_pinned;
-    Ok(SignatureCheckResult {
-        ok: true,
-        family: "archive-approval".to_string(),
-        self_signed,
-        bundle_pinned: false,
-        user_pinned,
-        signer_pinned: user_pinned,
-        name: String::new(),
-        source: String::new(),
-        format: "qsig".to_string(),
-        suite: Some(suite.to_string()),
-        suite_display: Some(suite_info.display_name.to_string()),
-        strong_pq: suite_info.strong_pq,
-        key_source: Some(key_source.to_string()),
-        signer_fingerprint_hex: Some(computed_fp_hex.clone()),
-        signer_label: Some(computed_fp_hex),
-        signer: None,
-        error: None,
-        warnings,
-        artifact_id: String::new(),
-        target_type: None,
-        target_ref: None,
-        target_digest: None,
-        transition_index: None,
-        maintenance_purpose_labels: Vec::new(),
-        signature_content_digest_alg: None,
-        signature_content_digest_hex: None,
-        ots_stamped_digest_alg: None,
-        ots_stamped_digest_hex: None,
-        proof_identity_digest_alg: None,
-        proof_identity_digest_hex: None,
-        counted_for_policy: false,
-        signature_bytes: Some(qsig_bytes.to_vec()),
-    })
-}
-
-fn verify_ml_dsa_44(signature: &[u8], message: &[u8], public_key: &[u8], context: &[u8]) -> bool {
-    if signature.len() != fips204::ml_dsa_44::SIG_LEN
-        || public_key.len() != fips204::ml_dsa_44::PK_LEN
-    {
-        return false;
-    }
-    let Ok(sig) = <[u8; fips204::ml_dsa_44::SIG_LEN]>::try_from(signature) else {
-        return false;
-    };
-    let Ok(pk_bytes) = <[u8; fips204::ml_dsa_44::PK_LEN]>::try_from(public_key) else {
-        return false;
-    };
-    let Ok(pk) = fips204::ml_dsa_44::PublicKey::try_from_bytes(pk_bytes) else {
-        return false;
-    };
-    pk.verify(message, &sig, context)
-}
-
-fn verify_ml_dsa_65(signature: &[u8], message: &[u8], public_key: &[u8], context: &[u8]) -> bool {
-    if signature.len() != fips204::ml_dsa_65::SIG_LEN
-        || public_key.len() != fips204::ml_dsa_65::PK_LEN
-    {
-        return false;
-    }
-    let Ok(sig) = <[u8; fips204::ml_dsa_65::SIG_LEN]>::try_from(signature) else {
-        return false;
-    };
-    let Ok(pk_bytes) = <[u8; fips204::ml_dsa_65::PK_LEN]>::try_from(public_key) else {
-        return false;
-    };
-    let Ok(pk) = fips204::ml_dsa_65::PublicKey::try_from_bytes(pk_bytes) else {
-        return false;
-    };
-    pk.verify(message, &sig, context)
-}
-
-fn verify_ml_dsa_87(signature: &[u8], message: &[u8], public_key: &[u8], context: &[u8]) -> bool {
-    if signature.len() != fips204::ml_dsa_87::SIG_LEN
-        || public_key.len() != fips204::ml_dsa_87::PK_LEN
-    {
-        return false;
-    }
-    let Ok(sig) = <[u8; fips204::ml_dsa_87::SIG_LEN]>::try_from(signature) else {
-        return false;
-    };
-    let Ok(pk_bytes) = <[u8; fips204::ml_dsa_87::PK_LEN]>::try_from(public_key) else {
-        return false;
-    };
-    let Ok(pk) = fips204::ml_dsa_87::PublicKey::try_from_bytes(pk_bytes) else {
-        return false;
-    };
-    pk.verify(message, &sig, context)
-}
-
-fn verify_slh_dsa_shake_128s(
-    signature: &[u8],
-    message: &[u8],
-    public_key: &[u8],
-    context: &[u8],
-) -> bool {
-    if signature.len() != fips205::slh_dsa_shake_128s::SIG_LEN
-        || public_key.len() != fips205::slh_dsa_shake_128s::PK_LEN
-    {
-        return false;
-    }
-    let Ok(sig) = <[u8; fips205::slh_dsa_shake_128s::SIG_LEN]>::try_from(signature) else {
-        return false;
-    };
-    let Ok(pk_bytes) = <[u8; fips205::slh_dsa_shake_128s::PK_LEN]>::try_from(public_key) else {
-        return false;
-    };
-    let Ok(pk) = fips205::slh_dsa_shake_128s::PublicKey::try_from_bytes(&pk_bytes) else {
-        return false;
-    };
-    pk.verify(message, &sig, context)
-}
-
-fn verify_slh_dsa_shake_192s(
-    signature: &[u8],
-    message: &[u8],
-    public_key: &[u8],
-    context: &[u8],
-) -> bool {
-    if signature.len() != fips205::slh_dsa_shake_192s::SIG_LEN
-        || public_key.len() != fips205::slh_dsa_shake_192s::PK_LEN
-    {
-        return false;
-    }
-    let Ok(sig) = <[u8; fips205::slh_dsa_shake_192s::SIG_LEN]>::try_from(signature) else {
-        return false;
-    };
-    let Ok(pk_bytes) = <[u8; fips205::slh_dsa_shake_192s::PK_LEN]>::try_from(public_key) else {
-        return false;
-    };
-    let Ok(pk) = fips205::slh_dsa_shake_192s::PublicKey::try_from_bytes(&pk_bytes) else {
-        return false;
-    };
-    pk.verify(message, &sig, context)
-}
-
-fn verify_slh_dsa_shake_256s(
-    signature: &[u8],
-    message: &[u8],
-    public_key: &[u8],
-    context: &[u8],
-) -> bool {
-    if signature.len() != fips205::slh_dsa_shake_256s::SIG_LEN
-        || public_key.len() != fips205::slh_dsa_shake_256s::PK_LEN
-    {
-        return false;
-    }
-    let Ok(sig) = <[u8; fips205::slh_dsa_shake_256s::SIG_LEN]>::try_from(signature) else {
-        return false;
-    };
-    let Ok(pk_bytes) = <[u8; fips205::slh_dsa_shake_256s::PK_LEN]>::try_from(public_key) else {
-        return false;
-    };
-    let Ok(pk) = fips205::slh_dsa_shake_256s::PublicKey::try_from_bytes(&pk_bytes) else {
-        return false;
-    };
-    pk.verify(message, &sig, context)
-}
-
-fn verify_slh_dsa_shake_256f(
-    signature: &[u8],
-    message: &[u8],
-    public_key: &[u8],
-    context: &[u8],
-) -> bool {
-    if signature.len() != fips205::slh_dsa_shake_256f::SIG_LEN
-        || public_key.len() != fips205::slh_dsa_shake_256f::PK_LEN
-    {
-        return false;
-    }
-    let Ok(sig) = <[u8; fips205::slh_dsa_shake_256f::SIG_LEN]>::try_from(signature) else {
-        return false;
-    };
-    let Ok(pk_bytes) = <[u8; fips205::slh_dsa_shake_256f::PK_LEN]>::try_from(public_key) else {
-        return false;
-    };
-    let Ok(pk) = fips205::slh_dsa_shake_256f::PublicKey::try_from_bytes(&pk_bytes) else {
-        return false;
-    };
-    pk.verify(message, &sig, context)
 }

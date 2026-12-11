@@ -1,0 +1,347 @@
+{
+  "inventoryCorpus": {
+    "format": "quantum-vault-v31-inventory-corpus/v1",
+    "path": "docs/schema/corpus/v3/m2/inventory/index.json",
+    "sha3_512": "1007953872f744c9c6a72380cfce438768039225beaffb564b8ad6bfbf8246ab9b0bf47643707ff1b1d9a20f8896d22e763f61572cc596cdcc6c6060b4f67497",
+    "status": "exploratory-disabled"
+  },
+  "personalReshareCorpus": {
+    "format": "quantum-vault-v31-personal-reshare-corpus/v1",
+    "path": "docs/schema/corpus/v3/m2/personal-reshare/index.json",
+    "sha3_512": "82bd9ff6bf96554ee06f9fd437a59e69d7cf63ad3532d480dc3f6214a88bd45cf46877111ed6b863eb8111e8a64f8ff15da8c6e07eeb8f19913bb1847950006c",
+    "status": "exploratory-disabled"
+  },
+  "multiEntryCorpus": {
+    "format": "quantum-vault-v31-multi-entry-corpus/v1",
+    "path": "docs/schema/corpus/v3/m2/multi-entry/index.json",
+    "sha3_512": "48968fc36318b7d59e8dd062810d719318b0a81629ef4cb98656dc8cd5f126787d8bbc9ee1b127816c60c330e319921a0378130445102d4fb0457748dfce5ef3",
+    "status": "exploratory-disabled"
+  },
+  "personalThresholdCorpus": {
+    "format": "quantum-vault-v31-personal-threshold-corpus/v1",
+    "path": "docs/schema/corpus/v3/m2/personal-threshold/index.json",
+    "sha3_512": "24b80ae5ac0b4b4f83409091a76ef05a1f18618263a6f50ba762988af1c2a5ea5bcaeee326b782010b941dc79fac3baa8bd3ebd1db3fc6e1f09f10005064aa74",
+    "status": "exploratory-disabled"
+  },
+  "deepArchiveCorpus": {
+    "format": "quantum-vault-v31-deep-archive-corpus/v1",
+    "path": "docs/schema/corpus/v3/m2/deep-archive/index.json",
+    "sha3_512": "66d39e061302ec3d5e9d2348af20979cefaded86dc4ba6eb8e2f46d394647a0a4daa6fc7ccde3de71d1bb845514e31287a6a6da32939ef2ff661095f8d7b8b76",
+    "status": "exploratory-disabled"
+  },
+  "m2RecoveryIntentCorpus": {
+    "format": "quantum-vault-v3-m2-recovery-intent/v1",
+    "path": "docs/schema/corpus/v3/m2/recovery-intent/index.json",
+    "sha3_512": "eefad070a7f77312fbf7861d5030b13f5d179a5182d107e9bf9ca1766eb4af7a317bd5ba42a75428bab0b38a0d20f8cde2b8bb9de4495ae38359c679badfa1a2",
+    "status": "exploratory-disabled"
+  },
+  "format": "quantum-vault-v3-corpus-index/v1",
+  "status": "partial-proposed-disabled-vectors",
+  "preimageVectorIndexPath": "docs/schema/corpus/v3/preimages/index.json",
+  "compositionKat": {
+    "format": "quantum-vault-v3-crypto-suite-composition-kat/v1",
+    "path": "docs/schema/corpus/v3/crypto-suite/composition.kat.json",
+    "sha3_512": "d3c1b550dc95103fb6f2be460607e1f9f5f1f14ce0c0768a68f1dee1bb3b1becad70f3e56534e178ce819ca6b1850707dc3eee68279d59c24b01932d21ef7e05",
+    "status": "proposed-disabled-public-test-data"
+  },
+  "keyObjectKat": {
+    "format": "quantum-vault-v3-ml-kem-1024-key-kat/v1",
+    "path": "docs/schema/corpus/v3/key-objects/ml-kem-1024.kat.json",
+    "sha3_512": "8804ae32ff50a4ab459aca10da225977f4229403fa215240fcc135bdf5cd7961b466311abd022ecd6955419cdf0ebdc1cc9856972c2acc2d02ed31758a6f59d7",
+    "status": "proposed-disabled-public-test-data"
+  },
+  "providerKat": {
+    "format": "quantum-vault-v3-provider-public-kat-corpus/v1",
+    "path": "docs/schema/corpus/v3/providers/public-kats.json",
+    "sha3_512": "cc3aa503b342eff990cccfface6d44e85383b0274d331b64290737265bb28eb38e4a1835ad512c056674e08962f107b850716cea2e366c808a526afab281560f",
+    "status": "proposed-disabled-public-test-data"
+  },
+  "qsigCorpus": {
+    "format": "quantum-vault-v3-qsig-vector/v1",
+    "path": "docs/schema/corpus/v3/vectors/qsig/ml-dsa-87-node-24.20.0.json",
+    "sha3_512": "e0a60330f853803e3518bbe4b60280116db5a928c11d3ceda10d99e240070deee3d2672ec1b93dae26226a11abc315f89ff5d2ad9aabc2143abc113b9b54dbab",
+    "status": "proposed-disabled-public-verification-vector"
+  },
+  "qsigSlhDsaCorpus": {
+    "format": "quantum-vault-v3-qsig-vector/v1",
+    "path": "docs/schema/corpus/v3/vectors/qsig/slh-dsa-sha2-256s-noble-0.7.0.json",
+    "sha3_512": "ebd2e3a985f45e1374df1aad8f684bd4adb47a564b8f773672af03b3198610e4ed126ff27e24d88a2dd8b0437efb8a582507974c44031c8a2226e15b73883f17",
+    "status": "proposed-disabled-public-verification-vector"
+  },
+  "formatDecoderCorpus": {
+    "format": "quantum-vault-v3-format-decoder-corpus/v1",
+    "path": "docs/schema/corpus/v3/vectors/format-decoder.json",
+    "sha3_512": "91954fc7e119b88dffbd5a385184f3f34cf52b5243aaaf6288690197bc51b35e99be1a96ef6b067b04e7440308553cf5bf48feb2dc3d26c3c6167ec57069ab57",
+    "status": "proposed-disabled-public-test-data"
+  },
+  "merkleCorpus": {
+    "format": "quantum-vault-v3-cohort-merkle-corpus/v1",
+    "path": "docs/schema/corpus/v3/vectors/merkle/cohort-merkle.json",
+    "sha3_512": "900e38ee30d035e411f42b90ef88eeac69ca4a9e729727651cc071620b768378371dc153a45ccfe9d7c10d12fc811b57f22e811f6896012d904747f854baa66f",
+    "status": "proposed-disabled-public-test-data"
+  },
+  "m2CreationKat": {
+    "format": "quantum-vault-v31-creation-kat/v1",
+    "path": "docs/schema/corpus/v3/m2/creation/kits.kat.json",
+    "sha3_512": "74be01ca077e6240cabc93fea65aabdd4de6c2cc3cfe363704958f03cf072f8a99736d52a9b7a627a7ac72729bf95e7717cece85a9df49301565f49a87619936",
+    "status": "exploratory-disabled"
+  },
+  "m2MathematicsKat": {
+    "format": "quantum-vault-v3-m2-mathematics-kat/v1",
+    "path": "docs/schema/corpus/v3/m2/mathematics.kat.json",
+    "sha3_512": "34db047000d2a2581edb08e6560cfa73c1651c271339f36d88f220799b3937a41f7c1f81adb2b5367271d710e1cf3115d9d9234dee80804f52a5869301363ef1",
+    "status": "proposed-disabled-reference-vectors-not-independent-evidence"
+  },
+  "m2LocalSpoolContextKat": {
+    "format": "quantum-vault-v3-m2-local-spool-context-kat/v1",
+    "path": "docs/schema/corpus/v3/m2/local-spool-contexts.kat.json",
+    "sha3_512": "0b33f3d4f24992a22473b9068c9964a7a10cc7e0a1f9e91866f0a7023312f1f3f8607684512574bde74b06d9ceacb4683ce6e84d1affa9e6c1b7d597131100a2",
+    "status": "proposed-disabled-public-test-constants-not-independent-evidence"
+  },
+  "m2ProviderPreflightKat": {
+    "format": "quantum-vault-v3-m2-provider-preflight-kat/v1",
+    "path": "docs/schema/corpus/v3/m2/provider-preflight.kat.json",
+    "sha3_512": "4a72e04b105954f91451d2b8b6a345a9243a5b491abc4d6c86b1b6c07ce1a4fbce32c15a5f4dae3813580d934f57e64fead0fdec8398c79bae2ca181fd07504e",
+    "status": "exploratory-disabled-public-test-data"
+  },
+  "m2SealedCarrierContextKat": {
+    "format": "quantum-vault-v3-m2-sealed-carrier-context-kat/v1",
+    "path": "docs/schema/corpus/v3/m2/sealed-carrier-contexts.kat.json",
+    "sha3_512": "263bebbf8922a387c79e3f7a27779258610f897bfbd50723321ec31e15cf13834be33b80862ccdc3c7747b3292a5c2e699101e288974f8d344b066e78d9dbdd8",
+    "status": "proposed-disabled-reference-vectors-not-independent-evidence"
+  },
+  "m2QencRecordCorpus": {
+    "format": "quantum-vault-v3-qenc-record-kat/v1",
+    "path": "docs/schema/corpus/v3/m2/qenc-records/index.json",
+    "sha3_512": "e5aac91df5292e5e0bdcb58d382acc451fdc917647b1a78bbee728d3d072128bd848f549edea70958964b54be5c5c16daa059ce203ebfbd971b0fc288df5a366",
+    "status": "proposed-disabled-reference-vectors-not-independent-evidence"
+  },
+  "m2StructuralReaderCorpus": {
+    "format": "quantum-vault-v3-m2-structural-readers/v1",
+    "path": "docs/schema/corpus/v3/m2/structural-readers/index.json",
+    "sha3_512": "7c011ec8608877a7478073402088bf289c833c5ea2c1651968dbc40809b392eed0b70f0bf83786ffd3bab24519d00204627d31eb9876a21f4ddbda8f7bc08f69",
+    "status": "exploratory-disabled"
+  },
+  "m2QvclGraphCorpus": {
+    "format": "quantum-vault-v3-m2-qvcl-graph/v1",
+    "path": "docs/schema/corpus/v3/m2/qvcl-graph/index.json",
+    "sha3_512": "008d3c040e7ca1ea5e17e2a7e24f01df37d1dfd61e9a49d4022a7c906ad09de81d9abd7861fae219081e9189e241a35db16f5041661a631b8048ad9fe3be4c83",
+    "status": "exploratory-disabled"
+  },
+  "m2QvicJoinCorpus": {
+    "format": "quantum-vault-v3-m2-qvic-ordered-joins/v1",
+    "path": "docs/schema/corpus/v3/m2/qvic-joins/index.json",
+    "sha3_512": "ded4b4ce64876f5070e5047472b3ee77f0ac700edba7d25b5c5c99de2252c721a38aba480c637617238c4414e9b19af871519f36d73a567d67ae3c7443e03ca1",
+    "status": "exploratory-disabled"
+  },
+  "m2QvcsOpenCorpus": {
+    "format": "quantum-vault-v3-m2-qvcs-open/v1",
+    "path": "docs/schema/corpus/v3/m2/qvcs-open/index.json",
+    "sha3_512": "1b9d2b793f99891fec3167a337623015c5999a595444fd7f9b85589b609e82fba023e2dbf875037981218b9fe3b0f1f20a87544215af5860cce8c078a3f99d3c",
+    "status": "exploratory-disabled"
+  },
+  "m2SealedRecoveryCorpus": {
+    "format": "quantum-vault-v3-m2-sealed-recovery/v1",
+    "path": "docs/schema/corpus/v3/m2/sealed-recovery/index.json",
+    "sha3_512": "ef8110ee8953cb5e2120499d6c5b0e0c8292c392aa44f8f04a2273e412e2f4bfce818f33c553f59e2e288bfac25bf6370bd3769ff5fbd872c9010bd064aa0837",
+    "status": "exploratory-disabled"
+  },
+  "m2RecoveryPipelineCorpus": {
+    "format": "quantum-vault-v3-m2-recovery-pipeline/v1",
+    "path": "docs/schema/corpus/v3/m2/recovery-pipeline/index.json",
+    "sha3_512": "6b3c0ab6f0756d6ae536d360bb222f6225f37ea09af435b4ba5695e29a2fce20fb661f50932b4a821727c1fa6916118cfa20abaa8976df4b67cb4d6b93305180",
+    "status": "exploratory-disabled"
+  },
+  "releaseEvidenceInstances": {
+    "carrierPath": "docs/schema/corpus/v3/release-evidence/positive.qvre",
+    "carrierSha3_512": "fb4f01a6ea938e2d003d5b2a251e705cae150762393481a48b4f17c21de360c9924f84ce5a8c51198bae9f50898ca015946aa176c30114e0dbd86296d2e2fedd",
+    "format": "quantum-vault-v3-release-evidence-instance-index/v1",
+    "indexPath": "docs/schema/corpus/v3/release-evidence/index.json",
+    "indexSha3_512": "55d26b2ae8f8fb5145b1ef4847bebe1c74f8353d676d8e8badac685a69498271a0923ff770824feea840408b458d656466b58f18337d40d4699ab000b9a0fbf5",
+    "status": "proposed-disabled-synthetic-test-data-not-release-evidence"
+  },
+  "liveExecution": {
+    "format": "quantum-vault-v3-live-corpus-plan/v1",
+    "networkPolicy": "forbidden",
+    "status": "exploratory-disabled",
+    "handlers": [
+      {
+        "id": "crypto-suite-composition",
+        "manifestMember": "compositionKat",
+        "path": "docs/schema/corpus/v3/crypto-suite/composition.kat.json",
+        "resultLanes": ["exact-byte-match", "exact-identity-match"]
+      },
+      {
+        "id": "format-decoder",
+        "manifestMember": "formatDecoderCorpus",
+        "path": "docs/schema/corpus/v3/vectors/format-decoder.json",
+        "resultLanes": ["accept", "normalized-rejection"]
+      },
+      {
+        "id": "merkle",
+        "manifestMember": "merkleCorpus",
+        "path": "docs/schema/corpus/v3/vectors/merkle/cohort-merkle.json",
+        "resultLanes": ["exact-root", "exact-proof", "normalized-rejection"]
+      },
+      {
+        "id": "m2-qenc-records",
+        "manifestMember": "m2QencRecordCorpus",
+        "path": "docs/schema/corpus/v3/m2/qenc-records/index.json",
+        "resultLanes": ["exact-frame", "exact-record-aad", "authenticated-rejection-no-plaintext"]
+      },
+      {
+        "id": "m2-qvcl-graph",
+        "manifestMember": "m2QvclGraphCorpus",
+        "path": "docs/schema/corpus/v3/m2/qvcl-graph/index.json",
+        "resultLanes": ["exact-identity", "closed-graph", "normalized-rejection"]
+      },
+      {
+        "id": "m2-qvic-joins",
+        "manifestMember": "m2QvicJoinCorpus",
+        "path": "docs/schema/corpus/v3/m2/qvic-joins/index.json",
+        "resultLanes": ["ordered-join", "exact-merkle", "normalized-rejection-no-plaintext"]
+      },
+      {
+        "id": "m2-qvcs-open",
+        "manifestMember": "m2QvcsOpenCorpus",
+        "path": "docs/schema/corpus/v3/m2/qvcs-open/index.json",
+        "resultLanes": ["exact-open", "fixed-candidate-work", "normalized-rejection-no-inner-release"]
+      },
+      {
+        "id": "m2-sealed-recovery",
+        "manifestMember": "m2SealedRecoveryCorpus",
+        "path": "docs/schema/corpus/v3/m2/sealed-recovery/index.json",
+        "resultLanes": ["exact-open", "sealed-to-stage-11", "authenticated-release"]
+      },
+      {
+        "id": "m2-recovery-pipeline",
+        "manifestMember": "m2RecoveryPipelineCorpus",
+        "path": "docs/schema/corpus/v3/m2/recovery-pipeline/index.json",
+        "resultLanes": ["exact-stage-11-order", "threshold-and-loss", "authenticated-release", "normalized-rejection-no-plaintext"]
+      },
+      {
+        "id": "m2-structural-readers",
+        "manifestMember": "m2StructuralReaderCorpus",
+        "path": "docs/schema/corpus/v3/m2/structural-readers/index.json",
+        "resultLanes": ["accept", "boundary-rejection", "normalized-rejection", "exact-eof"]
+      },
+      {
+        "id": "ml-kem-key-object",
+        "manifestMember": "keyObjectKat",
+        "path": "docs/schema/corpus/v3/key-objects/ml-kem-1024.kat.json",
+        "resultLanes": ["exact-key-encoding", "exact-identity-match", "pairwise-consistency"]
+      },
+      {
+        "id": "preimage-identities",
+        "manifestMember": "preimageVectorIndexPath",
+        "path": "docs/schema/corpus/v3/preimages/index.json",
+        "resultLanes": ["exact-preimage-bytes", "exact-identity-match"]
+      },
+      {
+        "id": "provider-public-kats",
+        "manifestMember": "providerKat",
+        "path": "docs/schema/corpus/v3/providers/public-kats.json",
+        "resultLanes": ["exact-public-kat", "fail-closed-runtime-selection"]
+      },
+      {
+        "id": "qsig",
+        "manifestMember": "qsigCorpus",
+        "path": "docs/schema/corpus/v3/vectors/qsig/ml-dsa-87-node-24.20.0.json",
+        "resultLanes": ["exact-carrier", "exact-request-match", "normalized-rejection", "valid-signature-not-authority"]
+      },
+      {
+        "id": "release-evidence-instances",
+        "manifestMember": "releaseEvidenceInstances",
+        "path": "docs/schema/corpus/v3/release-evidence/index.json",
+        "resultLanes": ["exact-graph", "normalized-rejection"]
+      }
+    ]
+  },
+  "expectationProfiles": {
+    "accept-parity": { "javascript": "accept-and-match-committed-value", "rust": "accept-and-match-committed-value" },
+    "boundary-parity": { "javascript": "match-exact-limit-and-one-over-result", "rust": "match-exact-limit-and-one-over-result" },
+    "reject-parity": { "javascript": "reject-with-committed-normalized-class", "rust": "reject-with-committed-normalized-class" }
+  },
+  "invariants": [
+    { "id": "INV-AEAD-001", "cases": { "positive": ["INV-AEAD-001-POSITIVE", "accept-parity"], "boundary": ["INV-AEAD-001-BOUNDARY", "boundary-parity"], "negative": ["INV-AEAD-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-AUTH-001", "cases": { "positive": ["INV-AUTH-001-POSITIVE", "accept-parity"], "boundary": ["INV-AUTH-001-BOUNDARY", "boundary-parity"], "negative": ["INV-AUTH-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-BROWSER-EXEC-001", "cases": { "positive": ["INV-BROWSER-EXEC-001-POSITIVE", "accept-parity"], "boundary": ["INV-BROWSER-EXEC-001-BOUNDARY", "boundary-parity"], "negative": ["INV-BROWSER-EXEC-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-CANON-001", "cases": { "positive": ["INV-CANON-001-POSITIVE", "accept-parity"], "boundary": ["INV-CANON-001-BOUNDARY", "boundary-parity"], "negative": ["INV-CANON-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-CAP-001", "cases": { "positive": ["INV-CAP-001-POSITIVE", "accept-parity"], "boundary": ["INV-CAP-001-BOUNDARY", "boundary-parity"], "negative": ["INV-CAP-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-CLOSURE-001", "cases": { "positive": ["INV-CLOSURE-001-POSITIVE", "accept-parity"], "boundary": ["INV-CLOSURE-001-BOUNDARY", "boundary-parity"], "negative": ["INV-CLOSURE-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-CODEC-001", "cases": { "positive": ["INV-CODEC-001-POSITIVE", "accept-parity"], "boundary": ["INV-CODEC-001-BOUNDARY", "boundary-parity"], "negative": ["INV-CODEC-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-COHORT-001", "cases": { "positive": ["INV-COHORT-001-POSITIVE", "accept-parity"], "boundary": ["INV-COHORT-001-BOUNDARY", "boundary-parity"], "negative": ["INV-COHORT-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-COHORT-002", "cases": { "positive": ["INV-COHORT-002-POSITIVE", "accept-parity"], "boundary": ["INV-COHORT-002-BOUNDARY", "boundary-parity"], "negative": ["INV-COHORT-002-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-CONT-001", "cases": { "positive": ["INV-CONT-001-POSITIVE", "accept-parity"], "boundary": ["INV-CONT-001-BOUNDARY", "boundary-parity"], "negative": ["INV-CONT-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-CUSTODY-001", "cases": { "positive": ["INV-CUSTODY-001-POSITIVE", "accept-parity"], "boundary": ["INV-CUSTODY-001-BOUNDARY", "boundary-parity"], "negative": ["INV-CUSTODY-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-CUSTODY-002", "cases": { "positive": ["INV-CUSTODY-002-POSITIVE", "accept-parity"], "boundary": ["INV-CUSTODY-002-BOUNDARY", "boundary-parity"], "negative": ["INV-CUSTODY-002-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-DIGEST-001", "cases": { "positive": ["INV-DIGEST-001-POSITIVE", "accept-parity"], "boundary": ["INV-DIGEST-001-BOUNDARY", "boundary-parity"], "negative": ["INV-DIGEST-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-DIGEST-002", "cases": { "positive": ["INV-DIGEST-002-POSITIVE", "accept-parity"], "boundary": ["INV-DIGEST-002-BOUNDARY", "boundary-parity"], "negative": ["INV-DIGEST-002-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-DISC-001", "cases": { "positive": ["INV-DISC-001-POSITIVE", "accept-parity"], "boundary": ["INV-DISC-001-BOUNDARY", "boundary-parity"], "negative": ["INV-DISC-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-DISC-002", "cases": { "positive": ["INV-DISC-002-POSITIVE", "accept-parity"], "boundary": ["INV-DISC-002-BOUNDARY", "boundary-parity"], "negative": ["INV-DISC-002-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-DISC-003", "cases": { "positive": ["INV-DISC-003-POSITIVE", "accept-parity"], "boundary": ["INV-DISC-003-BOUNDARY", "boundary-parity"], "negative": ["INV-DISC-003-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-DISC-004", "cases": { "positive": ["INV-DISC-004-POSITIVE", "accept-parity"], "boundary": ["INV-DISC-004-BOUNDARY", "boundary-parity"], "negative": ["INV-DISC-004-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-DIVERSITY-001", "cases": { "positive": ["INV-DIVERSITY-001-POSITIVE", "accept-parity"], "boundary": ["INV-DIVERSITY-001-BOUNDARY", "boundary-parity"], "negative": ["INV-DIVERSITY-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-EVID-001", "cases": { "positive": ["INV-EVID-001-POSITIVE", "accept-parity"], "boundary": ["INV-EVID-001-BOUNDARY", "boundary-parity"], "negative": ["INV-EVID-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-EVID-002", "cases": { "positive": ["INV-EVID-002-POSITIVE", "accept-parity"], "boundary": ["INV-EVID-002-BOUNDARY", "boundary-parity"], "negative": ["INV-EVID-002-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-FALLBACK-001", "cases": { "positive": ["INV-FALLBACK-001-POSITIVE", "accept-parity"], "boundary": ["INV-FALLBACK-001-BOUNDARY", "boundary-parity"], "negative": ["INV-FALLBACK-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-FIPS-001", "cases": { "positive": ["INV-FIPS-001-POSITIVE", "accept-parity"], "boundary": ["INV-FIPS-001-BOUNDARY", "boundary-parity"], "negative": ["INV-FIPS-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-IDENTITY-001", "cases": { "positive": ["INV-IDENTITY-001-POSITIVE", "accept-parity"], "boundary": ["INV-IDENTITY-001-BOUNDARY", "boundary-parity"], "negative": ["INV-IDENTITY-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-INDEP-001", "cases": { "positive": ["INV-INDEP-001-POSITIVE", "accept-parity"], "boundary": ["INV-INDEP-001-BOUNDARY", "boundary-parity"], "negative": ["INV-INDEP-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-KDF-001", "cases": { "positive": ["INV-KDF-001-POSITIVE", "accept-parity"], "boundary": ["INV-KDF-001-BOUNDARY", "boundary-parity"], "negative": ["INV-KDF-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-KEM-001", "cases": { "positive": ["INV-KEM-001-POSITIVE", "accept-parity"], "boundary": ["INV-KEM-001-BOUNDARY", "boundary-parity"], "negative": ["INV-KEM-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-KEY-001", "cases": { "positive": ["INV-KEY-001-POSITIVE", "accept-parity"], "boundary": ["INV-KEY-001-BOUNDARY", "boundary-parity"], "negative": ["INV-KEY-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-KEY-002", "cases": { "positive": ["INV-KEY-002-POSITIVE", "accept-parity"], "boundary": ["INV-KEY-002-BOUNDARY", "boundary-parity"], "negative": ["INV-KEY-002-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-KEYREF-001", "cases": { "positive": ["INV-KEYREF-001-POSITIVE", "accept-parity"], "boundary": ["INV-KEYREF-001-BOUNDARY", "boundary-parity"], "negative": ["INV-KEYREF-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-LOCAL-REPORT-001", "cases": { "positive": ["INV-LOCAL-REPORT-001-POSITIVE", "accept-parity"], "boundary": ["INV-LOCAL-REPORT-001-BOUNDARY", "boundary-parity"], "negative": ["INV-LOCAL-REPORT-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-MERKLE-001", "cases": { "positive": ["INV-MERKLE-001-POSITIVE", "accept-parity"], "boundary": ["INV-MERKLE-001-BOUNDARY", "boundary-parity"], "negative": ["INV-MERKLE-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-MERKLE-002", "cases": { "positive": ["INV-MERKLE-002-POSITIVE", "accept-parity"], "boundary": ["INV-MERKLE-002-BOUNDARY", "boundary-parity"], "negative": ["INV-MERKLE-002-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-OFFLINE-001", "cases": { "positive": ["INV-OFFLINE-001-POSITIVE", "accept-parity"], "boundary": ["INV-OFFLINE-001-BOUNDARY", "boundary-parity"], "negative": ["INV-OFFLINE-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-OPERATING-PROFILE-001", "cases": { "positive": ["INV-OPERATING-PROFILE-001-POSITIVE", "accept-parity"], "boundary": ["INV-OPERATING-PROFILE-001-BOUNDARY", "boundary-parity"], "negative": ["INV-OPERATING-PROFILE-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-PARSE-001", "cases": { "positive": ["INV-PARSE-001-POSITIVE", "accept-parity"], "boundary": ["INV-PARSE-001-BOUNDARY", "boundary-parity"], "negative": ["INV-PARSE-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-PARTICIPANT-001", "cases": { "positive": ["INV-PARTICIPANT-001-POSITIVE", "accept-parity"], "boundary": ["INV-PARTICIPANT-001-BOUNDARY", "boundary-parity"], "negative": ["INV-PARTICIPANT-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-POLICY-001", "cases": { "positive": ["INV-POLICY-001-POSITIVE", "accept-parity"], "boundary": ["INV-POLICY-001-BOUNDARY", "boundary-parity"], "negative": ["INV-POLICY-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-PREIMAGE-001", "cases": { "positive": ["INV-PREIMAGE-001-POSITIVE", "accept-parity"], "boundary": ["INV-PREIMAGE-001-BOUNDARY", "boundary-parity"], "negative": ["INV-PREIMAGE-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-PROVIDER-001", "cases": { "positive": ["INV-PROVIDER-001-POSITIVE", "accept-parity"], "boundary": ["INV-PROVIDER-001-BOUNDARY", "boundary-parity"], "negative": ["INV-PROVIDER-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-PROVIDER-AUDIT-001", "cases": { "positive": ["INV-PROVIDER-AUDIT-001-POSITIVE", "accept-parity"], "boundary": ["INV-PROVIDER-AUDIT-001-BOUNDARY", "boundary-parity"], "negative": ["INV-PROVIDER-AUDIT-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-PUBLIC-DESCRIPTION-001", "cases": { "positive": ["INV-PUBLIC-DESCRIPTION-001-POSITIVE", "accept-parity"], "boundary": ["INV-PUBLIC-DESCRIPTION-001-BOUNDARY", "boundary-parity"], "negative": ["INV-PUBLIC-DESCRIPTION-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-RECOVERY-001", "cases": { "positive": ["INV-RECOVERY-001-POSITIVE", "accept-parity"], "boundary": ["INV-RECOVERY-001-BOUNDARY", "boundary-parity"], "negative": ["INV-RECOVERY-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-RECOVERY-002", "cases": { "positive": ["INV-RECOVERY-002-POSITIVE", "accept-parity"], "boundary": ["INV-RECOVERY-002-BOUNDARY", "boundary-parity"], "negative": ["INV-RECOVERY-002-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-RELEASE-001", "cases": { "positive": ["INV-RELEASE-001-POSITIVE", "accept-parity"], "boundary": ["INV-RELEASE-001-BOUNDARY", "boundary-parity"], "negative": ["INV-RELEASE-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-REPRESENTATION-001", "cases": { "positive": ["INV-REPRESENTATION-001-POSITIVE", "accept-parity"], "boundary": ["INV-REPRESENTATION-001-BOUNDARY", "boundary-parity"], "negative": ["INV-REPRESENTATION-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-REPRO-001", "cases": { "positive": ["INV-REPRO-001-POSITIVE", "accept-parity"], "boundary": ["INV-REPRO-001-BOUNDARY", "boundary-parity"], "negative": ["INV-REPRO-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-RESULT-001", "cases": { "positive": ["INV-RESULT-001-POSITIVE", "accept-parity"], "boundary": ["INV-RESULT-001-BOUNDARY", "boundary-parity"], "negative": ["INV-RESULT-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-RESULT-002", "cases": { "positive": ["INV-RESULT-002-POSITIVE", "accept-parity"], "boundary": ["INV-RESULT-002-BOUNDARY", "boundary-parity"], "negative": ["INV-RESULT-002-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-ROUTE-001", "cases": { "positive": ["INV-ROUTE-001-POSITIVE", "accept-parity"], "boundary": ["INV-ROUTE-001-BOUNDARY", "boundary-parity"], "negative": ["INV-ROUTE-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-SIG-001", "cases": { "positive": ["INV-SIG-001-POSITIVE", "accept-parity"], "boundary": ["INV-SIG-001-BOUNDARY", "boundary-parity"], "negative": ["INV-SIG-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-SLOT-ACCEPTANCE-KEY-001", "cases": { "positive": ["INV-SLOT-ACCEPTANCE-KEY-001-POSITIVE", "accept-parity"], "boundary": ["INV-SLOT-ACCEPTANCE-KEY-001-BOUNDARY", "boundary-parity"], "negative": ["INV-SLOT-ACCEPTANCE-KEY-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-STATE-001", "cases": { "positive": ["INV-STATE-001-POSITIVE", "accept-parity"], "boundary": ["INV-STATE-001-BOUNDARY", "boundary-parity"], "negative": ["INV-STATE-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-SUPPLY-001", "cases": { "positive": ["INV-SUPPLY-001-POSITIVE", "accept-parity"], "boundary": ["INV-SUPPLY-001-BOUNDARY", "boundary-parity"], "negative": ["INV-SUPPLY-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-SUPPLY-002", "cases": { "positive": ["INV-SUPPLY-002-POSITIVE", "accept-parity"], "boundary": ["INV-SUPPLY-002-BOUNDARY", "boundary-parity"], "negative": ["INV-SUPPLY-002-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-TRANSITION-001", "cases": { "positive": ["INV-TRANSITION-001-POSITIVE", "accept-parity"], "boundary": ["INV-TRANSITION-001-BOUNDARY", "boundary-parity"], "negative": ["INV-TRANSITION-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-TRUST-001", "cases": { "positive": ["INV-TRUST-001-POSITIVE", "accept-parity"], "boundary": ["INV-TRUST-001-BOUNDARY", "boundary-parity"], "negative": ["INV-TRUST-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-TXN-001", "cases": { "positive": ["INV-TXN-001-POSITIVE", "accept-parity"], "boundary": ["INV-TXN-001-BOUNDARY", "boundary-parity"], "negative": ["INV-TXN-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-TXN-002", "cases": { "positive": ["INV-TXN-002-POSITIVE", "accept-parity"], "boundary": ["INV-TXN-002-BOUNDARY", "boundary-parity"], "negative": ["INV-TXN-002-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-UUID-001", "cases": { "positive": ["INV-UUID-001-POSITIVE", "accept-parity"], "boundary": ["INV-UUID-001-BOUNDARY", "boundary-parity"], "negative": ["INV-UUID-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-VERSION-001", "cases": { "positive": ["INV-VERSION-001-POSITIVE", "accept-parity"], "boundary": ["INV-VERSION-001-BOUNDARY", "boundary-parity"], "negative": ["INV-VERSION-001-NEGATIVE", "reject-parity"] } },
+    { "id": "INV-WRAP-001", "cases": { "positive": ["INV-WRAP-001-POSITIVE", "accept-parity"], "boundary": ["INV-WRAP-001-BOUNDARY", "boundary-parity"], "negative": ["INV-WRAP-001-NEGATIVE", "reject-parity"] } }
+  ],
+  "criticalCases": [
+    { "id": "V3-BROWSER-EXECUTION-QUALIFICATION", "requirement": "browser-execution", "invariant": "INV-BROWSER-EXEC-001", "kind": "positive-and-negative", "availability": "planned", "javascript": "accept exact local clean-profile cold tuple; reject changed build origin scope API or network", "rust": "not applicable to runtime execution; shared preserved build references still match" },
+    { "id": "V3-COHORT-EXACT-FRAME", "requirement": "cohort-frame", "invariant": "INV-COHORT-001", "kind": "positive", "availability": "planned", "javascript": "accept exact JCS/frame and match 64-byte ID", "rust": "accept same bytes and match same 64-byte ID" },
+    { "id": "V3-COHORT-FRAME-BOUNDARY", "requirement": "cohort-frame", "invariant": "INV-COHORT-001", "kind": "boundary", "availability": "planned", "javascript": "exact 16384-byte/depth profile result", "rust": "same bytes and normalized result" },
+    { "id": "V3-COHORT-ONE-FIELD-SUBSTITUTION", "requirement": "cohort-one-field-substitution", "invariant": "INV-COHORT-001", "kind": "negative", "availability": "planned", "javascript": "reject context-mismatch before reconstruction", "rust": "reject same normalized class before reconstruction" },
+    { "id": "V3-CONTINUITY-DESCENDANT-CYCLE", "requirement": "continuity-descendant-cycle", "invariant": "INV-CONT-001", "kind": "negative", "availability": "planned", "javascript": "reject dependency cycle", "rust": "reject same normalized cycle class" },
+    { "id": "V3-CUSTODY-CAPSULE-RECEIPT-SNAPSHOT", "requirement": "capsule-receipt-snapshot-join", "invariant": "INV-CUSTODY-001", "kind": "positive-and-negative", "availability": "planned", "javascript": "accept exact pre-acceptance snapshot; reject substitution", "rust": "same join and normalized result" },
+    { "id": "V3-LOCAL-REPORT-MANIFEST-DISTINCTION", "requirement": "local-report-distinction", "invariant": "INV-LOCAL-REPORT-001", "kind": "positive-and-negative", "availability": "planned", "javascript": "keep local capability facts ephemeral; reject content addressing persistence default export or manifest substitution", "rust": "reject local report as release implementation manifest evidence" },
+    { "id": "V3-OBJECTBAG-CLAIM-SUBSTITUTION", "requirement": "package-objectbag-substitution", "invariant": "INV-CLOSURE-001", "kind": "negative", "availability": "planned", "javascript": "reject ObjectBag as receipt/evidence/profile subject", "rust": "reject same normalized class" },
+    { "id": "V3-PACKAGE-DESCENDANT-CYCLE", "requirement": "package-cycle", "invariant": "INV-CLOSURE-001", "kind": "negative", "availability": "planned", "javascript": "reject snapshot containing own receipt or descendant", "rust": "reject same normalized cycle class" },
+    { "id": "V3-PACKAGE-MANIFEST-FIELD-SUBSTITUTION", "requirement": "package-field-substitution", "invariant": "INV-CLOSURE-001", "kind": "negative", "availability": "planned", "javascript": "changed stage/profile/root/predecessor changes ID or fails profile", "rust": "same bytes, ID, and normalized result" },
+    { "id": "V3-PROVIDER-AUDIT-QUALIFICATION", "requirement": "provider-audit-qualification", "invariant": "INV-PROVIDER-AUDIT-001", "kind": "positive-and-negative", "availability": "planned", "javascript": "accept exact independently audited import path/version/build only; reject omitted primitive self-audit KAT or risk acceptance substitution", "rust": "same audit-scope and release-disposition result" },
+    { "id": "V3-PURPOSE-CONTEXT-ELIGIBILITY", "requirement": "signature-purpose-context-eligibility", "invariant": "INV-SIG-001", "kind": "positive-and-negative", "availability": "planned", "javascript": "eligible exact row only; reserved row remains disabled", "rust": "same eligibility and context result" },
+    { "id": "V3-ROUTE-RECEIPT-SNAPSHOT", "requirement": "route-receipt-snapshot-join", "invariant": "INV-CUSTODY-001", "kind": "positive-and-negative", "availability": "planned", "javascript": "accept exact pre-acceptance snapshot; reject substitution", "rust": "same join and normalized result" },
+    { "id": "V3-ROUTE-UNIQUE-SLOT-JOIN", "requirement": "cohort-route-join", "invariant": "INV-ROUTE-001", "kind": "positive-and-negative", "availability": "planned", "javascript": "accept one exact route slot; reject missing/wrong/duplicate before reconstruction", "rust": "same join and normalized result before reconstruction" },
+    { "id": "V3-SLOT-ACCEPTANCE-KEY-SIGNER", "requirement": "slot-acceptance-key-signer", "invariant": "INV-SLOT-ACCEPTANCE-KEY-001", "kind": "positive-and-negative", "availability": "planned", "javascript": "receipt and signer equal slot acceptance key; KEM key substitution rejects", "rust": "same key-role joins and normalized result" },
+    { "id": "V3-STATE-EXACT-FRAME", "requirement": "state-frame", "invariant": "INV-STATE-001", "kind": "positive", "availability": "planned", "javascript": "accept exact JCS/frame and match 64-byte ID", "rust": "accept same bytes and match same 64-byte ID" }
+  ]
+}

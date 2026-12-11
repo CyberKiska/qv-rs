@@ -5,7 +5,10 @@
 //!   <https://csrc.nist.gov/projects/cryptographic-standards-and-guidelines/example-values>
 //! - SHA3-256 / SHA3-512: FIPS 202 known answers for the empty string and "abc".
 
-use qvault_core::aead::{decrypt_chunk, encrypt_chunk};
+use aes_gcm::{
+    aead::{Aead, KeyInit},
+    Aes256Gcm, Nonce,
+};
 use qvault_core::hash::{sha3_256, sha3_512};
 use qvault_core::kdf::kmac256;
 
@@ -87,13 +90,19 @@ fn aes256_gcm_matches_nist_zero_key_known_answer() {
     let key = [0u8; 32];
     let iv = [0u8; 12];
     let plaintext = [0u8; 16];
-    let ciphertext = encrypt_chunk(&key, &plaintext, &iv, &[]).expect("AES-GCM encryption");
+    let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+    let nonce = Nonce::from(iv);
+    let ciphertext = cipher
+        .encrypt(&nonce, plaintext.as_slice())
+        .expect("AES-GCM encryption");
     assert_eq!(
         hex(&ciphertext),
         "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919"
     );
     assert_eq!(
-        decrypt_chunk(&key, &ciphertext, &iv, &[]).expect("AES-GCM decryption"),
+        cipher
+            .decrypt(&nonce, ciphertext.as_slice())
+            .expect("AES-GCM decryption"),
         plaintext
     );
 }

@@ -1,0 +1,96 @@
+{
+  "corpus": "quantum-vault-v3-m2-qvcl-graph/v1",
+  "implementationScope": "inventory-identity-and-closed-reference-graph",
+  "networkResolutionCount": 0,
+  "status": "exploratory-disabled",
+  "vectors": [
+    {
+      "allocationCeilingBytes": 8388608,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 4,
+      "file": "four-root-dag.qvcl",
+      "firstFailingStage": null,
+      "outcome": "positive",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": null,
+      "sha3_512": "8089364501dec58c63c29b8a3756e406da39a7db7adfe4399e51f7b81ddeb49bcea4eacc52dee6ad1d3b21e92a289d7393981348afab9fbed0623462f04e3925"
+    },
+    {
+      "allocationCeilingBytes": 8388608,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
+      "file": "five-root-dag.qvcl",
+      "firstFailingStage": 9,
+      "outcome": "negative",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": "format-invalid",
+      "sha3_512": "4192720f3d6e7853de9235f8e416a4daecd8708518715dc75b0b7d1fb116ba5743244da1e41c7f3c015b9f2035959baf8552eb3884323c434ebbe73991859ddf"
+    },
+    {
+      "allocationCeilingBytes": 8388608,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
+      "file": "injected-representation-manifest.qvcl",
+      "firstFailingStage": 9,
+      "outcome": "negative",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": "format-invalid",
+      "sha3_512": "2d4b1d43b74604c3caf1f763c342ffdaa64364747cec64c069a645e44782737dcd282f62abea2c8ff438afe6c8e23c705e6dcd2b072136d74306c6c7400fdd91"
+    },
+    {
+      "allocationCeilingBytes": 8388608,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
+      "file": "injected-representation-entry.qvcl",
+      "firstFailingStage": 9,
+      "outcome": "negative",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": "format-invalid",
+      "sha3_512": "4553d9a18e97858cf1c3698fb0c7f0783203386c130cc4e361633a352af65752a60f39825ba236ea1b30e9a6fed80b5806fee073f996c4c328b2c39a62752b82"
+    },
+    {
+      "allocationCeilingBytes": 8388608,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 0,
+      "file": "injected-archive-package-snapshot.qvcl",
+      "firstFailingStage": 9,
+      "outcome": "negative",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": "format-invalid",
+      "sha3_512": "669095031e00db45297491481a6ed9880018de9b65e3f1bc7f37e75c7ac53cddb7026307ee792dd598ca9f9549178ba6172d92dc6129a2852b14dd01800e8243"
+    },
+    {
+      "allocationCeilingBytes": 8388608,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 4,
+      "file": "identity-substitution.qvcl",
+      "firstFailingStage": 9,
+      "outcome": "negative",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": "fixity-failed",
+      "sha3_512": "e786a3884f07bb4f6ed63c42e7d848c8c5911091e66f0120ec9bc61456c160d7d7ba239aa94a8296db29b1e71696bd4837d04497362311e9486fceee01225b7a"
+    },
+    {
+      "allocationCeilingBytes": 8388608,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 5,
+      "file": "unreachable-inventory.qvcl",
+      "firstFailingStage": 9,
+      "outcome": "negative",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": "fixity-failed",
+      "sha3_512": "81ab14bb5787be61b7b739a053d9bb223816eae659afab636ea833d04e92c59e1a2fbcc4c24887425e36608b82f654653f87493f74aa5811e80be7a82ac24d6e"
+    },
+    {
+      "allocationCeilingBytes": 8388608,
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 4,
+      "file": "missing-registered-record.qvcl",
+      "firstFailingStage": 9,
+      "outcome": "negative",
+      "plaintextCallbackCount": 0,
+      "publicErrorClass": "fixity-failed",
+      "sha3_512": "d574f16f98e39d8f49bdb6ad2fcd77fd6440962892c5905d45cf93c50d608d8e8d5b90b159a9da73d73c7bd844b744f8850d1d9897580acab66e7fb36ff5db3d"
+    }
+  ]
+}

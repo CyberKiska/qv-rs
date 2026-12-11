@@ -31,3 +31,6 @@ examples/
 
 # Internal notes
 docs/internal/
+
+# Reviewed OpenSSL install, built by third_party/openssl/build.sh
+/third_party/openssl/*/

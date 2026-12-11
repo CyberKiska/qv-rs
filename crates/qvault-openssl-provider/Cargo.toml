@@ -1,0 +1,13 @@
+[package]
+name = "qvault-openssl-provider"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+openssl.workspace = true
+openssl-sys.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+fips204.workspace = true

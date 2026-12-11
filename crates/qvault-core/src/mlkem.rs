@@ -8,16 +8,10 @@ use crate::rng::secret_random_array;
 pub const ML_KEM_1024_PUBLIC_KEY_SIZE: usize = 1568;
 pub const ML_KEM_1024_SECRET_KEY_SIZE: usize = 3168;
 pub const ML_KEM_1024_ENCAPSULATED_KEY_SIZE: usize = 1568;
-pub const ML_KEM_1024_SHARED_SECRET_SIZE: usize = 32;
 
 pub fn generate_key_pair() -> Result<(Vec<u8>, Vec<u8>)> {
     let seed = secret_random_array::<64>()?;
     generate_key_pair_inner(seed)
-}
-
-#[cfg(feature = "deterministic-test-vectors")]
-pub fn generate_key_pair_deterministic(seed: [u8; 64]) -> Result<(Vec<u8>, Vec<u8>)> {
-    generate_key_pair_inner(Zeroizing::new(seed))
 }
 
 fn generate_key_pair_inner(seed: Zeroizing<[u8; 64]>) -> Result<(Vec<u8>, Vec<u8>)> {
@@ -38,11 +32,6 @@ fn generate_key_pair_inner(seed: Zeroizing<[u8; 64]>) -> Result<(Vec<u8>, Vec<u8
 pub fn encapsulate(public_key: &[u8]) -> Result<(Vec<u8>, [u8; 32])> {
     let seed = secret_random_array::<32>()?;
     encapsulate_inner(public_key, seed)
-}
-
-#[cfg(feature = "deterministic-test-vectors")]
-pub fn encapsulate_deterministic(public_key: &[u8], seed: [u8; 32]) -> Result<(Vec<u8>, [u8; 32])> {
-    encapsulate_inner(public_key, Zeroizing::new(seed))
 }
 
 fn encapsulate_inner(public_key: &[u8], seed: Zeroizing<[u8; 32]>) -> Result<(Vec<u8>, [u8; 32])> {

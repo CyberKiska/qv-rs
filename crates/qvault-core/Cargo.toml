@@ -6,6 +6,8 @@ version.workspace = true
 
 [features]
 default = []
+# Explicit KAT API; no product registry entry enables it.
+candidate-composite-kem = []
 # Exact seeds and nonce/salt tuples are required only to reproduce pinned
 # interoperability vectors. Release builds must not enable this feature.
 deterministic-test-vectors = []
@@ -16,23 +18,18 @@ deterministic-test-vectors = []
 aes.workspace = true
 aes-gcm.workspace = true
 base64.workspace = true
-crc32fast.workspace = true
-ed25519-dalek.workspace = true
 fips203.workspace = true
 fips204.workspace = true
-fips205.workspace = true
 getrandom.workspace = true
 ghash.workspace = true
 hex.workspace = true
+qvault-openssl-provider.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
+sha3.workspace = true
 subtle.workspace = true
-thiserror.workspace = true
-time.workspace = true
-tiny-keccak.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+fips205 = { version = "=0.5.0", default-features = false, features = ["slh-dsa-sha2-256s"] }
 anyhow.workspace = true
-proptest.workspace = true

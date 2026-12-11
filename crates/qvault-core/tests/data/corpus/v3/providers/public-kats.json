@@ -1,0 +1,124 @@
+{
+  "format": "quantum-vault-v3-provider-public-kat-corpus/v1",
+  "status": "proposed-disabled-public-test-data",
+  "vectors": {
+    "aesGcm": {
+      "aadHex": "",
+      "ciphertextAndTagHex": "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919",
+      "keyHex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "nonceHex": "000000000000000000000000",
+      "plaintextHex": "00000000000000000000000000000000",
+      "provenance": "nist-sp-800-38d-aes-256-gcm-public-kat"
+    },
+    "aesKw": {
+      "kekHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "keyDataHex": "00112233445566778899aabbccddeeff000102030405060708090a0b0c0d0e0f",
+      "provenance": "rfc-3394-aes-256-kw-public-kat",
+      "wrappedHex": "28c9f404c4b810f4cbccb35cfb87f8263f5786e2d80ed326cbc7f0e71a99f43bfb988b9b7a02dd21"
+    },
+    "kmac": {
+      "customization": "My Tagged Application",
+      "keyHex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "l256Hex": "f2d95c33c9a201eb10c524b9084b4bacae0092f869122df7d7870b92c842e05b",
+      "l512Hex": "20c570c31346f703c9ac36c61c03cb64c3970d0cfc787e9b79599d273a68d2f7f69d4cc3de9d104a351689f27cf6f5951f0103f33f4f24871024d9c27773a8dd",
+      "l64Hex": "2820be6ada810d2d",
+      "messageHex": "00010203",
+      "provenance": "nist-sp-800-185-sample-4-plus-qv-derived-fixed-length-cases"
+    },
+    "mlKem1024": {
+      "ciphertextSha3_512": "0b9ddac8f64ab278f35b9ee6e86235cfd5dee3a259b525c02aa93c121194f2e1a31a6d7126272541dfda9fc61a7ad7ca9bfed3013a04b0d69971a9992463713b",
+      "decapsulationKeySha3_512": "a1d0bd1cc897b8d250bb45a124abb059df5a3d8f26430675c57b3a46417e053667b3682c7940768e2c8e44a5e016c34ee9dd4a10ba80d89c6d5ae3cdc63cf3af",
+      "messageHex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+      "provenance": "fips-203-seed-key-and-deterministic-pairwise-qv-public-kat",
+      "publicKeySha3_512": "51557ffe635255199247df6ce698ff688c3f56e5def423533d543e34dce39d02930b358c150f4300920df104d85b9f62f3a0f525d11c9bb88162a21d36d5af6f",
+      "seedHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "sharedSecretHex": "c5960fa68784df41af3d9defaf85b76c6363d85595a3c8603a7e1be0ef697ffc"
+    },
+    "sha3_512": {
+      "emptyHex": "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26",
+      "provenance": "nist-fips-202-empty-message-kat"
+    }
+  },
+  "negativeCases": [
+    {
+      "expected": "authentication-failed-no-plaintext",
+      "id": "aes-gcm-altered-tag",
+      "operationId": "aes-256-gcm-decrypt"
+    },
+    {
+      "expected": "invalid-input-before-operation",
+      "id": "aes-gcm-key-geometry",
+      "operationId": "aes-256-gcm-encrypt"
+    },
+    {
+      "expected": "key-wrap-integrity-failed-no-key",
+      "id": "aes-kw-altered-integrity",
+      "operationId": "aes-256-kw-unwrap-32"
+    },
+    {
+      "expected": "invalid-input-before-operation",
+      "id": "aes-kw-kek-geometry",
+      "operationId": "aes-256-kw-wrap-32"
+    },
+    {
+      "expected": "kat-mismatch",
+      "id": "kmac-outputlength-256-as-bytes",
+      "operationId": "kmac256-l256"
+    },
+    {
+      "expected": "kat-mismatch",
+      "id": "kmac-outputlength-32-as-bits",
+      "operationId": "kmac256-l256"
+    },
+    {
+      "expected": "kat-mismatch",
+      "id": "kmac-outputlength-64-as-bytes",
+      "operationId": "kmac256-l64"
+    },
+    {
+      "expected": "kat-mismatch",
+      "id": "kmac-outputlength-8-as-bits",
+      "operationId": "kmac256-l64"
+    },
+    {
+      "expected": "implicit-rejection-32-byte-secret-not-success",
+      "id": "ml-kem-same-length-ciphertext-mismatch",
+      "operationId": "ml-kem-1024-decapsulate"
+    },
+    {
+      "expected": "invalid-input-before-provider-call-no-output",
+      "id": "ml-kem-seed-expand-63-byte-seed",
+      "operationId": "ml-kem-1024-seed-expand"
+    },
+    {
+      "expected": "invalid-output-destroy-and-wipe-no-output",
+      "id": "ml-kem-seed-expand-output-geometry",
+      "operationId": "ml-kem-1024-seed-expand"
+    },
+    {
+      "expected": "unsupported-before-provider-access",
+      "id": "node-outputlength-byte-era",
+      "operationId": "kmac256-l64"
+    },
+    {
+      "expected": "unsupported-before-provider-access",
+      "id": "node-runtime-version-mismatch",
+      "operationId": "sha3-512-one-shot"
+    },
+    {
+      "expected": "operation-failed-no-fallback-no-partial-report",
+      "id": "provider-operational-failure",
+      "operationId": "aes-256-gcm-encrypt"
+    },
+    {
+      "expected": "invalid-input-before-provider-call",
+      "id": "random-bytes-one-over-limit",
+      "operationId": "random-bytes"
+    },
+    {
+      "expected": "cancelled-no-partial-report",
+      "id": "selftest-cancellation",
+      "operationId": "sha3-512-stream"
+    }
+  ]
+}

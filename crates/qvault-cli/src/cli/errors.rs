@@ -24,25 +24,19 @@ fn reported_exit_status(error: &anyhow::Error) -> Option<i32> {
         .find_map(|cause| cause.downcast_ref::<ReportedExit>().map(|exit| exit.0))
 }
 
-/// Maps `QvCode` to process exit status per
-/// `quantum-vault/src/core/cli/lib/exit.js` (`QV_CODE_TO_EXIT`).
+/// Maps `QvCode` to the process exit status. Status 2 is a usage error. Statuses
+/// 4, 6, 7, 8, 10, 11 and 12 are reserved: no path produces them and they must
+/// not be reused for a different meaning.
 pub(crate) fn map_qv_code_to_exit(code: QvCode) -> i32 {
     match code {
-        QvCode::PolicyNotSatisfied | QvCode::VerificationFailed | QvCode::RestoreFailed => 1,
+        QvCode::PolicyNotSatisfied | QvCode::RestoreFailed => 1,
         QvCode::EntropyFailed => 3,
-        QvCode::InvalidFormat | QvCode::UnsupportedFormat => 4,
         QvCode::KeyRejected => 5,
-        QvCode::AeadFailed => 6,
-        QvCode::NotEnoughShards | QvCode::IntegrityMismatch => 7,
-        QvCode::SignatureImportFailed => 8,
-        QvCode::InvalidSelection | QvCode::AmbiguousInputs => 9,
-        QvCode::ReshareContractViolation => 10,
-        QvCode::RestoredIntegrityFailed => 11,
-        QvCode::RestoreLifecycleVariantAckRequired => 12,
+        QvCode::InvalidSelection => 9,
     }
 }
 
-pub(crate) fn exit_code(error: &anyhow::Error) -> i32 {
+pub fn exit_code(error: &anyhow::Error) -> i32 {
     if let Some(status) = reported_exit_status(error) {
         return status;
     }
@@ -60,7 +54,7 @@ pub(crate) fn exit_code(error: &anyhow::Error) -> i32 {
     }
 }
 
-pub(crate) fn emit_error(error: &anyhow::Error) {
+pub fn emit_error(error: &anyhow::Error) {
     if reported_exit_status(error).is_some() {
         return;
     }
@@ -108,27 +102,13 @@ pub(crate) fn json_requested() -> bool {
 }
 
 pub(crate) fn command_name_from_args() -> Value {
-    let commands = [
-        "keygen",
-        "encrypt",
-        "decrypt",
-        "split",
-        "attach",
-        "reshare",
-        "signer-keygen",
-        "sign",
-        "sig-verify",
-        "inspect",
-        "canonicalize",
-        "verify",
-        "restore",
-        "selftest",
-        "version",
-    ];
+    use clap::CommandFactory;
+    let names = super::Cli::command();
     env::args_os()
         .skip(1)
         .filter_map(|arg| arg.into_string().ok())
-        .find(|arg| commands.contains(&arg.as_str()))
+        .find(|arg| !arg.starts_with('-'))
+        .filter(|arg| names.find_subcommand(arg).is_some())
         .map(Value::String)
         .unwrap_or(Value::Null)
 }
@@ -139,21 +119,14 @@ mod tests {
     use qvault_core::error::coded;
 
     #[test]
-    fn qv_code_exit_golden_bytes_match_exit_js() {
+    fn qv_code_exit_golden_bytes() {
         let mut entries = vec![serde_json::json!({"qvCode":"USAGE","exitCode":2})];
         for code in [
-            QvCode::VerificationFailed,
+            QvCode::RestoreFailed,
             QvCode::EntropyFailed,
-            QvCode::InvalidFormat,
             QvCode::KeyRejected,
-            QvCode::AeadFailed,
-            QvCode::NotEnoughShards,
-            QvCode::SignatureImportFailed,
-            QvCode::AmbiguousInputs,
-            QvCode::ReshareContractViolation,
-            QvCode::RestoredIntegrityFailed,
+            QvCode::InvalidSelection,
             QvCode::PolicyNotSatisfied,
-            QvCode::RestoreLifecycleVariantAckRequired,
         ] {
             let error: anyhow::Error = coded(code, "fixture").into();
             entries.push(serde_json::json!({
@@ -165,7 +138,7 @@ mod tests {
         let bytes = serde_json::to_string(&entries).expect("golden JSON");
         assert_eq!(
             bytes,
-            r#"[{"exitCode":2,"qvCode":"USAGE"},{"exitCode":1,"qvCode":"UNEXPECTED"},{"exitCode":3,"qvCode":"ENTROPY_FAILED"},{"exitCode":4,"qvCode":"FORMAT_POLICY_REJECT"},{"exitCode":5,"qvCode":"KEY_REJECTED"},{"exitCode":6,"qvCode":"AEAD_FAILED"},{"exitCode":7,"qvCode":"QUORUM_UNREACHABLE"},{"exitCode":8,"qvCode":"SIGNATURE_IMPORT_FAILED"},{"exitCode":9,"qvCode":"AMBIGUOUS_INPUTS"},{"exitCode":10,"qvCode":"RESHARE_CONTRACT_VIOLATION"},{"exitCode":11,"qvCode":"RESTORED_INTEGRITY_FAILED"},{"exitCode":1,"qvCode":"POLICY_NOT_SATISFIED"},{"exitCode":12,"qvCode":"RESTORE_LIFECYCLE_VARIANT_ACK_REQUIRED"}]"#
+            r#"[{"exitCode":2,"qvCode":"USAGE"},{"exitCode":1,"qvCode":"RECOVERY_REFUSED"},{"exitCode":3,"qvCode":"ENTROPY_FAILED"},{"exitCode":5,"qvCode":"KEY_REJECTED"},{"exitCode":9,"qvCode":"AMBIGUOUS_INPUTS"},{"exitCode":1,"qvCode":"POLICY_NOT_SATISFIED"}]"#
         );
     }
 

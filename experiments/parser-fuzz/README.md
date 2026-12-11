@@ -1,0 +1,5 @@
+# Structural parser fuzz target
+
+This dev-only cargo-fuzz target checks the QVCT and QVCS structural parsers and the complete QVSH share parser. Inputs are arbitrary byte strings up to 65,536 bytes. Seed it with public transparent and sealed corpus frames and with a valid 41-byte share frame. It checks magic, fixed lengths and the disabled release status of each successfully parsed share. A control with an intentionally wrong expected share length must fail on the valid seed.
+
+In a separate fuzz package, add the local qvault-core path and libfuzzer-sys 0.4.13 and use carrier.rs as the bin target. Run cargo-fuzz 0.13.2 on the pinned Rust toolchain. The arm64 macOS experiment uses release mode, one worker, fixed seed 1205 and a 100,000-input budget. It uses sanitizer coverage for the application crate and harness; ASan is off in this parser experiment. The normal product build and Cargo workspace have no fuzz dependency. The development environment and exact supplier archives are recorded with the run. Findings from bounded fuzzing cannot establish panic freedom or complete parsing coverage.
