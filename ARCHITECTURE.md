@@ -89,7 +89,7 @@ authenticated envelope must contain exactly one threshold slot matching its
 recovery route. These restrictions apply to both verify and restore. The
 profile stays in disabled experimental development.
 
-### Experimental personal transparent threshold
+### Personal transparent threshold
 
 The independent intent can select `QV-PERSONAL-TRANSPARENT-THRESHOLD-v1`.
 It binds that exact state profile and cohort. Stage 9 join 12.3 requires a
