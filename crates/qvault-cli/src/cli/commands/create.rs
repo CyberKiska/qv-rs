@@ -151,11 +151,6 @@ fn read_config(config: &Path, required: &[&str], optional: &[&str]) -> Result<Va
     Ok(decoded.value)
 }
 
-fn harden() -> Result<()> {
-    process::disable_core_dumps().context("process: core files cannot be disabled")?;
-    process::record_termination_signals().context("process: termination signals cannot be recorded")
-}
-
 fn cancelled() -> bool {
     process::termination_requested()
 }
@@ -532,7 +527,6 @@ fn publish_capsules(
 }
 
 pub(super) fn run_provision_key(config: &Path, ctx: CliContext) -> Result<()> {
-    harden()?;
     let config = read_config(config, &["keyBackupOutput"], &[])?;
     qualified_platform()?;
     let output = path(&config["keyBackupOutput"])?;
@@ -655,7 +649,6 @@ fn resolve(args: &CreateArgs) -> Result<(Mode, &'static str)> {
 }
 
 pub(super) fn run_create(args: CreateArgs, ctx: CliContext) -> Result<()> {
-    harden()?;
     let (mode, profile) = resolve(&args)?;
     let multiple = profile == MULTI_ENTRY_PROFILE_ID;
     let large = args.resource_profile.is_some();

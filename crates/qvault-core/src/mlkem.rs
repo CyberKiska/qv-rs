@@ -9,12 +9,10 @@ pub const ML_KEM_1024_PUBLIC_KEY_SIZE: usize = 1568;
 pub const ML_KEM_1024_SECRET_KEY_SIZE: usize = 3168;
 pub const ML_KEM_1024_ENCAPSULATED_KEY_SIZE: usize = 1568;
 
-pub fn generate_key_pair() -> Result<(Vec<u8>, Vec<u8>)> {
-    let seed = secret_random_array::<64>()?;
-    generate_key_pair_inner(seed)
-}
+type ExpandedKey = Zeroizing<[u8; ML_KEM_1024_SECRET_KEY_SIZE]>;
 
-fn generate_key_pair_inner(seed: Zeroizing<[u8; 64]>) -> Result<(Vec<u8>, Vec<u8>)> {
+pub fn generate_key_pair() -> Result<(Vec<u8>, ExpandedKey)> {
+    let seed = secret_random_array::<64>()?;
     let mut d = Zeroizing::new([0u8; 32]);
     let mut z = Zeroizing::new([0u8; 32]);
     d.copy_from_slice(&seed[..32]);
@@ -22,10 +20,9 @@ fn generate_key_pair_inner(seed: Zeroizing<[u8; 64]>) -> Result<(Vec<u8>, Vec<u8
     let (encaps_key, decaps_key) = ml_kem_1024::KG::keygen_from_seed(*d, *z);
 
     let public_key = encaps_key.into_bytes().to_vec();
-    let secret_key_bytes = Zeroizing::new(decaps_key.into_bytes());
-    let secret_key = secret_key_bytes.to_vec();
+    let secret_key = Zeroizing::new(decaps_key.into_bytes());
     validate_public_key(&public_key)?;
-    validate_secret_key(&secret_key)?;
+    validate_secret_key(secret_key.as_slice())?;
     Ok((public_key, secret_key))
 }
 

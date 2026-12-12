@@ -24,6 +24,14 @@ For a real drill, supply your own independently retained canonical `RecoveryInte
 | `verify --capsule FILE… --intent PIN` | Accepts 1–16 capsules of one kind. Runs recovery with a discard sink. Read the exit status, `recoverable` and the per-input `inputs` array. A custodian can check whether their single capsule opened even when the threshold requires more. |
 | `restore --capsule FILE… --intent PIN --output NEW_FILE` | Accepts 2–16 capsules of one kind. After authentication, it publishes one file at a previously unused path in an existing directory owned by the caller with mode 0700. Check the exit status and the cleanup result. |
 
+For ordinary transparent recovery, a direct inner header or policy refusal may exclude a spare. A nested parsing, fragment or Merkle error stops the selection even when two other capsules opened. Retry with an intact quorum and the same independent pin. An `opened` result alone establishes neither pin agreement nor recoverability.
+
+Ordinary recovery admits at most 17 MiB per capsule and 64 MiB in total.
+Each opened regular file within the per-file limit counts once per supplied position,
+including repeated paths, hard links and unrecognized headers. Unreadable files and
+oversized files contribute no bytes and cannot supply a share. Large recovery uses
+its own admission rules.
+
 A foreign pin is reported as `unanchored`. Inputs that cannot be opened with the supplied keys are reported as `locked-or-corrupt`; an insufficient set can yield `locked-or-incomplete`. A capsule file over the 17 MiB bound is reported as `resource-limit` and is never read; one that cannot be opened or read is `unreadable`. The default profile counts copies once. The named personal threshold and multi-entry profiles refuse duplicate coordinates and require every selected capsule to authenticate. A 3-of-4 cohort requires three distinct coordinates. The `inputs` array preserves argument order. `--json` selects machine-readable output, and `--help` on each command lists its options.
 
 After a successful restore, `pathConfirmed` records whether the requested path
@@ -67,10 +75,14 @@ Statuses 4, 6, 7, 8, 10, 11 and 12 are reserved. No command returns them, and th
 
 ## Sealed capsules
 
-For QVCS inputs, supply one to three protected `--key-backup FILE` options and the same number of canonical public `--key-ref FILE` options. The nth backup pairs with the nth reference. A protected backup is a 198-byte container. The caller supplies one line of 64 lowercase hex characters plus a newline per key, in order, through an anonymous pipe on descriptor 3. On macOS an unnamed local socket pair, as used for a Node child-process pipe,
+For QVCS inputs, supply one to three protected `--key-backup FILE` options and the same number of canonical public `--key-ref FILE` options. The nth backup pairs with the nth reference. A protected backup is a 198-byte container. The caller supplies one line of 64 lowercase hex characters plus a newline per key, in order, through an anonymous pipe on descriptor 3. On macOS an unnamed local stream socket pair, as used for a Node child-process pipe,
 is also supported. The reader refuses a regular file, terminal, named FIFO
 (including one that was unlinked) or named socket on fd 3 before reading
-secret bytes. Have your secret provider write only those lines to the pipe. Keep their contents out of command arguments, environment variables and logs.
+secret bytes. Give the reader exclusive use of the read end. It temporarily enables
+nonblocking I/O on that file description. Have the secret provider write only
+the requested lines and close the write end within 30 seconds. A timeout or
+termination request during input aborts the read. Keep secrets out of command
+arguments, environment variables and logs.
 
 In this shell example `provide_backup_secret` stands for the caller's local secret provider. The shell gives the reader's descriptor 3 the pipe and connects its ordinary stdin to `/dev/null`. The same options and descriptor apply to `restore`.
 
@@ -82,9 +94,20 @@ provide_backup_secret | "$QV" --json verify \
 
 A QVCT transparent kit uses capsule files and the independent pin alone. Its envelope exposes inner metadata. For older archive families, use the [historical readers](README.md#historical-archives).
 
-## Recover several entries
+## Verify or recover a large entry
 
-For a single-entry kit on the qualified local filesystem, pass `--resource-profile large` to `verify` or `restore` to use encrypted disk scratch. Omit the option for the ordinary 8 MiB representation limit. The large profile is available on macOS only for now: on Linux its per-user scratch directory, `/run/user/<uid>`, is memory-backed, and the reader refuses memory-backed scratch. The explicit profile accepts at most 16 carriers, each at most 1,073,768,068 bytes. The reconstructed payload and representation capacity is at most 1,100,000,000 bytes and the entry capacity is at most 1,000,000,000 bytes. Actual limits also depend on the input lengths, available storage and recovery geometry. The decoder retains a 9 MiB live-secret budget. For larger quorums it authenticates complete spool records and retains bounded ranges for the basis rows. Restore uses its private output parent for scratch. Verify uses the operating system's private user scratch directory. On Linux this path is `/run/user/<uid>`. If its filesystem is tmpfs, large verify refuses before opening a key. This command has no alternate scratch argument. The large verify measurements below use macOS with local APFS. Large directory recovery is unsupported.
+For a single-entry kit, pass `--resource-profile large` to `verify` or `restore` to use encrypted disk scratch. Omit the option for the ordinary 8 MiB representation limit. The explicit profile accepts at most 16 carriers, each at most 1,073,768,068 bytes. The reconstructed payload and representation capacity is at most 1,100,000,000 bytes and the entry capacity is at most 1,000,000,000 bytes. Actual limits also depend on the input lengths, available storage and recovery geometry. The decoder retains a 9 MiB live-secret budget. For larger quorums it authenticates complete spool records and retains bounded ranges for the basis rows. Large directory recovery is unsupported.
+
+Restore always uses the held private output parent for scratch. Verify uses the operating system's private per-user directory by default. On Linux, `/run/user/<uid>` often uses tmpfs, which the reader refuses. To choose a disk directory explicitly, run
+
+```sh
+"$QV" --json verify --resource-profile large --scratch-directory "$private_disk_dir" \
+  --capsule "$first_capsule" "$second_capsule" --intent "$independent_pin"
+```
+
+For a sealed kit, supply the key options and fd 3 as above. Use an existing absolute directory owned by the effective user, mode 0700, without symlink components or extended ACLs. The reader checks free space and accepts local APFS on macOS or Linux filesystem types matching the ext4, XFS or Btrfs magic values. That check cannot establish the physical backing of a mount. Verify uses the held directory and refuses an invalid selection without falling back to another location. Neither command uses TMPDIR to select a scratch directory. The measurements below use macOS with local APFS.
+
+## Recover several entries
 
 Use `restore --output-directory --output "$out/new-directory"` with the capsule and intent arguments for a multi-entry kit. The final name must be absent and the parent private. The reader authenticates the representation before staging plaintext, checks each staged file against its length-bound digest, and publishes the whole directory with an exclusive rename. It creates directories with mode 0700 and files with mode 0600. It copies only names and bytes. Timestamps, ownership, xattrs and ACLs from the source are discarded. The local limit is 128 files and 512 directories including the root.
 
@@ -150,6 +173,14 @@ Keep the existing Rust refusal classes and exit values in integrations. The JS a
 | Reserved sealed suite 2 | Expect `unsupported-suite` / `provider-unavailable` before key or provider work. The public suite code and header length identify the layout. |
 | Ordinary reshare | Keep both old and new pins, together with the independent ML-DSA-87 owner public key. |
 | Composite receipt | Explicitly set `receiptSuiteId` to `QV-QSIG-ML-DSA-87-SLH-DSA-SHA2-256s-PURE-v1` and provide the independently retained SLH SPKI file as `ownerSlhPublicKey`. Verification also requires the ML owner key and both cohort pins. |
+
+The default `check-reshare` policy accepts QSIG only. For a previously retained JSON receipt,
+set `"historicalReceiptProfile": "QV-PERSONAL-RESHARE-CONTINUITY-ML-DSA-87-v1"`
+in the local check configuration. This read-only profile uses the exact ASCII profile ID as
+the ML-DSA-87 native context and signs the canonical record. QSIG uses an empty native
+context and signs the complete signature input. A format mismatch ends verification.
+Never derive the policy or the expected owner key from the receipt. Verify both cohorts
+separately. A valid statement alone cannot establish which successor is current.
 
 The kit creator emits a one-key receipt. Explicitly selecting a composite receipt policy requires both signatures over the same continuity record.
 

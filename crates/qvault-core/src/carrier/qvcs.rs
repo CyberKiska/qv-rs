@@ -7,7 +7,9 @@ use serde_json::json;
 use sha3::{Digest, Sha3_512};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::archive_objects::archive_state::PROFILE_ID as ARCHIVE_STATE_PROFILE_ID;
+use crate::archive_objects::archive_state::{
+    permits_archive_transition, PROFILE_ID as ARCHIVE_STATE_PROFILE_ID,
+};
 use crate::bytes::timing_safe_equal;
 use crate::digest::{digest_hash_frame, HashField, HashFieldValue, PUBLIC_KEY_REFERENCE};
 use crate::kdf::kmac256;
@@ -55,7 +57,7 @@ const QVSP_PRELUDE_BYTES: usize = 184;
 pub const QVSP_LOCAL_MAXIMUM_BYTES: u64 = 16 * 1024 * 1024;
 type Aes256GcmNonce = Nonce<<Aes256Gcm as AeadCore>::NonceSize>;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct QvcsCandidate<'a> {
     pub claimed_public_key_digest: [u8; 64],
     pub kem_suite_id: &'a str,
@@ -335,11 +337,6 @@ fn normalize_candidates(
     counters.preflight_calls += 1;
     let (preflight_public, preflight_private) = crate::mlkem::generate_key_pair()
         .map_err(|_| CarrierError::new(CarrierErrorCode::ProviderFailure))?;
-    let preflight_private: Zeroizing<[u8; 3_168]> = Zeroizing::new(
-        preflight_private
-            .try_into()
-            .map_err(|_| CarrierError::new(CarrierErrorCode::ProviderFailure))?,
-    );
     let (preflight_ciphertext, preflight_secret) = encapsulate(&preflight_public)
         .map_err(|_| CarrierError::new(CarrierErrorCode::ProviderFailure))?;
     let preflight_secret = Zeroizing::new(preflight_secret);
@@ -762,7 +759,7 @@ struct QvicStreamCollector {
 impl QvicStreamCollector {
     fn new(inner_capsule_length: usize, maximum_fragment_bytes: usize) -> CarrierResult<Self> {
         if inner_capsule_length < 32 || inner_capsule_length as u64 > 8_659_898_429 {
-            return fail(CarrierErrorCode::FormatInvalid);
+            return Err(CarrierError::new(CarrierErrorCode::FormatInvalid).at_qvic_admission());
         }
         if maximum_fragment_bytes == 0
             || u64::try_from(maximum_fragment_bytes)
@@ -857,7 +854,8 @@ impl QvicStreamCollector {
                 self.offset += count;
                 cursor += count;
                 if self.offset == self.header.len() {
-                    self.parse_header()?;
+                    self.parse_header()
+                        .map_err(CarrierError::at_qvic_admission)?;
                 }
                 continue;
             }
@@ -1946,7 +1944,7 @@ pub fn reseal_qvcs(
         .find(|record| record.reference["objectType"] == "archive-state")
         .and_then(|record| record.value["archiveStateProfileId"].as_str());
     let target = recipient_public_key_digest(recipient_public_key)?;
-    if profile != Some(ARCHIVE_STATE_PROFILE_ID)
+    if !permits_archive_transition("rotate", profile, ARCHIVE_STATE_PROFILE_ID)
         || opened.binding != PERSONAL_BINDING
         || timing_safe_equal(&target, opened.recipient_public_key_digest.as_slice())
     {
@@ -2277,6 +2275,19 @@ pub fn read_qvcs_structure(bytes: &[u8]) -> CarrierResult<QvcsResult<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candidate_debug_redacts_borrowed_der() {
+        let candidate = QvcsCandidate {
+            claimed_public_key_digest: [0; 64],
+            kem_suite_id: "suite",
+            key_object_generation: "generation",
+            private_key_der: &[17; 86],
+            private_key_encoding_id: "encoding",
+        };
+        assert!(format!("{candidate:?}").contains("[REDACTED]"));
+        assert!(!format!("{candidate:#?}").contains("17"));
+    }
 
     #[test]
     fn carrier_operation_failure_latch_rejects_a_later_match() {

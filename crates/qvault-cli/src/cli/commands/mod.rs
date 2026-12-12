@@ -12,6 +12,28 @@ mod inspect;
 mod restore;
 
 pub(super) fn run(command: Command, ctx: CliContext) -> Result<()> {
+    // Even keyless audit/inspection can hold a complete transparent share.
+    // Harden before opening any input, including ordinary recovery and fd 3.
+    #[cfg(unix)]
+    if matches!(
+        command,
+        Command::Inspect(_)
+            | Command::Audit(_)
+            | Command::Restore(_)
+            | Command::Verify(_)
+            | Command::Create(_)
+            | Command::ProvisionKey { .. }
+            | Command::Rotate { .. }
+            | Command::Reshare { .. }
+    ) {
+        use anyhow::Context;
+        use qvault_directory::process;
+
+        process::disable_core_dumps().context("process: core files cannot be disabled")?;
+        process::record_termination_signals()
+            .context("process: termination signals cannot be recorded")?;
+    }
+
     match command {
         Command::AuditApproval(args) => approval::run(args, ctx),
         Command::Inspect(args) => inspect::run_inspect(args, ctx),

@@ -1,6 +1,7 @@
 //! Resource admission from public file lengths. These bounds do not grant release authority.
 use super::{fail, CarrierErrorCode, CarrierResult};
 
+pub const ORDINARY_BATCH_BYTES: u64 = 64 * 1024 * 1024;
 pub const LARGE_CARRIER_BYTES: u64 = 1_073_768_068;
 const MAXIMUM_FRAMED_BYTES: u64 = 1_100_000_000;
 const MAXIMUM_ENTRY_BYTES: u64 = 1_000_000_000;
@@ -121,6 +122,16 @@ impl RecoveryResourceLimits {
         self,
         sources: &[&mut dyn super::ImmutableByteSource],
     ) -> CarrierResult<()> {
+        if self.large.is_none() {
+            let mut remaining = ORDINARY_BATCH_BYTES;
+            for source in sources {
+                let size = source.total_byte_length();
+                if size > self.carrier() || size > remaining {
+                    return fail(CarrierErrorCode::ResourceLimit);
+                }
+                remaining -= size;
+            }
+        }
         if let Some(admission) = self.large {
             if sources.len() > admission.count {
                 return fail(CarrierErrorCode::ResourceLimit);

@@ -296,32 +296,39 @@ pub(crate) fn with_revalidated_qvct_inner_source<T: Zeroize, S: ImmutableByteSou
     let structure = read_qvct_source(source, &mut cancel)?;
     let expected_outer_length = source.total_byte_length();
     let first_identity = Zeroizing::new(sha3_512_source(source, &mut cancel)?);
-    let (result, second_identity) = {
-        let mut inner =
-            begin_hashed_inner_source(source, structure, expected_outer_length, &mut cancel)?;
-        let result = consume(&mut inner);
-        let identity = inner.finish();
-        (result, identity)
-    };
-    let mut value = result?;
-    let second_identity = match second_identity {
-        Ok(identity) => Zeroizing::new(identity),
-        Err(error) => {
-            value.zeroize();
-            return Err(error);
+    let mut inner =
+        begin_hashed_inner_source(source, structure, expected_outer_length, &mut cancel)?;
+    let mut result = consume(&mut inner);
+    if let Err(error) = &result {
+        if !error.is_qvic_admission_refusal() {
+            return result;
         }
-    };
-    if let Err(error) = check_cancelled(&mut cancel) {
-        value.zeroize();
+        // An early header refusal may exclude a spare only if the bytes that
+        // caused it belong to the selected carrier. Finish the same hash pass.
+        if inner.next_offset < inner.length {
+            let mut buffer = Zeroizing::new(vec![0_u8; 64 * 1024]);
+            while inner.next_offset < inner.length {
+                let offset = inner.next_offset;
+                let n = (inner.length - offset).min(buffer.len() as u64) as usize;
+                read_exact_at(&mut inner, offset, &mut buffer[..n], &mut cancel)?;
+            }
+        }
+    }
+    let revalidated = inner.finish().and_then(|identity| {
+        let identity = Zeroizing::new(identity);
+        check_cancelled(&mut cancel)?;
+        if !crate::bytes::timing_safe_equal(first_identity.as_slice(), identity.as_slice()) {
+            return fail(CarrierErrorCode::StagingFailed);
+        }
+        Ok(())
+    });
+    if let Err(error) = revalidated {
+        if let Ok(value) = &mut result {
+            value.zeroize();
+        }
         return Err(error);
     }
-    let unchanged =
-        crate::bytes::timing_safe_equal(first_identity.as_slice(), second_identity.as_slice());
-    if !unchanged {
-        value.zeroize();
-        return fail(CarrierErrorCode::StagingFailed);
-    }
-    Ok(value)
+    result
 }
 
 pub fn verify_qvct_source<S: ImmutableByteSource + ?Sized>(
@@ -710,6 +717,20 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code(), CarrierErrorCode::ResourceLimit);
         assert_eq!(source.reads.get(), reads);
+    }
+
+    #[test]
+    fn a_substituted_bad_header_cannot_exclude_a_transparent_spare() {
+        let mut a = qvct(&vec![0_u8; 1_100_000]);
+        a[HEADER_BYTES..HEADER_BYTES + 4].copy_from_slice(b"QVIC");
+        let mut b = a.clone();
+        b[HEADER_BYTES] ^= 1;
+        let mut source = AbaSource { a, b, pass: 0 };
+        let error = verify_qvct_source(&mut source, 8 * 1024 * 1024, || false)
+            .err()
+            .expect("changed input");
+        assert_eq!(error.code(), CarrierErrorCode::StagingFailed);
+        assert!(!error.is_qvic_admission_refusal());
     }
 
     #[test]

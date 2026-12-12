@@ -31,7 +31,7 @@ const _: () = assert!(ADVERTISED_TOTAL_MAXIMUM_BYTES < WIRE_MAXIMUM_BYTES);
 const MANIFEST_FIELDS: &[&str] = &["entries", "profile", "salt", "schema", "version"];
 const ENTRY_FIELDS: &[&str] = &["digest", "length", "logicalName", "mediaType"];
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct QvrpResult<'a> {
     pub conforming_bytes_enabled: bool,
     pub entries: Vec<&'a [u8]>,
@@ -44,7 +44,7 @@ pub struct QvrpResult<'a> {
     pub status: &'static str,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct RepresentationManifestResult {
     pub canonical_bytes: Vec<u8>,
     pub digest: [u8; 64],
@@ -71,7 +71,7 @@ pub trait QvrpReadAt {
     fn read_at(&mut self, offset: u64, output: &mut [u8]) -> Result<usize, QvrpReadAtError>;
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct QvrpValidationResult {
     pub conforming_bytes_enabled: bool,
     pub entry_count: u32,
