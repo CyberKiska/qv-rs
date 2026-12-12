@@ -8,7 +8,7 @@ use super::{fail, CarrierError, CarrierErrorCode, CarrierResult, Cursor, STATUS}
 pub const BYTES: usize = 41;
 pub const PROFILE_ID: &str = "QV-SHAMIR-GF256-AES-POLY-11B-SHARE-32-v1";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct QvshResult<'a> {
     pub conforming_bytes_enabled: bool,
     pub coordinate: u8,

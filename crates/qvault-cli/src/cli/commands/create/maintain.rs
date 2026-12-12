@@ -65,7 +65,6 @@ fn reference_value(reference: &TypedReference) -> Value {
 }
 
 pub(crate) fn run_rotate(config: &Path, ctx: CliContext) -> Result<()> {
-    harden()?;
     let config = read_config(
         config,
         &[
@@ -256,7 +255,6 @@ pub(crate) fn run_check_reshare(config: &Path, ctx: CliContext) -> Result<()> {
 }
 
 pub(crate) fn run_reshare(config: &Path, ctx: CliContext) -> Result<()> {
-    harden()?;
     let config = read_config(
         config,
         &[

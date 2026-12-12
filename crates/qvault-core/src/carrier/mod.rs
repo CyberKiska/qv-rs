@@ -64,6 +64,25 @@ pub use spool::{
 
 use std::fmt::{Display, Formatter};
 
+// Borrowed keys, shares, plaintext and private manifest data must stay out of diagnostics.
+macro_rules! redacted_debug {
+    ($($name:ident $(<$lifetime:lifetime>)?),+ $(,)?) => {$(
+        impl std::fmt::Debug for $name $(<$lifetime>)? {
+            fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+                f.write_str(concat!(stringify!($name), "([REDACTED])"))
+            }
+        }
+    )+};
+}
+
+redacted_debug!(
+    QvcsCandidate<'_>,
+    QvshResult<'_>,
+    QvrpResult<'_>,
+    RepresentationManifestResult,
+    QvrpValidationResult,
+);
+
 pub const STATUS: &str = "exploratory-disabled";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

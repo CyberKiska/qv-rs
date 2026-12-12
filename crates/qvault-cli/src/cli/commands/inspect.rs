@@ -19,8 +19,9 @@ pub(super) fn run_inspect(args: InspectArgs, ctx: CliContext) -> Result<()> {
 
 #[cfg(unix)]
 pub(super) mod unix {
-    use std::io::Read;
+    use qvault_directory::process;
     use std::path::Path;
+    use zeroize::Zeroizing;
 
     use anyhow::Result;
     use qvault_core::carrier::{
@@ -37,17 +38,8 @@ pub(super) mod unix {
 
     /// Whole bytes of a regular file: no symbolic-link component and no more
     /// than the local carrier bound. `None` is reported as `unreadable`.
-    pub(in super::super) fn read_artifact(path: &Path) -> Option<Vec<u8>> {
-        let file = qvault_directory::regular_path(path).ok()?;
-        let opened = file.metadata().ok()?;
-        if opened.len() > MAXIMUM_ARTIFACT_BYTES {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity(usize::try_from(opened.len()).ok()?);
-        file.take(MAXIMUM_ARTIFACT_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        (bytes.len() as u64 == opened.len()).then_some(bytes)
+    pub(in super::super) fn read_artifact(path: &Path) -> Option<Zeroizing<Vec<u8>>> {
+        super::super::files::read_bounded_control(path, "artifact", MAXIMUM_ARTIFACT_BYTES).ok()
     }
 
     /// A framing failure with a public class is a result; any other error is not.
@@ -125,10 +117,16 @@ pub(super) mod unix {
         }
         let mut artifacts = Vec::with_capacity(args.artifacts.len());
         for path in &args.artifacts {
+            if process::termination_requested() {
+                return Err(CarrierError::new(CarrierErrorCode::Cancelled).into());
+            }
             artifacts.push(match read_artifact(path) {
                 Some(bytes) => classify(&bytes)?,
                 None => json!({ "kind": "unreadable" }),
             });
+        }
+        if process::termination_requested() {
+            return Err(CarrierError::new(CarrierErrorCode::Cancelled).into());
         }
         if ctx.json {
             let report = json!({

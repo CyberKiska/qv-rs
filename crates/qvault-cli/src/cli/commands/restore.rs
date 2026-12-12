@@ -1268,24 +1268,6 @@ pub(crate) mod unix {
         }
     }
 
-    fn resolve_recovery_key(
-        kind: CapsuleKind,
-        key: KeyInput<'_>,
-        large: bool,
-    ) -> Result<(KeyMaterials, &'static str)> {
-        if large {
-            process::disable_core_dumps().context("process: core files cannot be disabled")?;
-        }
-        // A blocked read on descriptor 3 still has the default signal disposition:
-        // no scratch store exists yet. Install cooperative cleanup before all spool work.
-        let material = resolve_key(kind, key)?;
-        if large {
-            process::record_termination_signals()
-                .context("process: termination signals cannot be recorded")?;
-        }
-        Ok(material)
-    }
-
     pub(super) fn restore(args: RestoreArgs, ctx: CliContext) -> Result<()> {
         #[cfg(feature = "deterministic-test-vectors")]
         let test_seed = args.unprotected_test_seed_stdin;
@@ -1693,7 +1675,7 @@ pub(crate) mod unix {
                 SpoolPool::preflight(held, a, true)
             })
             .transpose()?;
-        let (candidate_material, key_label) = resolve_recovery_key(kind, key, large)?;
+        let (candidate_material, key_label) = resolve_key(kind, key)?;
 
         let memory = Rc::new(Cell::new(SPOOL_MEMORY_BYTES));
         let candidates = candidates_of(&candidate_material)?;
@@ -1915,7 +1897,7 @@ pub(crate) mod unix {
         let disk_pool = admission
             .map(|a| SpoolPool::preflight(qvault_directory::user_scratch_directory()?, a, false))
             .transpose()?;
-        let (candidate_material, _) = resolve_recovery_key(kind, key, large)?;
+        let (candidate_material, _) = resolve_key(kind, key)?;
         let candidates = candidates_of(&candidate_material)?;
         let memory = Rc::new(Cell::new(SPOOL_MEMORY_BYTES));
         if let Err(error) = classify_inputs(
@@ -2028,6 +2010,27 @@ pub(crate) mod unix {
             true
         }
 
+        #[test]
+        fn ordinary_verify_disables_core_files_before_admitting_inputs() {
+            use clap::Parser;
+            if delegated_to_child() {
+                return;
+            }
+            let missing = Scratch::new("missing").0.join("absent");
+            let command = crate::cli::Cli::try_parse_from([
+                "qvault-cli",
+                "verify",
+                "--intent",
+                missing.to_str().unwrap(),
+                "--capsule",
+                missing.to_str().unwrap(),
+            ])
+            .unwrap()
+            .command;
+            assert!(crate::cli::commands::run(command, context()).is_err());
+            assert_eq!(process::core_dump_limits().unwrap(), (0, 0));
+        }
+
         struct Scratch(PathBuf);
 
         impl Scratch {
@@ -2085,10 +2088,12 @@ pub(crate) mod unix {
         #[test]
         fn secret_transport_accepts_only_unnamed_local_socket_peers() {
             use std::os::fd::OwnedFd;
-            use std::os::unix::net::{UnixListener, UnixStream};
+            use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 
             let (local, _peer) = UnixStream::pair().unwrap();
             assert!(is_anonymous_secret_pipe(&File::from(OwnedFd::from(local))).unwrap());
+            let (datagram, _other) = UnixDatagram::pair().unwrap();
+            assert!(!is_anonymous_secret_pipe(&File::from(OwnedFd::from(datagram))).unwrap());
             let scratch = Scratch::new("socket");
             let path = scratch.0.join("s");
             let listener = UnixListener::bind(&path).unwrap();
