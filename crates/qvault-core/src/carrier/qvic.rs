@@ -713,14 +713,7 @@ fn verify_parsed_qvic<'a>(
                         == (state["minimumDisclosureProfileId"]
                             == TRANSPARENT_DISCLOSURE_PROFILE_ID))
                 && (!transparent_required || carrier == QvicCarrier::Transparent)
-                && (!matches!(
-                    profile,
-                    Some(
-                        PERSONAL_THRESHOLD_PROFILE_ID
-                            | MULTI_ENTRY_PROFILE_ID
-                            | INVENTORY_PROFILE_ID
-                    )
-                ) || cohort["shareThreshold"] == cohort["fragmentRecoveryCount"])
+                && cohort["shareThreshold"] == cohort["fragmentRecoveryCount"]
                 // Either side of the inventory pairing admits only personal holders and at most 16 capsules.
                 && (!(inventory || inventory_state)
                     || (cohort["participantSetRef"].is_null()
