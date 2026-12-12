@@ -23,6 +23,59 @@
       "outcome": "positive"
     },
     {
+      "file": "unequal-pin.json",
+      "sha3_512": "b9a75429b2622e78a0af2ec9ed777b02b815551ecf4fde4a460e5d2e81b7c2346c484129d57abbdd19b0412eb0d027ec9970da5f1dcc893cebddd203195f8b96",
+      "outcome": "positive"
+    },
+    {
+      "file": "unequal-0.qvct",
+      "sha3_512": "e094953cc36efee10239b6ff86131ecf9bb2360b59bac8446e4a057f1d41cec70c495815e7f9e6860bd1c3cb889ee4efff62bcea02cab2cccc330fffcbf4ae25",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "publicErrorClass": "policy-ineligible",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 17,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "unequal-1.qvct",
+      "sha3_512": "1d733edd240bd31055cb3b8c13ceb52c240bfd9064e8aa804843651ff4610123f441ae058cacc73517c1cd145107b24b8a42453e3804c31c89bdf334975da8eb",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "publicErrorClass": "policy-ineligible",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 17,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "unequal-2.qvct",
+      "sha3_512": "958220152ab6b7acf6b82e1a07540cede49ebf1f3e4ee8f84be1f7b9530d0cf8d9def00d20fc3722d8774c983e42ee33d179f9a1c4dbdd3f5561286cab525398",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "publicErrorClass": "policy-ineligible",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 17,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
+      "file": "unequal-3.qvct",
+      "sha3_512": "3058c54967ba5a45eb40256b087a9c81aad27a0a6061d4e3a73d3cf3efa72bc4e23f647f34590542b57a2b9078941b5db1947168f7b7dce8d050ce3a51c206fb",
+      "outcome": "negative",
+      "firstFailingStage": 9,
+      "publicErrorClass": "policy-ineligible",
+      "expectedSecretProviderCallCount": 0,
+      "expectedWorkCount": 17,
+      "workCountUnit": "stage-9-join-attempts-through-first-refusal",
+      "allocationCeilingBytes": 1050268,
+      "expectedPlaintextCallbackCount": 0
+    },
+    {
       "file": "extra-slot-pin.json",
       "sha3_512": "30e7f3766fd7e6aede9a09664098b6c6a1027b57dedcf17bf9c33ee5217519bc037efe5fa2ccb19da79b4351f2f2b8ba525217a7602bba1a7a90b426f07e7c87",
       "outcome": "positive"

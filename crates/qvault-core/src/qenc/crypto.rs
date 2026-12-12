@@ -991,15 +991,22 @@ mod tests {
         for (fault, success, calls) in [
             (Some((1, AesKwError::ProviderOperationFailed)), false, 2),
             (Some((2, AesKwError::ProviderOperationFailed)), false, 6),
-            (Some((1, AesKwError::IntegrityCheckFailed)), true, 6),
-            (None, true, 8),
+            (Some((1, AesKwError::ProviderUnavailable)), false, 2),
+            (Some((2, AesKwError::ProviderUnavailable)), false, 6),
+            (Some((1, AesKwError::ProviderIdentityMismatch)), false, 2),
+            (Some((2, AesKwError::ProviderIdentityMismatch)), false, 6),
+            (Some((1, AesKwError::UnsupportedRuntime)), false, 2),
+            (Some((2, AesKwError::UnsupportedRuntime)), false, 6),
+            (Some((1, AesKwError::IntegrityCheckFailed)), true, 10),
+            (Some((2, AesKwError::IntegrityCheckFailed)), true, 10),
+            (None, true, 12),
         ] {
             UNWRAP_FAULT.set(fault);
             let mut observed = 0;
             let result = recover_authenticated_dek_observed(
                 &envelope,
                 expected,
-                &[candidate, candidate],
+                &[candidate, candidate, candidate],
                 || true,
                 || observed += 1,
                 || false,

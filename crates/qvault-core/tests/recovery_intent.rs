@@ -195,11 +195,13 @@ fn deep_archive_pins_round_trip_and_qvic_refuses_a_sealed_carrier_or_extra_slot(
             .code(),
         CarrierErrorCode::PolicyIneligible
     );
-    let extra = fs::read(deep.join("extra-slot-0.qvct")).unwrap();
-    assert_eq!(
-        verify_qvic(&extra[16..], || false).unwrap_err().code(),
-        CarrierErrorCode::PolicyIneligible
-    );
+    for name in ["extra-slot-0.qvct", "unequal-0.qvct"] {
+        let invalid = fs::read(deep.join(name)).unwrap();
+        assert_eq!(
+            verify_qvic(&invalid[16..], || false).unwrap_err().code(),
+            CarrierErrorCode::PolicyIneligible
+        );
+    }
 }
 
 #[test]

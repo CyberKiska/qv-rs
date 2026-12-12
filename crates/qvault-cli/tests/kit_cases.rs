@@ -140,7 +140,7 @@ fn run(
     pin: &Path,
     output: Option<&Path>,
 ) -> Output {
-    run_with_profile(command, capsules, keys, pin, output, None)
+    run_with_profile(command, capsules, keys, pin, output, None, None)
 }
 
 fn run_with_profile(
@@ -150,6 +150,7 @@ fn run_with_profile(
     pin: &Path,
     output: Option<&Path>,
     profile: Option<&str>,
+    scratch: Option<&Path>,
 ) -> Output {
     let mut shell = Command::new("/bin/sh");
     shell.args(["-c", r#"exec "$@" 3<&0 </dev/null"#, "sh", cli()]);
@@ -164,6 +165,9 @@ fn run_with_profile(
     process.arg("--intent").arg(pin);
     if let Some(profile) = profile {
         process.arg("--resource-profile").arg(profile);
+    }
+    if let Some(path) = scratch {
+        process.arg("--scratch-directory").arg(path);
     }
     if let Some(output) = output {
         process.arg("--output").arg(output);
@@ -418,6 +422,39 @@ fn any_two_transparent_capsules_restore_the_entry_without_a_key() {
     }
     let drill = run("verify", &paths(&kit, &[0, 2]), &[], &kit.pin, None);
     assert!(drill.status.success(), "{drill:?}");
+}
+
+#[test]
+fn transparent_spare_requires_a_direct_header_or_policy_refusal() {
+    let scratch = Scratch::new("transparent-spare");
+    let kit = transparent();
+    let spare = scratch.0.join("spare.qvct");
+    let inputs = [kit.capsules[0].as_path(), kit.capsules[1].as_path(), &spare];
+    let original = fs::read(&kit.capsules[2]).unwrap();
+    let mut bytes = original.clone();
+    bytes[16] ^= 1;
+    fs::write(&spare, &bytes).unwrap();
+    let result = restored(&scratch, "intact", &inputs, &[], &kit.pin);
+    assert_eq!(statuses(&result), ["opened", "opened", "format-invalid"]);
+    let ineligible = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../qvault-core/tests/data/corpus/v3/m2/deep-archive/extra-slot-0.qvct");
+    fs::copy(ineligible, &spare).unwrap();
+    let result = restored(&scratch, "policy", &inputs, &[], &kit.pin);
+    assert_eq!(statuses(&result), ["opened", "opened", "policy-ineligible"]);
+    // Nested descriptor errors and authenticated fragment mismatches are terminal.
+    for position in [original.len() - 1, 16 + 32] {
+        let mut bytes = original.clone();
+        bytes[position] ^= 1;
+        fs::write(&spare, &bytes).unwrap();
+        let output = scratch.0.join("refused");
+        let result = run("restore", &inputs, &[], &kit.pin, Some(&output));
+        assert!(!result.status.success(), "{result:?}");
+        assert!(!output.exists());
+        let drill = run("verify", &inputs, &[], &kit.pin, None);
+        assert!(!drill.status.success());
+        assert_eq!(report(&drill)["ok"], false);
+        assert_eq!(statuses(&drill), ["opened", "opened", "not-evaluated"]);
+    }
 }
 
 #[test]
@@ -978,17 +1015,21 @@ fn personal_reshare_epoch_one_preserves_old_state_and_separates_the_quorums() {
 }
 
 #[test]
-#[cfg_attr(
-    not(target_os = "macos"),
-    ignore = "Linux large-profile scratch is /run/user, which is memory-backed and refused"
-)]
 fn explicit_large_profile_restores_and_verifies_sealed_and_transparent_kits() {
     let scratch = Scratch::new("large-pair");
     for (index, kit) in [owner(), transparent()].into_iter().enumerate() {
         let capsules = paths(&kit, &[0, 1]);
         let keys: Vec<_> = kit.keys.iter().collect();
         let output = scratch.0.join(format!("restored-{index}"));
-        let verified = run_with_profile("verify", &capsules, &keys, &kit.pin, None, Some("large"));
+        let verified = run_with_profile(
+            "verify",
+            &capsules,
+            &keys,
+            &kit.pin,
+            None,
+            Some("large"),
+            Some(&scratch.0),
+        );
         assert!(verified.status.success(), "{verified:?}");
         assert_eq!(report(&verified)["recoverable"], true);
         let result = run_with_profile(
@@ -998,6 +1039,7 @@ fn explicit_large_profile_restores_and_verifies_sealed_and_transparent_kits() {
             &kit.pin,
             Some(&output),
             Some("large"),
+            None,
         );
         assert!(result.status.success(), "{result:?}");
         assert_eq!(fs::read(&output).unwrap(), entry());
@@ -1008,11 +1050,62 @@ fn explicit_large_profile_restores_and_verifies_sealed_and_transparent_kits() {
             &kit.pin,
             Some(&output),
             Some("large"),
+            None,
         );
         assert!(!again.status.success());
         assert_eq!(fs::read(&output).unwrap(), entry());
     }
     assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
+}
+
+#[test]
+fn explicit_scratch_is_private_and_exclusive_to_large_verification() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new("large-scratch");
+    let kit = transparent();
+    let capsules = paths(&kit, &[0, 1]);
+    let link = scratch.0.join("alias");
+    symlink(&scratch.0, &link).unwrap();
+    let check = |directory: &Path| {
+        run_with_profile(
+            "verify",
+            &capsules,
+            &[],
+            &kit.pin,
+            None,
+            Some("large"),
+            Some(directory),
+        )
+    };
+    for path in [Path::new("."), &link, &scratch.0.join("missing"), &kit.pin] {
+        assert_eq!(check(path).status.code(), Some(9));
+    }
+    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o750)).unwrap();
+    assert_eq!(check(&scratch.0).status.code(), Some(9));
+    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let ordinary = run_with_profile(
+        "verify",
+        &capsules,
+        &[],
+        &kit.pin,
+        None,
+        None,
+        Some(&scratch.0),
+    );
+    assert_eq!(ordinary.status.code(), Some(2));
+    let destination = scratch.0.join("output");
+    let restore = run_with_profile(
+        "restore",
+        &capsules,
+        &[],
+        &kit.pin,
+        Some(&destination),
+        Some("large"),
+        Some(&scratch.0),
+    );
+    assert_eq!(restore.status.code(), Some(2));
+    assert!(!destination.exists());
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
 }
 
 #[test]
@@ -1086,6 +1179,7 @@ fn explicit_large_profile_refuses_oversized_spare_before_opening_keys() {
             &kit.pin,
             (command == "restore").then_some(output.as_path()),
             Some("large"),
+            None,
         );
         assert!(!result.status.success());
         assert!(

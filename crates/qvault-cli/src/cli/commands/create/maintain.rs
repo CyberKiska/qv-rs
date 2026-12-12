@@ -65,7 +65,6 @@ fn reference_value(reference: &TypedReference) -> Value {
 }
 
 pub(crate) fn run_rotate(config: &Path, ctx: CliContext) -> Result<()> {
-    harden()?;
     let config = read_config(
         config,
         &[
@@ -169,10 +168,14 @@ fn verify_receipt(
     receipt: &[u8],
     owner: &[u8],
     slh_owner: Option<&[u8]>,
+    historical: bool,
     predecessor: &RecoveryIntent,
     successor: &RecoveryIntent,
 ) -> Result<()> {
-    if receipt.first() != Some(&b'{') {
+    if (receipt.first() == Some(&b'{')) != historical {
+        return Err(anyhow!("receipt profile mismatch"));
+    }
+    if !historical {
         let raw = owner
             .strip_prefix(&ML_DSA_87_SPKI_PREFIX[..])
             .ok_or_else(|| anyhow!("invalid owner key"))?;
@@ -220,7 +223,11 @@ pub(crate) fn run_check_reshare(config: &Path, ctx: CliContext) -> Result<()> {
     let config = read_config(
         config,
         &["intent", "ownerPublicKey", "receipt", "successorIntent"],
-        &["receiptSuiteId", "ownerSlhPublicKey"],
+        &[
+            "receiptSuiteId",
+            "ownerSlhPublicKey",
+            "historicalReceiptProfile",
+        ],
     )?;
     qualified_platform()?;
     let predecessor = threshold_pin(&path(&config["intent"])?)?;
@@ -232,6 +239,15 @@ pub(crate) fn run_check_reshare(config: &Path, ctx: CliContext) -> Result<()> {
     let successor = pin(&path(&config["successorIntent"])?)?;
     let receipt =
         read_bounded_control(&path(&config["receipt"])?, "receipt", RECEIPT_MAXIMUM_BYTES)?;
+    let historical = match config.get("historicalReceiptProfile") {
+        None => false,
+        Some(id)
+            if id == RESHARE_CONTINUITY_PROFILE_ID && config.get("receiptSuiteId").is_none() =>
+        {
+            true
+        }
+        _ => return Err(invalid_configuration()),
+    };
     let slh = match (
         config.get("receiptSuiteId"),
         config.get("ownerSlhPublicKey"),
@@ -246,6 +262,7 @@ pub(crate) fn run_check_reshare(config: &Path, ctx: CliContext) -> Result<()> {
         &receipt,
         &owner,
         slh.as_ref().map(|key| key.as_slice()),
+        historical,
         &predecessor,
         &successor,
     )
@@ -256,7 +273,6 @@ pub(crate) fn run_check_reshare(config: &Path, ctx: CliContext) -> Result<()> {
 }
 
 pub(crate) fn run_reshare(config: &Path, ctx: CliContext) -> Result<()> {
-    harden()?;
     let config = read_config(
         config,
         &[
@@ -335,7 +351,7 @@ pub(crate) fn run_reshare(config: &Path, ctx: CliContext) -> Result<()> {
             &signing_key,
             None,
         )?;
-        verify_receipt(&receipt, &owner, None, &intent, &successor)?;
+        verify_receipt(&receipt, &owner, None, false, &intent, &successor)?;
         // Every planned subset and the full set authenticate completely, first in memory and
         // then from the delivered files.
         let plan = self_check_subsets(count, threshold.into())?;
@@ -378,7 +394,7 @@ pub(crate) fn run_reshare(config: &Path, ctx: CliContext) -> Result<()> {
             None,
         )?;
         let readback = read_bounded_control(&receipt_path, "receipt", RECEIPT_MAXIMUM_BYTES)?;
-        verify_receipt(&readback, &owner, None, &intent, &successor)?;
+        verify_receipt(&readback, &owner, None, false, &intent, &successor)?;
         outputs.pins(&pin_parents, &kit.recovery_intent)?;
         if reader_identity()? != reader {
             return Err(anyhow!("reader changed"));

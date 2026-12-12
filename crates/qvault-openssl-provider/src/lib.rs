@@ -223,6 +223,29 @@ struct AesKwOperation {
     _library: LibCtx,
 }
 
+// Substitute an empty provider error stack at the real error-mapping boundary.
+// Production builds evaluate the original call alone.
+#[cfg(test)]
+thread_local! {
+    static KW_FAILURE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+macro_rules! kw_call {
+    ($stage:literal, $call:expr) => {{
+        #[cfg(test)]
+        if KW_FAILURE.get() == Some($stage) {
+            KW_FAILURE.set(None);
+            Err(openssl::error::ErrorStack::get())
+        } else {
+            $call
+        }
+        #[cfg(not(test))]
+        {
+            $call
+        }
+    }};
+}
+
 impl AesKwOperation {
     fn new(kek: &[u8; 32], wrap: bool) -> Result<Self, AesKwError> {
         openssl::init();
@@ -235,10 +258,13 @@ impl AesKwOperation {
         // configuration from selecting a different implementation.
         let provider = Provider::load(Some(&library), "default")
             .map_err(|_| AesKwError::ProviderUnavailable)?;
-        let cipher = Cipher::fetch(
-            Some(&library),
-            AES_256_KW_ALGORITHM,
-            Some(AES_256_KW_PROVIDER_PROPERTIES),
+        let cipher = kw_call!(
+            "fetch",
+            Cipher::fetch(
+                Some(&library),
+                AES_256_KW_ALGORITHM,
+                Some(AES_256_KW_PROVIDER_PROPERTIES),
+            )
         )
         .map_err(|_| AesKwError::ProviderUnavailable)?;
         // AES-256-WRAP-PAD has a distinct NID and a four-byte IV. The exact NID and
@@ -250,7 +276,8 @@ impl AesKwOperation {
         {
             return Err(AesKwError::ProviderIdentityMismatch);
         }
-        let mut context = CipherCtx::new().map_err(|_| AesKwError::ProviderUnavailable)?;
+        let mut context =
+            kw_call!("allocate", CipherCtx::new()).map_err(|_| AesKwError::ProviderUnavailable)?;
         context.set_flags(CipherCtxFlags::FLAG_WRAP_ALLOW);
         // Passing no IV selects RFC 3394's default A6A6A6A6A6A6A6A6 initial value.
         if wrap {
@@ -258,9 +285,11 @@ impl AesKwOperation {
                 .encrypt_init(Some(&cipher), Some(kek), None)
                 .map_err(|_| AesKwError::ProviderOperationFailed)?;
         } else {
-            context
-                .decrypt_init(Some(&cipher), Some(kek), None)
-                .map_err(|_| AesKwError::IntegrityCheckFailed)?;
+            kw_call!(
+                "decrypt-init",
+                context.decrypt_init(Some(&cipher), Some(kek), None)
+            )
+            .map_err(|_| AesKwError::ProviderOperationFailed)?;
         }
         // This is defense in depth: non-padding is already fixed by the fetched
         // algorithm identity. The safe wrapper exposes OpenSSL's padding control.
@@ -325,24 +354,30 @@ pub fn aes256_kw_unwrap_32(
     // openssl's checked wrap-mode update requires input + 8 bytes even when
     // unwrapping. Zeroizing covers provider output on success and failure.
     let mut provider_output = Zeroizing::new([0_u8; 48]);
-    let written = operation
-        .context
-        .cipher_update(wrapped, Some(provider_output.as_mut_slice()))
-        .map_err(|stack| {
-            classify_unwrap_update(
-                stack
-                    .errors()
-                    .iter()
-                    .map(|error| (error.library_code(), error.reason_code())),
-            )
-        })?;
+    let written = kw_call!(
+        "update",
+        operation
+            .context
+            .cipher_update(wrapped, Some(provider_output.as_mut_slice()))
+    )
+    .map_err(|stack| {
+        classify_unwrap_update(
+            stack
+                .errors()
+                .iter()
+                .map(|error| (error.library_code(), error.reason_code())),
+        )
+    })?;
     if written != 32 {
         return Err(AesKwError::ProviderOperationFailed);
     }
-    let final_written = operation
-        .context
-        .cipher_final(&mut provider_output[written..])
-        .map_err(|_| AesKwError::ProviderOperationFailed)?;
+    let final_written = kw_call!(
+        "final",
+        operation
+            .context
+            .cipher_final(&mut provider_output[written..])
+    )
+    .map_err(|_| AesKwError::ProviderOperationFailed)?;
     if final_written != 0 {
         return Err(AesKwError::ProviderOperationFailed);
     }
@@ -817,6 +852,25 @@ mod tests {
             aes256_kw_wrap_32(&kek, &expected.try_into().unwrap()).unwrap(),
             wrapped
         );
+    }
+
+    #[test]
+    fn kw_provider_faults_never_signal_integrity_failure() {
+        let kek = [0x52; 32];
+        let wrapped = aes256_kw_wrap_32(&kek, &[0x93; 32]).unwrap();
+        for (stage, expected) in [
+            ("allocate", AesKwError::ProviderUnavailable),
+            ("fetch", AesKwError::ProviderUnavailable),
+            ("decrypt-init", AesKwError::ProviderOperationFailed),
+            ("update", AesKwError::ProviderOperationFailed),
+            ("final", AesKwError::ProviderOperationFailed),
+        ] {
+            KW_FAILURE.set(Some(stage));
+            let result = aes256_kw_unwrap_32(&kek, &wrapped);
+            assert_eq!(KW_FAILURE.get(), None, "{stage}");
+            assert_eq!(result.err(), Some(expected), "{stage}");
+        }
+        assert!(aes256_kw_unwrap_32(&kek, &wrapped).is_ok());
     }
 
     #[test]

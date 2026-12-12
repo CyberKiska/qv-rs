@@ -90,3 +90,82 @@ pub fn os_build() -> io::Result<String> {
 pub fn os_build() -> io::Result<String> {
     Err(io::ErrorKind::Unsupported.into())
 }
+
+/// Duplicate fd 3 without reopening a path or waiting for a FIFO writer.
+/// The caller must validate the descriptor before either reading or changing its flags.
+pub fn duplicate_secret_input() -> io::Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    // No pointers. Missing fd 3 fails with EBADF.
+    let fd = unsafe { libc::fcntl(3, libc::F_DUPFD_CLOEXEC, 4) };
+    status(fd)?;
+    // A successful fcntl returned a newly owned descriptor.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+/// Read an exclusively supplied anonymous pipe or socket up to EOF or a full buffer.
+/// Duplicates share file status flags. Restore the original flags on ordinary exit.
+/// The caller owns and wipes the buffer even on refusal.
+pub fn read_pipe(
+    file: &mut std::fs::File,
+    output: &mut [u8],
+    timeout: std::time::Duration,
+) -> io::Result<usize> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
+
+    let started = Instant::now();
+    let fd = file.as_raw_fd();
+    // The file remains live throughout both flag changes. All arguments are integers.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    status(flags)?;
+    status(unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) })?;
+    let result = (|| {
+        let mut used = 0;
+        loop {
+            if termination_requested() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if used == output.len() {
+                return Ok(used);
+            }
+            match file.read(&mut output[used..]) {
+                Ok(0) => return Ok(used),
+                Ok(count) => used += count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    // A restarted sleep cannot extend the deadline by a full read timeout.
+                    std::thread::sleep(remaining.min(Duration::from_millis(10)));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    })();
+    status(unsafe { libc::fcntl(fd, libc::F_SETFL, flags) })?;
+    result
+}
+
+/// A zero-length datagram is not end of file. Only a byte stream has the
+/// required framing semantics for a socket used as a secret pipe.
+#[cfg(target_os = "macos")]
+pub fn is_stream_socket(file: &std::fs::File) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    let mut kind: libc::c_int = 0;
+    let size = std::mem::size_of_val(&kind) as libc::socklen_t;
+    let mut length = size;
+    // Both outputs are live and nonoverlapping. SO_TYPE returns one int.
+    status(unsafe {
+        libc::getsockopt(
+            file.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_TYPE,
+            std::ptr::addr_of_mut!(kind).cast(),
+            &mut length,
+        )
+    })?;
+    Ok(length == size && kind == libc::SOCK_STREAM)
+}

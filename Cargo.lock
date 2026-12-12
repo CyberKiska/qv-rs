@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "qvault-cli"
-version = "3.1.0-rc.2"
+version = "3.1.0-rc.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -478,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "qvault-core"
-version = "3.1.0-rc.2"
+version = "3.1.0-rc.3"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -500,14 +500,14 @@ dependencies = [
 
 [[package]]
 name = "qvault-directory"
-version = "3.1.0-rc.2"
+version = "3.1.0-rc.3"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "qvault-openssl-provider"
-version = "3.1.0-rc.2"
+version = "3.1.0-rc.3"
 dependencies = [
  "fips204",
  "openssl",

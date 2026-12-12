@@ -80,7 +80,7 @@ pub(crate) mod unix {
         QvcsCandidate, QvcsOpenCounters, QvrpEntryPublicationContext, QvrpPublicationAuthorization,
         QvrpStagedPublication, RecoveryIntent, RecoveryPublicationCounters,
         RecoveryPublicationResult, SpoolOperationError, SpoolOperationResult, SpoolPurpose,
-        Stage11Limits, TransactionalStore,
+        Stage11Limits, TransactionalStore, ORDINARY_BATCH_BYTES,
     };
     use qvault_core::error::{coded, QvCode};
     use qvault_directory::process;
@@ -150,6 +150,7 @@ pub(crate) mod unix {
     enum InputStatus {
         NotEvaluated,
         Opened,
+        PolicyIneligible,
         LockedOrCorrupt,
         Duplicate,
         FormatInvalid,
@@ -165,6 +166,7 @@ pub(crate) mod unix {
             match self {
                 Self::NotEvaluated => "not-evaluated",
                 Self::Opened => "opened",
+                Self::PolicyIneligible => "policy-ineligible",
                 Self::LockedOrCorrupt => "locked-or-corrupt",
                 Self::Duplicate => "duplicate",
                 Self::FormatInvalid => "format-invalid",
@@ -964,13 +966,6 @@ pub(crate) mod unix {
 
     /// A sealed carrier that no supplied key opens fails closed to this one class.
     const SEALED_NOT_OPENED: [CarrierErrorCode; 1] = [CarrierErrorCode::LockedOrCorrupt];
-    /// A transparent carrier has no key: its inner capsule simply fails to authenticate.
-    const TRANSPARENT_NOT_AUTHENTICATED: [CarrierErrorCode; 3] = [
-        CarrierErrorCode::LockedOrCorrupt,
-        CarrierErrorCode::FixityFailed,
-        CarrierErrorCode::ContextMismatch,
-    ];
-
     /// One input opened alone: its counting identity, or the status that excludes it.
     enum Probe {
         Identity([u8; 64]),
@@ -1012,9 +1007,15 @@ pub(crate) mod unix {
     ) -> Result<Probe> {
         match verify_qvct_source(source, resources, process::termination_requested) {
             Ok(verified) => Ok(Probe::Identity(verified.counting_identity())),
-            Err(error) => InputStatus::of_failure(error, &TRANSPARENT_NOT_AUTHENTICATED)
-                .map(Probe::Excluded)
-                .ok_or_else(|| recovery_failure(error)),
+            Err(error) if error.is_qvic_admission_refusal() => {
+                Ok(Probe::Excluded(match error.code() {
+                    CarrierErrorCode::PolicyIneligible => InputStatus::PolicyIneligible,
+                    CarrierErrorCode::FormatInvalid => InputStatus::FormatInvalid,
+                    CarrierErrorCode::ResourceLimit => InputStatus::ResourceLimit,
+                    _ => return Err(recovery_failure(error)),
+                }))
+            }
+            Err(error) => Err(recovery_failure(error)),
         }
     }
 
@@ -1268,24 +1269,6 @@ pub(crate) mod unix {
         }
     }
 
-    fn resolve_recovery_key(
-        kind: CapsuleKind,
-        key: KeyInput<'_>,
-        large: bool,
-    ) -> Result<(KeyMaterials, &'static str)> {
-        if large {
-            process::disable_core_dumps().context("process: core files cannot be disabled")?;
-        }
-        // A blocked read on descriptor 3 still has the default signal disposition:
-        // no scratch store exists yet. Install cooperative cleanup before all spool work.
-        let material = resolve_key(kind, key)?;
-        if large {
-            process::record_termination_signals()
-                .context("process: termination signals cannot be recorded")?;
-        }
-        Ok(material)
-    }
-
     pub(super) fn restore(args: RestoreArgs, ctx: CliContext) -> Result<()> {
         #[cfg(feature = "deterministic-test-vectors")]
         let test_seed = args.unprotected_test_seed_stdin;
@@ -1323,6 +1306,7 @@ pub(crate) mod unix {
             &args.capsules,
             &args.intent,
             args.resource_profile.is_some(),
+            args.scratch_directory.as_deref(),
             key,
             ctx,
         )
@@ -1374,6 +1358,8 @@ pub(crate) mod unix {
         let mut inputs = Vec::with_capacity(count);
         let mut positions = Vec::with_capacity(count);
         let mut kinds = Vec::with_capacity(count);
+        let mut held_inputs = Vec::with_capacity(count);
+        let mut remaining = ORDINARY_BATCH_BYTES;
         for (position, path) in capsule_paths.iter().enumerate() {
             let role = format!("capsule {}", position + 1);
             // Opened unbounded only to tell an over-size file, which is never read, from an
@@ -1396,6 +1382,21 @@ pub(crate) mod unix {
                 statuses[position] = InputStatus::ResourceLimit;
                 continue;
             }
+            // Charge every admitted position before classification or deduplication.
+            if !large {
+                let Some(next) = remaining.checked_sub(identity.length) else {
+                    statuses[position] = InputStatus::ResourceLimit;
+                    return Err(refusal(
+                        refuse("resource-limit: capsule batch exceeds local maximum"),
+                        &statuses,
+                        ctx,
+                    ));
+                };
+                remaining = next;
+            }
+            held_inputs.push((position, file, identity));
+        }
+        for (position, file, identity) in held_inputs {
             if inputs.iter().any(|(_, seen): &(File, FileIdentity)| {
                 seen.device == identity.device && seen.inode == identity.inode
             }) {
@@ -1693,7 +1694,7 @@ pub(crate) mod unix {
                 SpoolPool::preflight(held, a, true)
             })
             .transpose()?;
-        let (candidate_material, key_label) = resolve_recovery_key(kind, key, large)?;
+        let (candidate_material, key_label) = resolve_key(kind, key)?;
 
         let memory = Rc::new(Cell::new(SPOOL_MEMORY_BYTES));
         let candidates = candidates_of(&candidate_material)?;
@@ -1892,6 +1893,7 @@ pub(crate) mod unix {
         capsule_paths: &[PathBuf],
         intent_path: &Path,
         large: bool,
+        scratch_directory: Option<&Path>,
         key: KeyInput<'_>,
         ctx: CliContext,
     ) -> Result<()> {
@@ -1913,9 +1915,9 @@ pub(crate) mod unix {
             ctx,
         )?;
         let disk_pool = admission
-            .map(|a| SpoolPool::preflight(qvault_directory::user_scratch_directory()?, a, false))
+            .map(|a| SpoolPool::for_verify(a, scratch_directory))
             .transpose()?;
-        let (candidate_material, _) = resolve_recovery_key(kind, key, large)?;
+        let (candidate_material, _) = resolve_key(kind, key)?;
         let candidates = candidates_of(&candidate_material)?;
         let memory = Rc::new(Cell::new(SPOOL_MEMORY_BYTES));
         if let Err(error) = classify_inputs(
@@ -1958,6 +1960,9 @@ pub(crate) mod unix {
             }
         } else {
             cause = Some("locked-or-incomplete");
+        }
+        if let Some(pool) = disk_pool {
+            pool.check_scratch_name()?;
         }
         let recoverable = cause.is_none();
         let names: Vec<&str> = statuses.iter().map(|status| status.as_str()).collect();
@@ -2028,6 +2033,27 @@ pub(crate) mod unix {
             true
         }
 
+        #[test]
+        fn ordinary_verify_disables_core_files_before_admitting_inputs() {
+            use clap::Parser;
+            if delegated_to_child() {
+                return;
+            }
+            let missing = Scratch::new("missing").0.join("absent");
+            let command = crate::cli::Cli::try_parse_from([
+                "qvault-cli",
+                "verify",
+                "--intent",
+                missing.to_str().unwrap(),
+                "--capsule",
+                missing.to_str().unwrap(),
+            ])
+            .unwrap()
+            .command;
+            assert!(crate::cli::commands::run(command, context()).is_err());
+            assert_eq!(process::core_dump_limits().unwrap(), (0, 0));
+        }
+
         struct Scratch(PathBuf);
 
         impl Scratch {
@@ -2085,10 +2111,12 @@ pub(crate) mod unix {
         #[test]
         fn secret_transport_accepts_only_unnamed_local_socket_peers() {
             use std::os::fd::OwnedFd;
-            use std::os::unix::net::{UnixListener, UnixStream};
+            use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 
             let (local, _peer) = UnixStream::pair().unwrap();
             assert!(is_anonymous_secret_pipe(&File::from(OwnedFd::from(local))).unwrap());
+            let (datagram, _other) = UnixDatagram::pair().unwrap();
+            assert!(!is_anonymous_secret_pipe(&File::from(OwnedFd::from(datagram))).unwrap());
             let scratch = Scratch::new("socket");
             let path = scratch.0.join("s");
             let listener = UnixListener::bind(&path).unwrap();
@@ -2423,6 +2451,27 @@ pub(crate) mod unix {
         }
 
         #[test]
+        fn renamed_verification_scratch_cannot_redirect_a_store() {
+            let scratch = Scratch::new("bound-scratch");
+            let selected = scratch.0.join("selected");
+            let moved = scratch.0.join("moved");
+            DirBuilder::new().mode(0o700).create(&selected).unwrap();
+            let admission = LargeRecoveryAdmission::from_lengths(&[1, 10]).unwrap();
+            let pool = SpoolPool::for_verify(admission, Some(&selected)).unwrap();
+            let mut store = pool.create().unwrap();
+            assert_eq!(store.append(b"synthetic ciphertext"), Ok(true));
+            fs::rename(&selected, &moved).unwrap();
+            DirBuilder::new().mode(0o700).create(&selected).unwrap();
+            assert!(pool.create().is_err());
+            assert!(pool.check_scratch_name().is_err());
+            drop(store);
+            assert!(pool.empty());
+            for path in [moved, selected] {
+                assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+            }
+        }
+
+        #[test]
         fn encrypted_disk_spools_are_unlinked_and_share_all_public_limits() {
             let scratch = Scratch::new("disk-spools");
             let admission = LargeRecoveryAdmission::from_lengths(&[1, 10]).unwrap();
@@ -2433,6 +2482,7 @@ pub(crate) mod unix {
                     dir.try_clone().unwrap(),
                     admission,
                     restore,
+                    None,
                     |_| Ok(minimum - 1)
                 )
                 .is_err());
@@ -2440,6 +2490,7 @@ pub(crate) mod unix {
                     dir.try_clone().unwrap(),
                     admission,
                     restore,
+                    None,
                     |_| Ok(minimum)
                 )
                 .is_ok());

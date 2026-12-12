@@ -3,6 +3,7 @@ use super::*;
 
 pub(crate) struct SpoolPool {
     directory: File,
+    explicit_scratch: Option<PathBuf>,
     admission: LargeRecoveryAdmission,
     stores: Cell<usize>,
     bytes: Cell<u64>,
@@ -18,14 +19,61 @@ impl SpoolPool {
             directory,
             admission,
             restore,
+            None,
             qvault_directory::available_bytes,
         )
+    }
+
+    pub(super) fn for_verify(
+        admission: LargeRecoveryAdmission,
+        scratch: Option<&Path>,
+    ) -> Result<Rc<Self>> {
+        let Some(path) = scratch else {
+            return Self::preflight(
+                qvault_directory::user_scratch_directory()?,
+                admission,
+                false,
+            );
+        };
+        if !path.is_absolute() {
+            return Err(refuse("scratch directory must be an absolute path"));
+        }
+        let invalid = || refuse("resource-limit: unusable verification scratch directory");
+        let directory = qvault_directory::directory_path(path).map_err(|_| invalid())?;
+        Self::with_space_check(
+            directory,
+            admission,
+            false,
+            Some(path),
+            qvault_directory::available_bytes,
+        )
+        .map_err(|_| invalid())
+    }
+
+    // Resolve the name only to detect substitution. All writes use the held directory.
+    pub(super) fn check_scratch_name(&self) -> Result<()> {
+        let Some(path) = &self.explicit_scratch else {
+            return Ok(());
+        };
+        let held = self.directory.metadata()?;
+        let named = qvault_directory::directory_path(path)?.metadata()?;
+        if (held.dev(), held.ino()) != (named.dev(), named.ino())
+            || held.uid() != qvault_directory::effective_user_id()
+            || held.mode() & 0o7777 != 0o700
+        {
+            return Err(refuse(
+                "resource-limit: verification scratch directory changed",
+            ));
+        }
+        qvault_directory::no_extended_acl(&self.directory)?;
+        Ok(())
     }
 
     pub(super) fn with_space_check(
         directory: File,
         admission: LargeRecoveryAdmission,
         restore: bool,
+        explicit_scratch: Option<&Path>,
         available: impl FnOnce(&File) -> std::io::Result<u64>,
     ) -> Result<Rc<Self>> {
         let meta = directory.metadata()?;
@@ -42,12 +90,15 @@ impl SpoolPool {
             return Err(refuse("resource-limit: insufficient scratch space"));
         }
         directory.try_lock_shared()?;
-        Ok(Rc::new(Self {
+        let pool = Rc::new(Self {
             directory,
+            explicit_scratch: explicit_scratch.map(Path::to_owned),
             admission,
             stores: Cell::new(0),
             bytes: Cell::new(0),
-        }))
+        });
+        pool.check_scratch_name()?;
+        Ok(pool)
     }
 
     pub(crate) fn empty(&self) -> bool {
@@ -58,6 +109,7 @@ impl SpoolPool {
         if self.stores.get() >= self.admission.maximum_store_count() {
             return Err(SpoolOperationError);
         }
+        self.check_scratch_name().map_err(|_| SpoolOperationError)?;
         let file = anonymous_file(&self.directory)?;
         self.stores.set(self.stores.get() + 1);
         Ok(DiskStore {

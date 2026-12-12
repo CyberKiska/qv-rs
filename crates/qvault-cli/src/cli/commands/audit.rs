@@ -94,7 +94,11 @@ mod unix {
         };
         match bytes.get(..4) {
             Some(b"QVCS") => Ok(Observation::Other("sealed")),
-            Some(b"QVCT") => membership(audit_transparent_capsule(&bytes, intent, || false)),
+            Some(b"QVCT") => membership(audit_transparent_capsule(
+                &bytes,
+                intent,
+                process::termination_requested,
+            )),
             _ => Ok(Observation::Other("invalid")),
         }
     }
@@ -177,7 +181,6 @@ mod unix {
             .into());
         }
         let mut held = if args.resource_profile.is_some() {
-            process::record_termination_signals()?;
             Some(LargeInputs::open(&args.capsules)?)
         } else {
             None
@@ -185,30 +188,25 @@ mod unix {
         let intent = match &args.intent {
             None => None,
             Some(path) => Some(
-                if held.is_some() {
-                    read_bounded_control(
-                        path,
-                        "intent",
-                        RecoveryIntent::MAXIMUM_ENCODED_BYTES as u64,
-                    )
+                read_bounded_control(path, "intent", RecoveryIntent::MAXIMUM_ENCODED_BYTES as u64)
                     .ok()
-                } else {
-                    read_artifact(path).map(zeroize::Zeroizing::new)
-                }
-                .and_then(|bytes| RecoveryIntent::from_canonical_json(&bytes, || false).ok())
-                .ok_or_else(|| {
-                    coded(
-                        QvCode::InvalidSelection,
-                        "intent: not a canonical RecoveryIntent",
-                    )
-                })?,
+                    .and_then(|bytes| {
+                        RecoveryIntent::from_canonical_json(&bytes, process::termination_requested)
+                            .ok()
+                    })
+                    .ok_or_else(|| {
+                        coded(
+                            QvCode::InvalidSelection,
+                            "intent: not a canonical RecoveryIntent",
+                        )
+                    })?,
             ),
         };
         let mut inputs = Vec::with_capacity(args.capsules.len());
         let mut cohorts: Vec<Cohort> = Vec::new();
         let mut ordinals = HashMap::new();
         for (index, path) in args.capsules.iter().enumerate() {
-            if held.is_some() && process::termination_requested() {
+            if process::termination_requested() {
                 return Err(CarrierError::new(CarrierErrorCode::Cancelled).into());
             }
             let observed = match &mut held {
@@ -250,7 +248,7 @@ mod unix {
             .enumerate()
             .map(|(ordinal, cohort)| cohort.report(ordinal))
             .collect();
-        if held.is_some() && process::termination_requested() {
+        if process::termination_requested() {
             return Err(CarrierError::new(CarrierErrorCode::Cancelled).into());
         }
         if ctx.json {

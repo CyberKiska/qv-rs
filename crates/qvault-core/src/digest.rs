@@ -1,6 +1,7 @@
 use std::fmt::{Display, Formatter};
 
 use sha3::{Digest, Sha3_512};
+use zeroize::Zeroizing;
 
 use crate::hash::sha3_512;
 
@@ -282,7 +283,7 @@ pub const PAYLOAD_FRAGMENT_ID: Purpose = Purpose {
     fields: RECOVERY_COMPONENT_FIELDS,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum HashFieldValue<'a> {
     Octets(&'a [u8]),
     AsciiId(&'a str),
@@ -290,6 +291,12 @@ pub enum HashFieldValue<'a> {
     Boolean(bool),
     Null,
     CanonicalJcs(&'a [u8]),
+}
+
+impl std::fmt::Debug for HashFieldValue<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HashFieldValue([REDACTED])")
+    }
 }
 
 impl HashFieldValue<'_> {
@@ -381,7 +388,7 @@ pub fn encode_hash_frame(purpose: Purpose, fields: &[HashField<'_>]) -> DigestRe
     if fields.len() > MAXIMUM_FIELDS || fields.len() != purpose.fields.len() {
         return fail(DigestErrorCode::InvalidFrame);
     }
-    let mut output = Vec::new();
+    let mut output = Zeroizing::new(Vec::new());
     extend_checked(&mut output, b"QVHF")?;
     extend_checked(&mut output, &1_u16.to_be_bytes())?;
     append_lp16_ascii(&mut output, FORMAT_GENERATION_ID)?;
@@ -401,7 +408,7 @@ pub fn encode_hash_frame(purpose: Purpose, fields: &[HashField<'_>]) -> DigestRe
             return fail(DigestErrorCode::InvalidFrame);
         }
         previous_id = field.id;
-        let value = field_bytes(field.value)?;
+        let value = Zeroizing::new(field_bytes(field.value)?);
         extend_checked(&mut output, &field.id.to_be_bytes())?;
         extend_checked(&mut output, &[field.value.field_type().code(), 0])?;
         let value_length = u64::try_from(value.len())
@@ -409,14 +416,15 @@ pub fn encode_hash_frame(purpose: Purpose, fields: &[HashField<'_>]) -> DigestRe
         extend_checked(&mut output, &value_length.to_be_bytes())?;
         extend_checked(&mut output, &value)?;
     }
-    Ok(output)
+    Ok(std::mem::take(&mut *output))
 }
 
 pub fn digest_hash_frame(
     purpose: Purpose,
     fields: &[HashField<'_>],
 ) -> DigestResult<[u8; HASH_BYTES]> {
-    Ok(sha3_512(&encode_hash_frame(purpose, fields)?))
+    let frame = Zeroizing::new(encode_hash_frame(purpose, fields)?);
+    Ok(sha3_512(&frame))
 }
 
 pub struct RepresentationEntryDigest {

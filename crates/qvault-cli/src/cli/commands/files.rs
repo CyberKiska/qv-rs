@@ -5,7 +5,7 @@
 //! `fsync` elsewhere (Rust std), for files and directories alike.
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
@@ -239,7 +239,7 @@ pub(super) fn is_anonymous_secret_pipe(file: &File) -> std::io::Result<bool> {
     use std::os::unix::{fs::FileTypeExt, net::UnixStream};
 
     let metadata = file.metadata()?;
-    if metadata.file_type().is_socket() {
+    if metadata.file_type().is_socket() && qvault_directory::process::is_stream_socket(file)? {
         let stream = UnixStream::from(OwnedFd::from(file.try_clone()?));
         return Ok(stream.local_addr()?.is_unnamed() && stream.peer_addr()?.is_unnamed());
     }
@@ -271,32 +271,25 @@ pub(super) fn is_anonymous_secret_pipe(_file: &File) -> std::io::Result<bool> {
 /// socket pair a calling supervisor or password manager opens, and the read is bounded in time.
 /// `None` when it is not, when it times out, or when more than `maximum` bytes arrive.
 pub(super) fn read_secret_pipe(maximum: usize) -> Option<Zeroizing<Vec<u8>>> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let read = (|| -> std::io::Result<Zeroizing<Vec<u8>>> {
-            let mut file = File::open("/dev/fd/3")?;
-            if !is_anonymous_secret_pipe(&file)? {
-                return Err(std::io::ErrorKind::InvalidInput.into());
-            }
-            let mut bytes = Zeroizing::new(vec![0_u8; maximum + 1]);
-            let mut total = 0;
-            while total < bytes.len() {
-                let count = file.read(&mut bytes[total..])?;
-                if count == 0 {
-                    break;
-                }
-                total += count;
-            }
-            bytes.truncate(total);
-            Ok(bytes)
-        })();
-        let _ = sender.send(read);
-    });
-    let bytes = receiver
-        .recv_timeout(std::time::Duration::from_secs(SECRET_TIMEOUT_SECONDS))
-        .ok()?
-        .ok()?;
-    (bytes.len() <= maximum).then_some(bytes)
+    use qvault_directory::process;
+    use std::time::Duration;
+
+    let mut file = process::duplicate_secret_input().ok()?;
+    if !is_anonymous_secret_pipe(&file).ok()? {
+        return None;
+    }
+    let mut bytes = Zeroizing::new(vec![0_u8; maximum.checked_add(1)?]);
+    let count = process::read_pipe(
+        &mut file,
+        &mut bytes,
+        Duration::from_secs(SECRET_TIMEOUT_SECONDS),
+    )
+    .ok()?;
+    if count > maximum {
+        return None;
+    }
+    bytes.truncate(count);
+    Some(bytes)
 }
 
 /// One line per key, in the order of the keys, on fd 3, the anonymous descriptor
@@ -586,6 +579,29 @@ fn publish_file(
 mod publication_tests {
     use super::*;
     use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn pin_limit_is_enforced_before_canonicality() {
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).unwrap();
+        let path = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("qv-control-{}", to_hex(&nonce)));
+        let limit = qvault_core::carrier::RecoveryIntent::MAXIMUM_ENCODED_BYTES;
+        for size in [4095, 4096, 4097] {
+            fs::write(&path, vec![0; size]).unwrap();
+            let bytes = read_bounded_control(&path, "intent", limit as u64);
+            assert_eq!(bytes.is_ok(), size <= 4096);
+            if let Ok(bytes) = bytes {
+                assert!(
+                    qvault_core::carrier::RecoveryIntent::from_canonical_json(&bytes, || false)
+                        .is_err()
+                );
+            }
+        }
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn failed_anonymous_setup_does_not_claim_cleanup_was_unnecessary() {

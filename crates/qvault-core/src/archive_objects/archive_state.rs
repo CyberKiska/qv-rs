@@ -68,6 +68,20 @@ pub(crate) fn pinned_profile(value: &serde_json::Value) -> Option<&'static str> 
     }
 }
 
+// Authorization, the trusted pin and preservation of immutable fields are
+// checked independently by each operation.
+pub(crate) fn permits_archive_transition(operation: &str, from: Option<&str>, to: &str) -> bool {
+    matches!(
+        (operation, from, to),
+        ("rotate", Some(PROFILE_ID), PROFILE_ID)
+            | (
+                "reshare",
+                Some(PERSONAL_THRESHOLD_PROFILE_ID),
+                PERSONAL_THRESHOLD_PROFILE_ID
+            )
+    )
+}
+
 fn validate_profiles(state: &serde_json::Value) -> ArchiveObjectResult<()> {
     match string_member(state, "archiveStateProfileId")? {
         PROFILE_ID => {}
@@ -252,6 +266,22 @@ pub fn check_candidate_floor_reseal(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn maintenance_has_only_two_directed_edges() {
+        use super::{
+            permits_archive_transition, PERSONAL_THRESHOLD_PROFILE_ID as T, PROFILE_ID as P,
+        };
+        for op in ["rotate", "reshare", "migrate", "ROTATE"] {
+            for from in [Some(P), Some(T), Some("unknown"), None] {
+                for to in [P, T, "unknown"] {
+                    let expected = (op == "rotate" && from == Some(P) && to == P)
+                        || (op == "reshare" && from == Some(T) && to == T);
+                    assert_eq!(permits_archive_transition(op, from, to), expected);
+                }
+            }
+        }
+    }
+
     use serde_json::{json, Value};
 
     use super::*;
