@@ -52,7 +52,9 @@ pub use recovery::{
 };
 pub(crate) use recovery::{reconstruct_qvpl, reconstruct_secret};
 pub use recovery_preflight::RecoveryPreflightCounters;
-pub use resources::{LargeRecoveryAdmission, RecoveryResourceLimits, LARGE_CARRIER_BYTES};
+pub use resources::{
+    LargeRecoveryAdmission, RecoveryResourceLimits, LARGE_CARRIER_BYTES, ORDINARY_BATCH_BYTES,
+};
 pub use spool::{
     create_encrypted_transactional_spool, encode_local_spool_record_aad,
     EncryptedTransactionalSpool, PublicationInfo, PublicationRecordContext,

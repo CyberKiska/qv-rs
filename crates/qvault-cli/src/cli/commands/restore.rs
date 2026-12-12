@@ -80,7 +80,7 @@ pub(crate) mod unix {
         QvcsCandidate, QvcsOpenCounters, QvrpEntryPublicationContext, QvrpPublicationAuthorization,
         QvrpStagedPublication, RecoveryIntent, RecoveryPublicationCounters,
         RecoveryPublicationResult, SpoolOperationError, SpoolOperationResult, SpoolPurpose,
-        Stage11Limits, TransactionalStore,
+        Stage11Limits, TransactionalStore, ORDINARY_BATCH_BYTES,
     };
     use qvault_core::error::{coded, QvCode};
     use qvault_directory::process;
@@ -1357,6 +1357,8 @@ pub(crate) mod unix {
         let mut inputs = Vec::with_capacity(count);
         let mut positions = Vec::with_capacity(count);
         let mut kinds = Vec::with_capacity(count);
+        let mut held_inputs = Vec::with_capacity(count);
+        let mut remaining = ORDINARY_BATCH_BYTES;
         for (position, path) in capsule_paths.iter().enumerate() {
             let role = format!("capsule {}", position + 1);
             // Opened unbounded only to tell an over-size file, which is never read, from an
@@ -1379,6 +1381,21 @@ pub(crate) mod unix {
                 statuses[position] = InputStatus::ResourceLimit;
                 continue;
             }
+            // Charge every admitted position before classification or deduplication.
+            if !large {
+                let Some(next) = remaining.checked_sub(identity.length) else {
+                    statuses[position] = InputStatus::ResourceLimit;
+                    return Err(refusal(
+                        refuse("resource-limit: capsule batch exceeds local maximum"),
+                        &statuses,
+                        ctx,
+                    ));
+                };
+                remaining = next;
+            }
+            held_inputs.push((position, file, identity));
+        }
+        for (position, file, identity) in held_inputs {
             if inputs.iter().any(|(_, seen): &(File, FileIdentity)| {
                 seen.device == identity.device && seen.inode == identity.inode
             }) {

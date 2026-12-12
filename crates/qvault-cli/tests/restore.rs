@@ -930,6 +930,28 @@ fn drill_report(output: &Output, recoverable: bool) -> Value {
 }
 
 #[test]
+fn ordinary_budget_charges_file_positions_before_classification() {
+    let scratch = Scratch::new("budget");
+    let set = distribution(&scratch);
+    let a = scratch.0.join("a");
+    let b = scratch.0.join("b");
+    let last = scratch.0.join("last");
+    let mib = 1024 * 1024;
+    fs::File::create(&a).unwrap().set_len(16 * mib).unwrap();
+    fs::hard_link(&a, &b).unwrap();
+    let paths = [&a, &a, &b, &last];
+    for bytes in [16 * mib - 1, 16 * mib, 16 * mib + 1, 17 * mib, 17 * mib + 1] {
+        fs::File::create(&last).unwrap().set_len(bytes).unwrap();
+        let output = verify(&paths, &set.pin, &scratch.0);
+        if bytes > 16 * mib && bytes <= 17 * mib {
+            refused(&output, "capsule batch exceeds local maximum");
+        } else {
+            refused(&output, "locked-or-incomplete");
+        }
+    }
+}
+
+#[test]
 fn verify_runs_the_whole_restore_and_writes_nothing() {
     let scratch = Scratch::new("drill");
     let set = distribution(&scratch);
