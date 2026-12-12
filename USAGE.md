@@ -26,6 +26,12 @@ For a real drill, supply your own independently retained canonical `RecoveryInte
 
 For ordinary transparent recovery, a direct inner header or policy refusal may exclude a spare. A nested parsing, fragment or Merkle error stops the selection even when two other capsules opened. Retry with an intact quorum and the same independent pin. An `opened` result alone establishes neither pin agreement nor recoverability.
 
+Ordinary recovery admits at most 17 MiB per capsule and 64 MiB in total.
+Each opened regular file within the per-file limit counts once per supplied position,
+including repeated paths, hard links and unrecognized headers. Unreadable files and
+oversized files contribute no bytes and cannot supply a share. Large recovery uses
+its own admission rules.
+
 A foreign pin is reported as `unanchored`. Inputs that cannot be opened with the supplied keys are reported as `locked-or-corrupt`; an insufficient set can yield `locked-or-incomplete`. A capsule file over the 17 MiB bound is reported as `resource-limit` and is never read; one that cannot be opened or read is `unreadable`. The default profile counts copies once. The named personal threshold and multi-entry profiles refuse duplicate coordinates and require every selected capsule to authenticate. A 3-of-4 cohort requires three distinct coordinates. The `inputs` array preserves argument order. `--json` selects machine-readable output, and `--help` on each command lists its options.
 
 After a successful restore, `pathConfirmed` records whether the requested path
@@ -156,6 +162,14 @@ Keep the existing Rust refusal classes and exit values in integrations. The JS a
 | Reserved sealed suite 2 | Expect `unsupported-suite` / `provider-unavailable` before key or provider work. The public suite code and header length identify the layout. |
 | Ordinary reshare | Keep both old and new pins, together with the independent ML-DSA-87 owner public key. |
 | Composite receipt | Explicitly set `receiptSuiteId` to `QV-QSIG-ML-DSA-87-SLH-DSA-SHA2-256s-PURE-v1` and provide the independently retained SLH SPKI file as `ownerSlhPublicKey`. Verification also requires the ML owner key and both cohort pins. |
+
+The default `check-reshare` policy accepts QSIG only. For a previously retained JSON receipt,
+set `"historicalReceiptProfile": "QV-PERSONAL-RESHARE-CONTINUITY-ML-DSA-87-v1"`
+in the local check configuration. This read-only profile uses the exact ASCII profile ID as
+the ML-DSA-87 native context and signs the canonical record. QSIG uses an empty native
+context and signs the complete signature input. A format mismatch ends verification.
+Never derive the policy or the expected owner key from the receipt. Verify both cohorts
+separately. A valid statement alone cannot establish which successor is current.
 
 The kit creator emits a one-key receipt. Explicitly selecting a composite receipt policy requires both signatures over the same continuity record.
 
