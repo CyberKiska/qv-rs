@@ -296,7 +296,7 @@ fn below_threshold_damaged_or_foreign_inputs_are_refused_without_output() {
 }
 
 #[test]
-fn inputs_that_are_not_authenticated_material_are_excluded_and_reported_by_position() {
+fn outer_framing_is_excluded_but_nested_corruption_stops_publication() {
     let scratch = Scratch::new("exclusion");
     let set = distribution(&scratch);
     let out_dir = scratch.private_dir("out");
@@ -318,7 +318,7 @@ fn inputs_that_are_not_authenticated_material_are_excluded_and_reported_by_posit
     assert!(result.status.success(), "{result:?}");
     assert_eq!(statuses(&result), ["format-invalid", "opened", "opened"]);
 
-    // A damaged body is excluded too, as one of the contract's public classes.
+    // A nested integrity failure has no direct public framing provenance.
     let mut flipped = intact.clone();
     let middle = flipped.len() / 2;
     flipped[middle] ^= 1;
@@ -326,14 +326,9 @@ fn inputs_that_are_not_authenticated_material_are_excluded_and_reported_by_posit
     fs::write(&damaged, flipped).expect("damaged");
     let output = out_dir.join("damaged");
     let result = restore(&[first, second, &damaged], &set.pin, &output);
-    assert!(result.status.success(), "{result:?}");
-    let found = statuses(&result);
-    assert_eq!(found[..2], ["opened", "opened"]);
-    assert!(
-        ["locked-or-corrupt", "format-invalid"].contains(&found[2].as_str()),
-        "{found:?}"
-    );
-    assert_eq!(fs::read(&output).expect("output"), EXPECTED);
+    refused_as(&result, "locked-or-incomplete");
+    assert_eq!(statuses(&result), ["opened", "opened", "not-evaluated"]);
+    assert!(!output.exists());
 
     // A byte-identical copy of an earlier input contributes nothing new.
     let copy = scratch.path("copy.qvct");
