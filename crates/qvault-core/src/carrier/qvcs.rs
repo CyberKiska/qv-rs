@@ -7,7 +7,9 @@ use serde_json::json;
 use sha3::{Digest, Sha3_512};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::archive_objects::archive_state::PROFILE_ID as ARCHIVE_STATE_PROFILE_ID;
+use crate::archive_objects::archive_state::{
+    permits_archive_transition, PROFILE_ID as ARCHIVE_STATE_PROFILE_ID,
+};
 use crate::bytes::timing_safe_equal;
 use crate::digest::{digest_hash_frame, HashField, HashFieldValue, PUBLIC_KEY_REFERENCE};
 use crate::kdf::kmac256;
@@ -1942,7 +1944,7 @@ pub fn reseal_qvcs(
         .find(|record| record.reference["objectType"] == "archive-state")
         .and_then(|record| record.value["archiveStateProfileId"].as_str());
     let target = recipient_public_key_digest(recipient_public_key)?;
-    if profile != Some(ARCHIVE_STATE_PROFILE_ID)
+    if !permits_archive_transition("rotate", profile, ARCHIVE_STATE_PROFILE_ID)
         || opened.binding != PERSONAL_BINDING
         || timing_safe_equal(&target, opened.recipient_public_key_digest.as_slice())
     {

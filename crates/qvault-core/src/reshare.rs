@@ -14,7 +14,7 @@
 use serde_json::{json, Value};
 
 use crate::archive_objects::archive_state::{
-    PERSONAL_MAXIMUM_CAPSULES, PERSONAL_THRESHOLD_PROFILE_ID,
+    permits_archive_transition, PERSONAL_MAXIMUM_CAPSULES, PERSONAL_THRESHOLD_PROFILE_ID,
 };
 use crate::archive_objects::TypedReference;
 use crate::carrier::{
@@ -86,7 +86,11 @@ pub fn reshare_personal_cohort(
     mut random_bytes: impl FnMut(&mut [u8]) -> CarrierResult<()>,
     mut cancel: impl FnMut() -> bool,
 ) -> CarrierResult<Reshared> {
-    if predecessor.archive_state_profile_id() != Some(PERSONAL_THRESHOLD_PROFILE_ID) {
+    if !permits_archive_transition(
+        "reshare",
+        predecessor.archive_state_profile_id(),
+        PERSONAL_THRESHOLD_PROFILE_ID,
+    ) {
         return fail(CarrierErrorCode::PolicyIneligible);
     }
     if !geometry(threshold.into(), count.into()) {
