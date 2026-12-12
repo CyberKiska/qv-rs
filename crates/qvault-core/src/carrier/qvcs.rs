@@ -757,7 +757,7 @@ struct QvicStreamCollector {
 impl QvicStreamCollector {
     fn new(inner_capsule_length: usize, maximum_fragment_bytes: usize) -> CarrierResult<Self> {
         if inner_capsule_length < 32 || inner_capsule_length as u64 > 8_659_898_429 {
-            return fail(CarrierErrorCode::FormatInvalid);
+            return Err(CarrierError::new(CarrierErrorCode::FormatInvalid).at_qvic_admission());
         }
         if maximum_fragment_bytes == 0
             || u64::try_from(maximum_fragment_bytes)
@@ -852,7 +852,8 @@ impl QvicStreamCollector {
                 self.offset += count;
                 cursor += count;
                 if self.offset == self.header.len() {
-                    self.parse_header()?;
+                    self.parse_header()
+                        .map_err(CarrierError::at_qvic_admission)?;
                 }
                 continue;
             }

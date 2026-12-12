@@ -150,6 +150,7 @@ pub(crate) mod unix {
     enum InputStatus {
         NotEvaluated,
         Opened,
+        PolicyIneligible,
         LockedOrCorrupt,
         Duplicate,
         FormatInvalid,
@@ -165,6 +166,7 @@ pub(crate) mod unix {
             match self {
                 Self::NotEvaluated => "not-evaluated",
                 Self::Opened => "opened",
+                Self::PolicyIneligible => "policy-ineligible",
                 Self::LockedOrCorrupt => "locked-or-corrupt",
                 Self::Duplicate => "duplicate",
                 Self::FormatInvalid => "format-invalid",
@@ -964,13 +966,6 @@ pub(crate) mod unix {
 
     /// A sealed carrier that no supplied key opens fails closed to this one class.
     const SEALED_NOT_OPENED: [CarrierErrorCode; 1] = [CarrierErrorCode::LockedOrCorrupt];
-    /// A transparent carrier has no key: its inner capsule simply fails to authenticate.
-    const TRANSPARENT_NOT_AUTHENTICATED: [CarrierErrorCode; 3] = [
-        CarrierErrorCode::LockedOrCorrupt,
-        CarrierErrorCode::FixityFailed,
-        CarrierErrorCode::ContextMismatch,
-    ];
-
     /// One input opened alone: its counting identity, or the status that excludes it.
     enum Probe {
         Identity([u8; 64]),
@@ -1012,9 +1007,15 @@ pub(crate) mod unix {
     ) -> Result<Probe> {
         match verify_qvct_source(source, resources, process::termination_requested) {
             Ok(verified) => Ok(Probe::Identity(verified.counting_identity())),
-            Err(error) => InputStatus::of_failure(error, &TRANSPARENT_NOT_AUTHENTICATED)
-                .map(Probe::Excluded)
-                .ok_or_else(|| recovery_failure(error)),
+            Err(error) if error.is_qvic_admission_refusal() => {
+                Ok(Probe::Excluded(match error.code() {
+                    CarrierErrorCode::PolicyIneligible => InputStatus::PolicyIneligible,
+                    CarrierErrorCode::FormatInvalid => InputStatus::FormatInvalid,
+                    CarrierErrorCode::ResourceLimit => InputStatus::ResourceLimit,
+                    _ => return Err(recovery_failure(error)),
+                }))
+            }
+            Err(error) => Err(recovery_failure(error)),
         }
     }
 

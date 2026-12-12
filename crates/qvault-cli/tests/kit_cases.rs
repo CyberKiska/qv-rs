@@ -421,6 +421,39 @@ fn any_two_transparent_capsules_restore_the_entry_without_a_key() {
 }
 
 #[test]
+fn transparent_spare_requires_a_direct_header_or_policy_refusal() {
+    let scratch = Scratch::new("transparent-spare");
+    let kit = transparent();
+    let spare = scratch.0.join("spare.qvct");
+    let inputs = [kit.capsules[0].as_path(), kit.capsules[1].as_path(), &spare];
+    let original = fs::read(&kit.capsules[2]).unwrap();
+    let mut bytes = original.clone();
+    bytes[16] ^= 1;
+    fs::write(&spare, &bytes).unwrap();
+    let result = restored(&scratch, "intact", &inputs, &[], &kit.pin);
+    assert_eq!(statuses(&result), ["opened", "opened", "format-invalid"]);
+    let ineligible = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../qvault-core/tests/data/corpus/v3/m2/deep-archive/extra-slot-0.qvct");
+    fs::copy(ineligible, &spare).unwrap();
+    let result = restored(&scratch, "policy", &inputs, &[], &kit.pin);
+    assert_eq!(statuses(&result), ["opened", "opened", "policy-ineligible"]);
+    // Nested descriptor errors and authenticated fragment mismatches are terminal.
+    for position in [original.len() - 1, 16 + 32] {
+        let mut bytes = original.clone();
+        bytes[position] ^= 1;
+        fs::write(&spare, &bytes).unwrap();
+        let output = scratch.0.join("refused");
+        let result = run("restore", &inputs, &[], &kit.pin, Some(&output));
+        assert!(!result.status.success(), "{result:?}");
+        assert!(!output.exists());
+        let drill = run("verify", &inputs, &[], &kit.pin, None);
+        assert!(!drill.status.success());
+        assert_eq!(report(&drill)["ok"], false);
+        assert_eq!(statuses(&drill), ["opened", "opened", "not-evaluated"]);
+    }
+}
+
+#[test]
 fn deep_archive_requires_the_pinned_profile_and_every_selected_carrier() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../qvault-core/tests/data/corpus/v3/m2/deep-archive")

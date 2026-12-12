@@ -569,17 +569,21 @@ fn verify_parsed_qvic<'a>(
     let closure = verify_qvcl(closure_bytes, &mut cancelled)?;
     let mut trace = Vec::new();
     macro_rules! checked {
-        ($label:literal, $condition:expr, $code:expr) => {{
+        ($label:literal, $condition:expr, $error:expr) => {{
             if cancelled() {
                 return fail(CarrierErrorCode::Cancelled);
             }
             if !$condition {
-                return fail($code);
+                return Err($error);
             }
             trace.push($label.to_owned());
         }};
         ($label:literal, $condition:expr) => {
-            checked!($label, $condition, CarrierErrorCode::ContextMismatch)
+            checked!(
+                $label,
+                $condition,
+                CarrierError::new(CarrierErrorCode::ContextMismatch)
+            )
         };
     }
 
@@ -591,7 +595,7 @@ fn verify_parsed_qvic<'a>(
             "recovery-closure",
             &closure.qvcl.closure.object.identity_digest,
         ),
-        CarrierErrorCode::FixityFailed
+        CarrierError::new(CarrierErrorCode::FixityFailed)
     );
     checked!(
         "2.1",
@@ -600,7 +604,7 @@ fn verify_parsed_qvic<'a>(
             "archive-package-snapshot",
             &closure.qvcl.snapshot.object.identity_digest,
         ),
-        CarrierErrorCode::FixityFailed
+        CarrierError::new(CarrierErrorCode::FixityFailed)
     );
     let roots = closure.qvcl.closure.object.value["requiredRoots"]
         .as_array()
@@ -725,7 +729,7 @@ fn verify_parsed_qvic<'a>(
                         && cohort["ceremonyResultRef"].is_null()
                         && n <= PERSONAL_MAXIMUM_CAPSULES
                         && (2..n).contains(&t))),
-            CarrierErrorCode::PolicyIneligible
+            CarrierError::new(CarrierErrorCode::PolicyIneligible).at_qvic_admission()
         );
     }
     let leaf = &descriptor["merkleLeaf"];
@@ -906,7 +910,7 @@ fn verify_parsed_qvic<'a>(
             "recovery-share",
             &capsule.share.share_digest
         ),
-        CarrierErrorCode::FixityFailed
+        CarrierError::new(CarrierErrorCode::FixityFailed)
     );
     checked!(
         "20.2",
@@ -915,7 +919,7 @@ fn verify_parsed_qvic<'a>(
             "payload-fragment",
             &capsule.fragment.fragment_digest,
         ),
-        CarrierErrorCode::FixityFailed
+        CarrierError::new(CarrierErrorCode::FixityFailed)
     );
     let root_value = &cohort["rootDescriptor"];
     let root_bytes: [u8; 64] = hex::decode(root_value["root"].as_str().unwrap_or_default())
@@ -976,7 +980,7 @@ fn verify_parsed_qvic<'a>(
                 && listed
                     .get(capsule_index)
                     .is_some_and(|hash| timing_safe_equal(hash, &own)),
-            CarrierErrorCode::FixityFailed
+            CarrierError::new(CarrierErrorCode::FixityFailed)
         );
     }
     Ok(VerifiedQvicResult {

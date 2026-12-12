@@ -129,29 +129,51 @@ impl CarrierErrorCode {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CarrierError(CarrierErrorCode, Option<&'static str>);
+pub struct CarrierError {
+    code: CarrierErrorCode,
+    detail: Option<&'static str>,
+    qvic_refusal: bool,
+}
 
 impl CarrierError {
     pub const fn new(code: CarrierErrorCode) -> Self {
-        Self(code, None)
+        Self {
+            code,
+            detail: None,
+            qvic_refusal: false,
+        }
     }
 
     pub const fn unsupported_suite(detail: &'static str) -> Self {
-        Self(CarrierErrorCode::UnsupportedSuite, Some(detail))
+        Self {
+            detail: Some(detail),
+            ..Self::new(CarrierErrorCode::UnsupportedSuite)
+        }
+    }
+
+    fn at_qvic_admission(mut self) -> Self {
+        self.qvic_refusal = true;
+        self
+    }
+
+    /// Only direct inner header and policy checks can mark a refusal. A QVCT
+    /// probe must not infer this provenance from a nested operation's code.
+    pub const fn is_qvic_admission_refusal(self) -> bool {
+        self.qvic_refusal
     }
 
     pub const fn detail(self) -> Option<&'static str> {
-        self.1
+        self.detail
     }
 
     pub const fn code(self) -> CarrierErrorCode {
-        self.0
+        self.code
     }
 }
 
 impl Display for CarrierError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self.0 {
+        formatter.write_str(match self.code {
             CarrierErrorCode::Cancelled => "work was cancelled",
             CarrierErrorCode::ContextMismatch => "authenticated context does not match",
             CarrierErrorCode::FixityFailed => "authenticated bytes are inconsistent",

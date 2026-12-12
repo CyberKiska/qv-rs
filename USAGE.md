@@ -24,6 +24,8 @@ For a real drill, supply your own independently retained canonical `RecoveryInte
 | `verify --capsule FILE… --intent PIN` | Accepts 1–16 capsules of one kind. Runs recovery with a discard sink. Read the exit status, `recoverable` and the per-input `inputs` array. A custodian can check whether their single capsule opened even when the threshold requires more. |
 | `restore --capsule FILE… --intent PIN --output NEW_FILE` | Accepts 2–16 capsules of one kind. After authentication, it publishes one file at a previously unused path in an existing directory owned by the caller with mode 0700. Check the exit status and the cleanup result. |
 
+For ordinary transparent recovery, a direct inner header or policy refusal may exclude a spare. A nested parsing, fragment or Merkle error stops the selection even when two other capsules opened. Retry with an intact quorum and the same independent pin. An `opened` result alone establishes neither pin agreement nor recoverability.
+
 A foreign pin is reported as `unanchored`. Inputs that cannot be opened with the supplied keys are reported as `locked-or-corrupt`; an insufficient set can yield `locked-or-incomplete`. A capsule file over the 17 MiB bound is reported as `resource-limit` and is never read; one that cannot be opened or read is `unreadable`. The default profile counts copies once. The named personal threshold and multi-entry profiles refuse duplicate coordinates and require every selected capsule to authenticate. A 3-of-4 cohort requires three distinct coordinates. The `inputs` array preserves argument order. `--json` selects machine-readable output, and `--help` on each command lists its options.
 
 After a successful restore, `pathConfirmed` records whether the requested path
