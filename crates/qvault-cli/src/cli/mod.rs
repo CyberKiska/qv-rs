@@ -205,6 +205,12 @@ struct RestoreArgs {
 /// The recovery drill: the restore inputs without an output.
 #[derive(Parser)]
 struct VerifyArgs {
+    #[arg(
+        long,
+        requires = "resource_profile",
+        help = "Existing absolute private disk directory for large verification scratch"
+    )]
+    scratch_directory: Option<PathBuf>,
     #[arg(long, value_parser = ["large"], help = "Opt into larger single-entry recovery with encrypted disk scratch")]
     resource_profile: Option<String>,
     #[arg(

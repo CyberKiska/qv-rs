@@ -1306,6 +1306,7 @@ pub(crate) mod unix {
             &args.capsules,
             &args.intent,
             args.resource_profile.is_some(),
+            args.scratch_directory.as_deref(),
             key,
             ctx,
         )
@@ -1892,6 +1893,7 @@ pub(crate) mod unix {
         capsule_paths: &[PathBuf],
         intent_path: &Path,
         large: bool,
+        scratch_directory: Option<&Path>,
         key: KeyInput<'_>,
         ctx: CliContext,
     ) -> Result<()> {
@@ -1913,7 +1915,7 @@ pub(crate) mod unix {
             ctx,
         )?;
         let disk_pool = admission
-            .map(|a| SpoolPool::preflight(qvault_directory::user_scratch_directory()?, a, false))
+            .map(|a| SpoolPool::for_verify(a, scratch_directory))
             .transpose()?;
         let (candidate_material, _) = resolve_key(kind, key)?;
         let candidates = candidates_of(&candidate_material)?;
@@ -1958,6 +1960,9 @@ pub(crate) mod unix {
             }
         } else {
             cause = Some("locked-or-incomplete");
+        }
+        if let Some(pool) = disk_pool {
+            pool.check_scratch_name()?;
         }
         let recoverable = cause.is_none();
         let names: Vec<&str> = statuses.iter().map(|status| status.as_str()).collect();
@@ -2446,6 +2451,27 @@ pub(crate) mod unix {
         }
 
         #[test]
+        fn renamed_verification_scratch_cannot_redirect_a_store() {
+            let scratch = Scratch::new("bound-scratch");
+            let selected = scratch.0.join("selected");
+            let moved = scratch.0.join("moved");
+            DirBuilder::new().mode(0o700).create(&selected).unwrap();
+            let admission = LargeRecoveryAdmission::from_lengths(&[1, 10]).unwrap();
+            let pool = SpoolPool::for_verify(admission, Some(&selected)).unwrap();
+            let mut store = pool.create().unwrap();
+            assert_eq!(store.append(b"synthetic ciphertext"), Ok(true));
+            fs::rename(&selected, &moved).unwrap();
+            DirBuilder::new().mode(0o700).create(&selected).unwrap();
+            assert!(pool.create().is_err());
+            assert!(pool.check_scratch_name().is_err());
+            drop(store);
+            assert!(pool.empty());
+            for path in [moved, selected] {
+                assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+            }
+        }
+
+        #[test]
         fn encrypted_disk_spools_are_unlinked_and_share_all_public_limits() {
             let scratch = Scratch::new("disk-spools");
             let admission = LargeRecoveryAdmission::from_lengths(&[1, 10]).unwrap();
@@ -2456,6 +2482,7 @@ pub(crate) mod unix {
                     dir.try_clone().unwrap(),
                     admission,
                     restore,
+                    None,
                     |_| Ok(minimum - 1)
                 )
                 .is_err());
@@ -2463,6 +2490,7 @@ pub(crate) mod unix {
                     dir.try_clone().unwrap(),
                     admission,
                     restore,
+                    None,
                     |_| Ok(minimum)
                 )
                 .is_ok());

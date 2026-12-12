@@ -94,9 +94,20 @@ provide_backup_secret | "$QV" --json verify \
 
 A QVCT transparent kit uses capsule files and the independent pin alone. Its envelope exposes inner metadata. For older archive families, use the [historical readers](README.md#historical-archives).
 
-## Recover several entries
+## Verify or recover a large entry
 
-For a single-entry kit on the qualified local filesystem, pass `--resource-profile large` to `verify` or `restore` to use encrypted disk scratch. Omit the option for the ordinary 8 MiB representation limit. The large profile is available on macOS only for now: on Linux its per-user scratch directory, `/run/user/<uid>`, is memory-backed, and the reader refuses memory-backed scratch. The explicit profile accepts at most 16 carriers, each at most 1,073,768,068 bytes. The reconstructed payload and representation capacity is at most 1,100,000,000 bytes and the entry capacity is at most 1,000,000,000 bytes. Actual limits also depend on the input lengths, available storage and recovery geometry. The decoder retains a 9 MiB live-secret budget. For larger quorums it authenticates complete spool records and retains bounded ranges for the basis rows. Restore uses its private output parent for scratch. Verify uses the operating system's private user scratch directory. On Linux this path is `/run/user/<uid>`. If its filesystem is tmpfs, large verify refuses before opening a key. This command has no alternate scratch argument. The large verify measurements below use macOS with local APFS. Large directory recovery is unsupported.
+For a single-entry kit, pass `--resource-profile large` to `verify` or `restore` to use encrypted disk scratch. Omit the option for the ordinary 8 MiB representation limit. The explicit profile accepts at most 16 carriers, each at most 1,073,768,068 bytes. The reconstructed payload and representation capacity is at most 1,100,000,000 bytes and the entry capacity is at most 1,000,000,000 bytes. Actual limits also depend on the input lengths, available storage and recovery geometry. The decoder retains a 9 MiB live-secret budget. For larger quorums it authenticates complete spool records and retains bounded ranges for the basis rows. Large directory recovery is unsupported.
+
+Restore always uses the held private output parent for scratch. Verify uses the operating system's private per-user directory by default. On Linux, `/run/user/<uid>` often uses tmpfs, which the reader refuses. To choose a disk directory explicitly, run
+
+```sh
+"$QV" --json verify --resource-profile large --scratch-directory "$private_disk_dir" \
+  --capsule "$first_capsule" "$second_capsule" --intent "$independent_pin"
+```
+
+For a sealed kit, supply the key options and fd 3 as above. Use an existing absolute directory owned by the effective user, mode 0700, without symlink components or extended ACLs. The reader checks free space and accepts local APFS on macOS or Linux filesystem types matching the ext4, XFS or Btrfs magic values. That check cannot establish the physical backing of a mount. Verify uses the held directory and refuses an invalid selection without falling back to another location. Neither command uses TMPDIR to select a scratch directory. The measurements below use macOS with local APFS.
+
+## Recover several entries
 
 Use `restore --output-directory --output "$out/new-directory"` with the capsule and intent arguments for a multi-entry kit. The final name must be absent and the parent private. The reader authenticates the representation before staging plaintext, checks each staged file against its length-bound digest, and publishes the whole directory with an exclusive rename. It creates directories with mode 0700 and files with mode 0600. It copies only names and bytes. Timestamps, ownership, xattrs and ACLs from the source are discarded. The local limit is 128 files and 512 directories including the root.
 
